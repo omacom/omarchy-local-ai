@@ -92,7 +92,7 @@ if ! log=$(limine-mkinitcpio 2>&1) || grep -q 'mkinitcpio failed for kernel' <<<
 fi
 """
 RAM_CLASSES = (32, 64, 96, 128, 192, 256, 512)
-VRAM_CLASSES = (8, 10, 12, 16, 24, 32, 48, 80, 96)
+VRAM_CLASSES = (6, 8, 10, 12, 16, 24, 32, 48, 80, 96)
 STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora", "ctx", "alias", "key", "temperature", "top_p", "top_k")
 # The files a recipe's artifacts can name, each reaching the server through the runtime input of
 # the same name: the model, and a draft for speculative decoding (text) or the text encoder and
@@ -126,10 +126,23 @@ INTEL_MEMORY_SHARE = 0.75
 NVIDIA_UNIFIED_FAMILIES = {"aarch64-gb10": "nvidia-gb10", "aarch64-n1x": "nvidia-n1x"}
 # Families that share recipes, qualification and recommendations: only memory sets them apart.
 GPU_CLASSES = {"nvidia-n1x": "nvidia-gb10"}
+# Every NVIDIA card with memory of its own is one class, whatever its model: its recipes are measured
+# per chip but recommended by VRAM, so a bigger card takes what a smaller one does. A runtime's `gpus`
+# and a best.toml class name it as `nvidia-discrete`; the unified GB10, N1x and a pair of GB10s are not in it.
+DISCRETE_NVIDIA = "nvidia-discrete"
 
 
 def gpu_class(family):
-  return GPU_CLASSES.get(family, family)
+  if family in GPU_CLASSES:
+    return GPU_CLASSES[family]
+  if family and family.startswith("nvidia-") and family != DISCRETE_NVIDIA and not unified_nvidia_family(family):
+    return DISCRETE_NVIDIA
+  return family
+
+
+def unified_nvidia_family(family):
+  """The GB10, the N1x and a pair of GB10s, whose GPUs share the system's memory."""
+  return family in NVIDIA_UNIFIED_FAMILIES.values() or family in PAIR_FAMILIES.values()
 
 
 def runtime_is_cpu(runtime):

@@ -232,6 +232,7 @@ smi_rows = [
     "0, NVIDIA GeForce RTX 5070 Laptop GPU, 8151, 12.0, GPU-1111",
     "1, NVIDIA GeForce RTX 4090, 24576, 8.9, GPU-2222",
     "2, NVIDIA GeForce RTX 5090, 32607, 12.0, GPU-3333",
+    "3, NVIDIA GeForce RTX 3060 Laptop GPU, 6144, 8.6, GPU-4444",
 ]
 with patch.object(a, "_nvidia_smi", return_value=smi_rows):
   nv_cards = a.nvidia_gpus()
@@ -240,6 +241,7 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx5070-laptop", 8, False),
           ("nvidia-rtx4090", 24, False),
           ("nvidia-rtx5090", 32, False),
+          ("nvidia-rtx3060-laptop", 6, False),
       ], str(nv_cards))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
      patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
@@ -298,6 +300,24 @@ check("best entries require exactly one of ram_class or vram_class, and hardware
       not a.validate_best({"class": [vram_entry]}, {"dgpu-model": vram_recipe})
       and any("ram_class" in e and "vram_class" in e for e in a.validate_best({"class": [dict(vram_entry, ram_class=64)]}, {"dgpu-model": vram_recipe}))
       and any("vram_class" in e for e in a.validate_recipe("m", dict(vram_recipe, hardware=[{"gpu": "nvidia-rtx4090", "vram_class": 24, "measured": "gb10.toml"}]), {"cuda": dict(runtime, gpus=["nvidia"], run={"devices": ["cdi-nvidia"]})})))
+# A discrete NVIDIA card of any model is one GPU class, so a recommendation measured on one is inherited by bigger cards.
+nd_entry = {"gpu": "nvidia-discrete", "vram_class": 24, "recipes": ["dgpu-model"]}
+nd_host = {"ram_class": 64, "platform": "x86"}
+check("every discrete NVIDIA card is the nvidia-discrete class, and the unified ones are not",
+      all(a.gpu_class(g["family"]) == "nvidia-discrete" for g in nv_cards)
+      and a.gpu_class("nvidia-gb10") == "nvidia-gb10" and a.gpu_class("nvidia-n1x") == "nvidia-gb10"
+      and a.gpu_class("nvidia-gb10-pair") == "nvidia-gb10-pair" and a.gpu_class("amd-strix-halo") == "amd-strix-halo")
+check("a discrete card takes its VRAM class's list, or the nearest smaller class's, whatever its model",
+      a.match_class({"class": [nd_entry]}, nd_host, nv_cards[1]) == nd_entry
+      and a.match_class({"class": [dict(nd_entry, vram_class=16)]}, nd_host, nv_cards[1])["vram_class"] == 16
+      and a.match_class({"class": [dict(nd_entry, vram_class=32)]}, nd_host, nv_cards[1]) is None
+      and a.match_class({"class": [dict(nd_entry, vram_class=6)]}, nd_host, nv_cards[3])["vram_class"] == 6)
+check("a card with 6 GB of VRAM is the 6 GB class, not rounded up to 8",
+      nv_cards[3]["vram_class"] == 6 and a.gpu_memory_label(nd_host, nv_cards[3]) == "6 GB VRAM")
+check("nvidia-discrete runs on discrete NVIDIA cards and not on the unified GB10 or N1x",
+      all(a.runtime_supports({"gpus": ["nvidia-discrete"]}, g) for g in nv_cards)
+      and not a.runtime_supports({"gpus": ["nvidia-discrete"]}, {"vendor": "nvidia", "family": "nvidia-gb10", "unified": True})
+      and not a.runtime_supports({"gpus": ["nvidia-discrete"]}, {"vendor": "nvidia", "family": "nvidia-n1x", "unified": True}))
 check("a runtime runs on the vendors and classes it lists, and no other",
       a.runtime_supports(dict(runtime, gpus=["intel"]), lunar[0]) and a.runtime_supports(dict(runtime, gpus=["intel-arc-b390"]), arc[0])
       and not a.runtime_supports(dict(runtime, gpus=["intel-arc-b390"]), lunar[0]) and not a.runtime_supports(dict(runtime, gpus=["amd"]), arc[0]))
