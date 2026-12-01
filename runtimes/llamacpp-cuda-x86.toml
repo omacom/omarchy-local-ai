@@ -1,15 +1,14 @@
 # llama.cpp's llama-server, for text models on discrete NVIDIA GPUs on x86, built by Omacom from
-# images/llamacpp-cuda-x86 from ggml-org/llama.cpp (the commit images/llamacpp builds) with no patches.
+# images/llamacpp-cuda-x86 from ggml-org/llama.cpp b12864 with no patches.
 # CUDA for compute 8.6, 8.9 and 12.0, and a CPU backend for every x86-64 instruction set. No --gpu-layers:
 # llama.cpp fits the model to the VRAM that is free, putting a mixture-of-experts model's expert tensors
 # in system RAM when they don't fit, which is what lets a 30B-A3B model run on a 6 GB card.
 # The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether the
 # model has loaded. --offline keeps the server from fetching anything of its own accord. The driver's
 # libcuda arrives through CDI; the image carries only cudart and cuBLAS.
-# TESTING DIGEST: a local build, until the image is published to ghcr.io and pinned there.
-image = "localhost/llamacpp-cuda-x86@sha256:bf5eb2b89deeaf884ad3ea7f13b66ea2f15fd0762409e207421c313895fda9d7"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:1d5154855ef29204a5884f2805f3f18d33715d6454ba4c6d7244f868410c7bd7"
 tier = "third-party"
-review = "reviews/llamacpp-cuda-x86-bf5eb2b89dee.toml"
+review = "reviews/llamacpp-cuda-x86-1d5154855ef2.toml"
 port = 8080
 command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui"]
 # Healthy once the model has loaded: /health answers 503 until then.

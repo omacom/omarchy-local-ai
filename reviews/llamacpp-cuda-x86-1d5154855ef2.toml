@@ -1,0 +1,17 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:1d5154855ef29204a5884f2805f3f18d33715d6454ba4c6d7244f868410c7bd7"
+publisher = "Omacom (published as ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86:b12864-66, built from images/llamacpp-cuda-x86: ggml-org/llama.cpp b12864 with no patches)"
+reviewer = "TODO: the reviewing person or agent"
+date = "2026-11-30"
+version = "llama.cpp b12864 (2924a0e26b10f75e3f970443d5fca204cea4cae1)"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp-cuda-x86"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/2924a0e26b10f75e3f970443d5fca204cea4cae1/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT (the LICENSE at 2924a0e2 hashes as above); ggml is MIT; its vendored third-party code keeps its notices; the NVIDIA CUDA runtime libraries (cudart, cuBLAS, cuBLASLt) are redistributable under the CUDA EULA's Attachment A and their copyright files ship in /usr/share/licenses/llama.cpp/nvidia; the texts ship in /usr/share/licenses/llama.cpp",
+  "build: images/llamacpp-cuda-x86's Containerfile builds ggml-org/llama.cpp at commit 2924a0e26b10f75e3f970443d5fca204cea4cae1 with no patches on docker.io/nvidia/cuda (CUDA 13.4.3, Ubuntu 24.04) and runs on docker.io/library/ubuntu, with the CUDA backend and every CPU backend, built without OpenSSL so the server has no HTTPS client, without NCCL, and with quantized KV caches enabled for Flash Attention (GGML_CUDA_FA_ALL_QUANTS)",
+  "behavior: loads the model from the local path given as an argument; the image carries no model weights, they arrive by the engine's read-only /models mount; the runtime starts it with --offline and --no-webui and reserves the download, built-in tools, agent, MCP, RPC and web UI flags",
+  "acceptance (2026-11-30): serves with a read-only root, all capabilities dropped, no-new-privileges and only the NVIDIA GPU through CDI (an RTX 3060 Laptop, 6 GB), generating at about 35 tokens a second with Qwen3 Coder 30B-A3B; it writes nothing of its own to its filesystem (the only changes in the container are the NVIDIA driver files the CDI hook injects, the model mount and the library cache)",
+  "acceptance (2026-11-30): with --network none it still serves locally (a chat completion answers through the container's own loopback) and outbound connections fail (the request fails and DNS fails)",
+  "acceptance (2026-11-30): rejects requests without the key (401) and serves them with it (200) on /v1/models, /props, /slots and /v1/chat/completions; /health is open by design and says only whether the model has loaded",
+  "acceptance (2026-11-30): stops on SIGTERM with exit code 0, in under a second",
+]
