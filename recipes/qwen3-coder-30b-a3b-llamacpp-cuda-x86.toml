@@ -1,0 +1,47 @@
+name = "Qwen3 Coder 30B-A3B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+
+[[hardware]]
+gpu = "nvidia-rtx3060-laptop"
+measured = "measurements/qwen3-coder-30b-a3b-llamacpp-cuda-x86-rtx3060-laptop.toml"
+
+# Unsloth's Q4_K_M, 17.3 GiB, of Qwen's own agentic-coding model: 30B parameters of which 3B are active
+# per token, so with the expert tensors in system RAM and the rest in VRAM it reads about a tenth of the
+# weights per token over the slower path.
+[[artifacts]]
+repo = "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
+revision = "b17cb02dd882d5b6ab62fc777ad2995f19668350"
+license = "apache-2.0"
+files = ["Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"]
+model = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+
+# Measured on an RTX 3060 Laptop (6 GB): about 19 GiB of RAM at peak (the 17.3 GiB weights file resident,
+# mostly the expert tensors the GPU doesn't hold, and 1.8-2.2 GiB the server itself allocates) and 4.4 GiB of
+# VRAM (a process's own, from nvidia-smi), most of it the attention and shared layers, the KV cache and the
+# batch's compute buffer. The 64K variant is for agents whose own prompt is 10K tokens before any work (an
+# OpenCode window of 32K compacts at 16K); generation deep into it is slower (about 12 tokens a second with a
+# 22K-token prompt, 5 with a 48K one). The model's full context is 262K tokens.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 20
+peak_gpu_gib = 4.4
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 20
+peak_gpu_gib = 4.4
+
+# Qwen's recommended sampling for this model.
+[sampling]
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+
+# One slot: a single agent, and the context isn't split between slots. A 2048-token batch reads a prompt
+# about 2.5 times faster than the default 512 (the expert tensors cross the PCIe link once per batch, not
+# once per 512 tokens); it needs the KV cache at 8 bits, because with the default 16-bit cache a big batch
+# pushes generation deep into a long context down to 2-5 tokens a second (measured on an RTX 3060 Laptop).
+[server]
+args = ["--parallel", "1", "-ub", "2048", "-b", "2048", "-ctk", "q8_0", "-ctv", "q8_0"]

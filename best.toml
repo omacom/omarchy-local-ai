@@ -87,3 +87,10 @@ music = ["ace-step-1.5-turbo-acestep"]
 gpu = "amd-strix-point"
 ram_class = 64
 videos = ["minimax-h3-sdcpp"]
+
+# A discrete NVIDIA card is one GPU class whatever its model, recommended by its VRAM: a bigger card takes
+# what a smaller one does. On a 6 GB card a mixture-of-experts model runs with its experts in system RAM.
+[[class]]
+gpu = "nvidia-discrete"
+vram_class = 6
+recipes = ["qwen3-coder-30b-a3b-llamacpp-cuda-x86"]

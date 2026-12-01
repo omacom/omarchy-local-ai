@@ -1,0 +1,30 @@
+# llama.cpp's llama-server, for text models on discrete NVIDIA GPUs on x86, built by Omacom from
+# images/llamacpp-cuda-x86 from ggml-org/llama.cpp (the commit images/llamacpp builds) with no patches.
+# CUDA for compute 8.6, 8.9 and 12.0, and a CPU backend for every x86-64 instruction set. No --gpu-layers:
+# llama.cpp fits the model to the VRAM that is free, putting a mixture-of-experts model's expert tensors
+# in system RAM when they don't fit, which is what lets a 30B-A3B model run on a 6 GB card.
+# The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether the
+# model has loaded. --offline keeps the server from fetching anything of its own accord. The driver's
+# libcuda arrives through CDI; the image carries only cudart and cuBLAS.
+# TESTING DIGEST: a local build, until the image is published to ghcr.io and pinned there.
+image = "localhost/llamacpp-cuda-x86@sha256:bf5eb2b89deeaf884ad3ea7f13b66ea2f15fd0762409e207421c313895fda9d7"
+tier = "third-party"
+review = "reviews/llamacpp-cuda-x86-bf5eb2b89dee.toml"
+port = 8080
+command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui"]
+# Healthy once the model has loaded: /health answers 503 until then.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+run = { devices = ["cdi-nvidia"] }
+# Its CUDA backend is built for Ampere, Ada Lovelace and Blackwell cards with memory of their own.
+gpus = ["nvidia-discrete"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+draft = { arg = "--model-draft" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { env = "LLAMA_API_KEY" }
+temperature = { arg = "--temp" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }
