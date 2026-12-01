@@ -1,0 +1,35 @@
+name = "Qwen3.6 35B-A3B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+
+[[hardware]]
+gpu = "nvidia-rtx3060-laptop"
+measured = "measurements/qwen3.6-35b-a3b-llamacpp-cuda-x86-rtx3060-laptop.toml"
+
+# Unsloth's build that keeps the model's own multi-token-prediction head (the same file and revision as Omarchy's
+# retired Intel recipe), which drafts the tokens the model then checks.
+[[artifacts]]
+repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF"
+revision = "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"
+license = "apache-2.0"
+files = ["Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"]
+model = "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+
+# 21.1 GiB of weights, nearly all of them in system RAM, plus about 3 GiB the server allocates (the same sum as the
+# Qwen3 Coder 30B recipe); 4.7 GiB of VRAM (a process's own, from nvidia-smi). Decode speed is uneven on this machine:
+# the weights are mostly on the CPU, so it follows the CPU's clocks, and the same prompt repeated ran at 40-43
+# tokens a second with one dip to 21. The multi-token-prediction head (--spec-type draft-mtp) reached 61 on some prompts
+# but fell to 20 on a repeated one, so this recipe leaves it off.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 24
+peak_gpu_gib = 4.7
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--parallel", "1", "-ub", "2048", "-b", "2048", "-ctk", "q8_0", "-ctv", "q8_0"]

@@ -1,0 +1,49 @@
+recipe = "qwen3-coder-next-llamacpp-cuda-x86"
+measured_at = "2026-11-28"
+image = "localhost/llamacpp-cuda-x86@sha256:bf5eb2b89deeaf884ad3ea7f13b66ea2f15fd0762409e207421c313895fda9d7"
+ctx = 65536
+load_seconds = 13.0
+fileset = "0eb1f8d8428590fb"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx3060-laptop"
+ram_class = 64
+system = "ASUSTeK COMPUTER INC. ASUS TUF Gaming A17 FA707RM_FA707RM"
+kernel = "7.3.6-3-omarchy"
+cpu = "AMD Ryzen 7 6800H with Radeon Graphics"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 0.6
+min_available_during_bench_gib = 53.0
+total_gib = 62.0
+
+[short]
+prompt_tokens = 37
+completion_tokens = 121
+ttft_s = 0.85
+prefill_tok_s = 43.5
+decode_tok_s = 26.1
+total_s = 5.44
+
+[long]
+prompt_tokens = 30519
+completion_tokens = 512
+ttft_s = 50.72
+prefill_tok_s = 601.7
+decode_tok_s = 23.1
+total_s = 72.84
+
+[edit]
+prompt_tokens = 2156
+completion_tokens = 512
+ttft_s = 4.91
+prefill_tok_s = 439.1
+decode_tok_s = 25.3
+total_s = 25.13
+
+[[artifacts]]
+repo = "unsloth/Qwen3-Coder-Next-GGUF"
+revision = "ce09c67b53bc8739eef83fe67b2f5d293c270632"

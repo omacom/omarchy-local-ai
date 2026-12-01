@@ -93,4 +93,4 @@ videos = ["minimax-h3-sdcpp"]
 [[class]]
 gpu = "nvidia-discrete"
 vram_class = 6
-recipes = ["qwen3-coder-30b-a3b-llamacpp-cuda-x86"]
+recipes = ["qwen3.6-35b-a3b-llamacpp-cuda-x86", "qwen3-coder-next-llamacpp-cuda-x86", "qwen3-coder-30b-a3b-llamacpp-cuda-x86"]

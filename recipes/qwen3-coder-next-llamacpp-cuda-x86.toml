@@ -1,0 +1,33 @@
+name = "Qwen3 Coder Next 80B-A3B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+
+[[hardware]]
+gpu = "nvidia-rtx3060-laptop"
+measured = "measurements/qwen3-coder-next-llamacpp-cuda-x86-rtx3060-laptop.toml"
+
+# Unsloth's UD-Q3_K_S, 31.0 GiB: an 80B model with 3B active per token, in a K-quant (faster on a CPU than the
+# IQ ones) small enough to leave room for a desktop in 64 GB.
+[[artifacts]]
+repo = "unsloth/Qwen3-Coder-Next-GGUF"
+revision = "ce09c67b53bc8739eef83fe67b2f5d293c270632"
+license = "apache-2.0"
+files = ["Qwen3-Coder-Next-UD-Q3_K_S.gguf"]
+model = "Qwen3-Coder-Next-UD-Q3_K_S.gguf"
+
+# 31.0 GiB of weights in system RAM plus about 3 GiB the server allocates; 4.7 GiB of VRAM (a process's own, from
+# nvidia-smi). Decode held 25-27 tokens a second through a 15-minute soak with 8 GiB of other memory in use.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 34
+peak_gpu_gib = 4.7
+
+# The Qwen3 Coder values; the model card for this one has not been checked.
+[sampling]
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+
+[server]
+args = ["--parallel", "1", "-ub", "2048", "-b", "2048", "-ctk", "q8_0", "-ctv", "q8_0"]
