@@ -18,20 +18,20 @@ files = ["Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"]
 model = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
 
 # Measured on an RTX 3060 Laptop (6 GB): about 19 GiB of RAM at peak (the 17.3 GiB weights file resident,
-# mostly the expert tensors the GPU doesn't hold, and 1.8-2.2 GiB the server itself allocates) and 4.4 GiB of
+# mostly the expert tensors the GPU doesn't hold, and 1.8-2.2 GiB the server itself allocates) and 4.7 GiB of
 # VRAM (a process's own, from nvidia-smi), most of it the attention and shared layers, the KV cache and the
 # batch's compute buffer. The 64K variant is for agents whose own prompt is 10K tokens before any work (an
-# OpenCode window of 32K compacts at 16K); generation deep into it is slower (about 12 tokens a second with a
-# 22K-token prompt, 5 with a 48K one). The model's full context is 262K tokens.
+# OpenCode window of 32K compacts at 16K); generation deep into it is slower (about 15 tokens a second with a
+# 22K-token prompt, 10 with a 48K one). The model's full context is 262K tokens.
 [[variant]]
 ctx = 65536
 peak_ram_gib = 20
-peak_gpu_gib = 4.4
+peak_gpu_gib = 4.7
 
 [[variant]]
 ctx = 32768
 peak_ram_gib = 20
-peak_gpu_gib = 4.4
+peak_gpu_gib = 4.7
 
 # Qwen's recommended sampling for this model.
 [sampling]
