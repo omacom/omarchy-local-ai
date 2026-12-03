@@ -7,7 +7,7 @@
 # busybox ship, beside their exact shared libraries. The README's "Build a runtime image" says how to
 # rebuild, publish and pin it.
 
-ARG BASE=docker.io/library/ubuntu:26.04
+ARG BASE=docker.io/library/ubuntu@sha256:342e1ed93443c2aa3cc044a6aea80973526c163f0944115564890a18de7d2ace
 
 FROM ${BASE} AS build
 RUN apt-get update \
