@@ -1,6 +1,6 @@
 recipe = "qwen3-4b-llamacpp"
 measured_at = "2026-12-03"
-image = "ghcr.io/ggml-org/llama.cpp@sha256:5c73025f2072135ad37e306db9a57c685d8a349cfa5cb82b5c0f385b97567c94"
+image = "ghcr.io/cichowlasp/omarchy-local-ai/llamacpp-aurora@sha256:1f93d56b6daff98c1de87efc8454bf9f96bd5008f06fcf7956717325fb8119fe"
 ctx = 32768
 load_seconds = 6.0
 fileset = "ea5b7adcee05a264"
@@ -15,33 +15,33 @@ kernel = "7.3.0-4-1-ARCH"
 cpu = "Apple M1 Pro"
 
 [memory]
-observed_at_load_gib = 7.6
-min_available_during_bench_gib = 6.7
+observed_at_load_gib = 8.1
+min_available_during_bench_gib = 12.1
 total_gib = 31.1
 
 [short]
 prompt_tokens = 41
 completion_tokens = 287
-ttft_s = 0.42
-prefill_tok_s = 98.0
-decode_tok_s = 28.5
-total_s = 10.46
+ttft_s = 0.45
+prefill_tok_s = 91.6
+decode_tok_s = 26.5
+total_s = 11.23
 
 [long]
 prompt_tokens = 30523
 completion_tokens = 512
-ttft_s = 647.05
+ttft_s = 646.67
 prefill_tok_s = 47.2
-decode_tok_s = 8.4
-total_s = 707.67
+decode_tok_s = 8.2
+total_s = 709.03
 
 [edit]
 prompt_tokens = 2160
 completion_tokens = 512
-ttft_s = 14.22
-prefill_tok_s = 151.9
-decode_tok_s = 24.2
-total_s = 35.33
+ttft_s = 14.24
+prefill_tok_s = 151.7
+decode_tok_s = 22.5
+total_s = 36.98
 
 [[artifacts]]
 repo = "unsloth/Qwen3-4B-GGUF"
