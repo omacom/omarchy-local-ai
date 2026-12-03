@@ -1,0 +1,48 @@
+recipe = "qwen3.6-35b-a3b-llamacpp-vulkan"
+measured_at = "2026-12-03"
+image = "ghcr.io/ggml-org/llama.cpp@sha256:5c73025f2072135ad37e306db9a57c685d8a349cfa5cb82b5c0f385b97567c94"
+ctx = 32768
+load_seconds = 16.3
+fileset = "b8b5a09ad817b059"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-apple"
+gpu = "apple-m1-pro"
+ram_class = 32
+system = "Apple Inc. MacBook Pro (14-inch, M1 Pro)"
+kernel = "7.3.0-4-1-ARCH"
+cpu = "Apple M1 Pro"
+
+[memory]
+observed_at_load_gib = 20.4
+min_available_during_bench_gib = 4.2
+total_gib = 31.1
+
+[short]
+prompt_tokens = 41
+completion_tokens = 53
+ttft_s = 0.98
+prefill_tok_s = 41.9
+decode_tok_s = 27.0
+total_s = 2.9
+
+[long]
+prompt_tokens = 31705
+completion_tokens = 512
+ttft_s = 545.3
+prefill_tok_s = 58.1
+decode_tok_s = 20.8
+total_s = 569.89
+
+[edit]
+prompt_tokens = 2306
+completion_tokens = 512
+ttft_s = 29.84
+prefill_tok_s = 77.3
+decode_tok_s = 28.2
+total_s = 47.97
+
+[[artifacts]]
+repo = "unsloth/Qwen3.6-35B-A3B-GGUF"
+revision = "a483e9e6cbd595906af30beda3187c2663a1118c"

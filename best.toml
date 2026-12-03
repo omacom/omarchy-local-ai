@@ -145,3 +145,14 @@ gpu = "nvidia-rtx5060-ti"
 vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# On Apple Silicon Linux (Asahi/AGX, the `aurora` driver), the GPU addresses half of RAM by
+# default, so a 32 GB M1 Pro needs `aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0` in the
+# boot cmdline to give it 23.3 GiB. Qwen3.6 35B-A3B's UD-Q4_K_S build then fits at 32K context
+# (20.4 GiB at load, 27 tok/s short decode, 20.8 tok/s at 31.7K tokens, 58 tok/s prefill).
+# q3_K and iq3 builds decode about 5x slower on AGX, so the smaller quants are not a fallback.
+# Bigger Apple classes inherit this pick; M1 Max/Ultra and M2+ need their own measurements.
+[[class]]
+gpu = "apple-m1-pro"
+ram_class = 32
+recipes = ["qwen3.6-35b-a3b-llamacpp-vulkan"]

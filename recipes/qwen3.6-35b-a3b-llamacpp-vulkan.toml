@@ -1,0 +1,34 @@
+# Alibaba's Qwen3.6 35B-A3B, a 35B mixture of experts with 3B active: the agent-grade model on
+# Apple Silicon. The AGX heap is half of RAM by default, so the UD-Q4_K_S build only fits once
+# aurora.mem_limit_pct and aurora.client_mem_limit_pct raise it to 75% (23.3 GiB on a 32 GB M1
+# Pro); q4_K experts decode about 5x faster on AGX than q3_K or iq3, so the smaller quants are not
+# worth the fit. A 64 GB machine can raise the same limit for UD-Q5_K_M, and a 96 GB one for Q8_0,
+# but those need their own measurements before they are recommended here.
+name = "Qwen3.6 35B-A3B"
+runtime = "llamacpp-vulkan"
+vendor = "qwen"
+architecture = "moe"
+
+[[hardware]]
+gpu = "apple-m1-pro"
+measured = "measurements/qwen3.6-35b-a3b-llamacpp-vulkan-apple-m1-pro.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen3.6-35B-A3B-GGUF"
+revision = "a483e9e6cbd595906af30beda3187c2663a1118c"
+license = "apache-2.0"
+files = ["Qwen3.6-35B-A3B-UD-Q4_K_S.gguf"]
+model = "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf"
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 21
+peak_gpu_gib = 21
+
+[sampling]
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+
+[server]
+args = ["--parallel", "1"]
