@@ -42,7 +42,7 @@ RUN set -euo pipefail \
  && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
  && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
  && install -Dm755 /out/usr/bin/llama-server /rootfs/usr/bin/llama-server \
- && cp -a /out/usr/bin/libggml-*.so /rootfs/usr/lib/ \
+ && cp -a /out/usr/bin/libggml-*.so /rootfs/usr/bin/ \
  && libdir=/out/usr/lib/aarch64-linux-gnu \
  && for lib in libllama libllama-common libllama-server-impl libggml libggml-base libmtmd; do \
       cp -a "$libdir"/"$lib".so* /rootfs/usr/lib/; \
@@ -52,7 +52,7 @@ RUN set -euo pipefail \
  && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
  && cp -a /usr/lib/aarch64-linux-gnu/libvulkan.so.1* /rootfs/usr/lib/ \
  && cp -a /usr/lib/aarch64-linux-gnu/libgomp.so.1* /rootfs/usr/lib/ \
- && LD_LIBRARY_PATH=/rootfs/usr/lib ldd /rootfs/usr/bin/llama-server /rootfs/usr/lib/libggml-*.so /rootfs/usr/lib/libllama*.so /usr/bin/curl /usr/lib/aarch64-linux-gnu/libvulkan.so.1 2>/dev/null \
+ && LD_LIBRARY_PATH=/rootfs/usr/lib ldd /rootfs/usr/bin/llama-server /rootfs/usr/bin/libggml-*.so /rootfs/usr/lib/libggml*.so /rootfs/usr/lib/libllama*.so /usr/bin/curl /usr/lib/aarch64-linux-gnu/libvulkan.so.1 2>/dev/null \
     | awk '/=> \// { print $3 } /^\t\// { print $1 }' | sort -u \
     | while read -r lib; do \
         real=$(readlink -f "$lib"); rbase=$(basename "$real"); \
