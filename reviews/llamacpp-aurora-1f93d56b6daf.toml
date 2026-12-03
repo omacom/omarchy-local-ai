@@ -1,0 +1,15 @@
+image = "ghcr.io/cichowlasp/omarchy-local-ai/llamacpp-aurora@sha256:1f93d56b6daff98c1de87efc8454bf9f96bd5008f06fcf7956717325fb8119fe"
+publisher = "cichowlasp/omarchy-local-ai CI (images/llamacpp-aurora/Containerfile from omacom/omarchy-local-ai; llama.cpp built from ggml-org at d3c3e242)"
+reviewer = "OpenCode agent (DeepSeek V4.1 Flash) for Piotr Cichowlas"
+date = "2026-12-03"
+version = "llama.cpp b12464, commit d3c3e242c16b8cbf51400fad410cd69b22d64f35, Vulkan backend, scratch rootfs built on Ubuntu 26.04 (fork CI run b12464-4)"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image built from https://github.com/omacom/omarchy-local-ai/tree/master/images/llamacpp-aurora"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/d3c3e242c16b8cbf51400fad410cd69b22d64f35/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp and ggml are MIT (the LICENSE at d3c3e242 hashes as above); the image copies every LICENSE/COPYING/NOTICE from the source tree to /usr/share/licenses/llama.cpp, and the Ubuntu build packages keep their notices under /usr/share/doc/<package>/copyright",
+  "build: images/llamacpp-aurora/Containerfile builds llama.cpp at d3c3e242 with -DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON on a base pinned by digest, then copies only llama-server, its CPU backends, the Vulkan loader, libgomp, curl, static busybox and their exact shared libraries into a scratch rootfs; no Mesa, no ICD, no weights; the OCI labels name the source repository and revision",
+  "behavior: loads one GGUF model from the read-only /models path given as --model; --offline keeps it from fetching anything of its own accord; its only writable path is /tmp; ENTRYPOINT is /usr/bin/llama-server, so the runtime's arguments append to it",
+  "acceptance (2026-12-03): loads on an Apple M1 Pro (Asahi/aurora, AGX through Vulkan) with the host's AGX ICD, libvulkan_asahi.so and the host libraries it loads mounted read-only; --list-devices and --device Vulkan0 report Vulkan0: Apple M1 Pro (G13S C0) and put every layer on it; Qwen3.6 35B-A3B UD-Q4_K_S at 32K context decodes 27.4 tok/s short and 19.6 tok/s at 31.7K tokens (58.0 tok/s prefill), loading in 23.0 s at 20.1 GiB; without the host driver mounted the same command exits with 'invalid device: Vulkan0' instead of serving on the CPU, which is the guard the runtime relies on; the key arrives as LLAMA_API_KEY, so /health stays public and other routes need it; --no-webui removes the UI",
+  "acceptance (2026-12-03): the engine's stop (SIGTERM) returns in about 1.6 s and leaves no process behind",
+]

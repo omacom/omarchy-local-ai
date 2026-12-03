@@ -1,11 +1,11 @@
-# llama.cpp's llama-server (upstream ggml-org image, build b12464) with its Vulkan backend, for
-# Apple Silicon: the AGX GPU has no ROCm or CUDA, and its driver (apple/asahi/aurora) is mounted
-# from the host because it must match the running kernel, which no pinned image can guarantee.
-# The image carries no weights and no Mesa; the host ICD and driver arrive read-only at run time.
-# The key comes from LLAMA_API_KEY and covers every route but /health.
-image = "ghcr.io/ggml-org/llama.cpp@sha256:5c73025f2072135ad37e306db9a57c685d8a349cfa5cb82b5c0f385b97567c94"
+# llama.cpp's llama-server (the project's slim images/llamacpp-aurora image, build b12464) with its
+# Vulkan backend, for Apple Silicon: the AGX GPU has no ROCm or CUDA, and its driver
+# (apple/asahi/aurora) is mounted from the host because it must match the running kernel, which no
+# pinned image can guarantee. The image carries no weights and no Mesa; the host ICD and driver
+# arrive read-only at run time. The key comes from LLAMA_API_KEY and covers every route but /health.
+image = "ghcr.io/cichowlasp/omarchy-local-ai/llamacpp-aurora@sha256:1f93d56b6daff98c1de87efc8454bf9f96bd5008f06fcf7956717325fb8119fe"
 tier = "third-party"
-review = "reviews/llamacpp-vulkan-5c73025f2072.toml"
+review = "reviews/llamacpp-aurora-1f93d56b6daf.toml"
 port = 8080
 command = ["--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--load-mode", "none", "--gpu-layers", "all", "--device", "Vulkan0", "--jinja"]
 # Healthy once the model has loaded: /health, which carries no data and needs no key.
