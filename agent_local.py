@@ -2570,12 +2570,46 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   return entrypoint, argv, env, skipped
 
 
+# The C and C++ runtime a slim image carries itself. Mounting the host's over it would tie the
+# server to the host's distribution, and the driver does not need it; everything else the host
+# driver loads comes from the host, so driver and userspace stay one matched set.
+APPLE_DRIVER_SKIP = frozenset({
+  "libc.so.6", "libm.so.6", "libpthread.so.6", "libdl.so.2", "librt.so.1",
+  "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-aarch64.so.1",
+})
+
+
+def host_library_deps(path):
+  """The host shared libraries path loads, as ldd resolves them, minus the C and C++ runtime the
+  image carries. An AGX driver is a host package built against the host's Mesa, so its userspace
+  dependencies (libdrm, libxcb, libwayland, libdisplay-info) have to come from the host too; a
+  slim image carries none of them."""
+  try:
+    out = subprocess.run(["ldd", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, timeout=10, check=False).stdout
+  except (OSError, subprocess.SubprocessError):
+    return []
+  deps = []
+  for line in out.splitlines():
+    line = line.strip()
+    if "=> /" in line:
+      dep = line.split("=>", 1)[1].split("(", 1)[0].strip()
+    elif line.startswith("/"):
+      dep = line.split("(", 1)[0].strip()
+    else:
+      continue
+    if os.path.basename(dep) in APPLE_DRIVER_SKIP or not os.path.isfile(dep):
+      continue
+    if dep not in deps:
+      deps.append(dep)
+  return deps
+
+
 def apple_vulkan_mounts():
-  """The host files an Apple Silicon container needs to reach the GPU: the Vulkan ICD directory
-  and the AGX driver it names. The driver is mounted from the host because it must match the
-  running kernel (apple/asahi/aurora), which no pinned image can guarantee; the image carries
-  only llama-server and the loader. libxcb-keysyms is the one host library Ubuntu's slim base
-  lacks."""
+  """The host files an Apple Silicon container needs to reach the GPU: the Vulkan ICD directory,
+  the AGX driver it names, and the host libraries that driver loads. The driver is mounted from
+  the host because it must match the running kernel (apple/asahi/aurora), which no pinned image
+  can guarantee; the image carries only llama-server and the Vulkan loader."""
   mounts = ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]
   for name in ("asahi_icd.aarch64.json", "aurora_icd.aarch64.json", "apple_icd.aarch64.json"):
     path = f"/usr/share/vulkan/icd.d/{name}"
@@ -2587,7 +2621,7 @@ def apple_vulkan_mounts():
       continue
     if library and os.path.isfile(library):
       mounts.append(f"{library}:{library}:ro")
-      mounts.append("/usr/lib/libxcb-keysyms.so.1:/usr/lib/libxcb-keysyms.so.1:ro")
+      mounts += [f"{dep}:{dep}:ro" for dep in host_library_deps(library)]
       break
   return mounts
 

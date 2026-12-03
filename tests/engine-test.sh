@@ -248,6 +248,29 @@ with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=
 (drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
 check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 
+# The AGX driver is a host package: the container mounts it, and the host libraries it loads,
+# because a slim image carries neither Mesa nor those libraries.
+ldd = """\tlinux-vdso.so.1 (0x0000fffff0000000)
+\tlibdrm.so.2 => /usr/lib/libdrm.so.2 (0x0000fffff0001000)
+\tlibc.so.6 => /usr/lib/libc.so.6 (0x0000fffff0002000)
+\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x0000fffff0003000)
+\t/usr/lib/ld-linux-aarch64.so.1 (0x0000fffff0004000)
+\tlibxcb.so.1 => /usr/lib/libxcb.so.1 (0x0000fffff0005000)
+"""
+with patch.object(a.subprocess, "run", return_value=SimpleNamespace(stdout=ldd)), patch.object(a.os.path, "isfile", return_value=True):
+  deps = a.host_library_deps("/usr/lib/libvulkan_asahi.so")
+check("the host AGX driver's dependencies skip the C and C++ runtime the image carries",
+      deps == ["/usr/lib/libdrm.so.2", "/usr/lib/libxcb.so.1"], str(deps))
+with patch.object(a, "host_library_deps", return_value=["/usr/lib/libdrm.so.2"]), \
+     patch.object(a.os.path, "isfile", side_effect=lambda p: p in ("/usr/share/vulkan/icd.d/aurora_icd.aarch64.json", "/usr/lib/libvulkan_asahi.so")), \
+     patch.object(a, "_read", return_value='{"ICD": {"library_path": "/usr/lib/libvulkan_asahi.so"}}'):
+  mounts = a.apple_vulkan_mounts()
+check("an Apple runtime mounts the host ICD, its AGX driver and that driver's host libraries",
+      mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro",
+                 "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
+                 "/usr/lib/libdrm.so.2:/usr/lib/libdrm.so.2:ro"], str(mounts))
+
+
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
 kfd = Path(os.environ["HOME"]) / "amd-kfd"
