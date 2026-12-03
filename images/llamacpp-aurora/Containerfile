@@ -69,4 +69,5 @@ LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-a
 LABEL org.opencontainers.image.description="llama.cpp's llama-server, built with Vulkan for omarchy-local-ai on Apple Silicon"
 LABEL org.opencontainers.image.licenses="MIT"
 EXPOSE 8080
-CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["/usr/bin/llama-server"]
+CMD ["--host", "0.0.0.0", "--port", "8080"]
