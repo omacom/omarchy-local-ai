@@ -253,6 +253,17 @@ for cmdline, gib, what in (
 ):
   with patch.object(a, "_read", side_effect=lambda p, d="", c=cmdline: c if p == "/proc/cmdline" else d):
     check(f"{what}", a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == gib)
+with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=25" if p == "/proc/cmdline" else d):
+  split = a.apple_gpus(64, str(drm), str(drm))[0]
+check("the Apple GPU keeps the device-wide limit apart from the per-client heap",
+      split["device_memory_gib"] == 48 and split["memory_gib"] == 16, str(split))
+apple_u = {"vendor": "apple", "family": "apple-m1-pro", "unified": True, "memory_gib": 32, "device_memory_gib": 32}
+with patch.object(a, "meminfo", return_value={"MemAvailable": 44 * 2**30, "Shmem": 20 * 2**30}):
+  check("free memory on an Apple GPU counts another client's shmem against the device limit",
+        a.free_memory(apple_u) == (44.0, 12.0))
+with patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30, "Shmem": 2 * 2**30}):
+  check("free memory on an Apple GPU is the device limit less the desktop's shmem",
+        a.free_memory(apple_u) == (60.0, 30.0))
 (drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
 check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 
@@ -277,6 +288,19 @@ check("an Apple runtime mounts the host ICD, its AGX driver and that driver's ho
       mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro",
                  "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
                  "/usr/lib/libdrm.so.2:/usr/lib/libdrm.so.2:ro"], str(mounts))
+writes = []
+saved = {"recipe": {"name": "Qwen"}, "runtime": {"image": "x"}, "variant": {}, "roles": [], "fileset": "abc"}
+with patch.object(a, "render_container", return_value="new unit"), \
+     patch.object(a, "_read", return_value="old unit"), \
+     patch.object(a, "write_unit_files", side_effect=lambda rid, text: writes.append((rid, text))):
+  a.refresh_host_mounts("rid", saved, apple_u)
+check("a start re-renders a unit left with stale host mounts", writes == [("rid", "new unit")])
+writes.clear()
+with patch.object(a, "render_container", return_value="same unit"), \
+     patch.object(a, "_read", return_value="same unit"), \
+     patch.object(a, "write_unit_files", side_effect=lambda rid, text: writes.append((rid, text))):
+  a.refresh_host_mounts("rid", saved, apple_u)
+check("a start leaves an up-to-date unit alone", writes == [])
 
 
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while

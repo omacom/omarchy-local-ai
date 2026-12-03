@@ -625,12 +625,12 @@ def apple_chip(compat_root="/proc/device-tree"):
   return ""
 
 
-def apple_memory_share():
-  """The fraction of RAM the kernel lets one Apple GPU client address, from the aurora boot
-  parameters, or half by default. Either limit may be raised, never from a runtime; the smaller
-  of the device-wide and per-client limits applies. The kernel reads 0 for the device limit and
-  >= 100 as no device limit, and 0 for a client as the device limit, which is what the Asahi
-  guide recommends raising together."""
+def apple_memory_limits():
+  """The fractions of RAM the kernel lets the Apple GPU address, device-wide (all clients
+  together) and per client, from the aurora boot parameters, or half by default. Either limit
+  may be raised, never from a runtime. The kernel reads 0 for the device limit and >= 100 as no
+  device limit, and 0 for a client as the device limit, which is what the Asahi guide recommends
+  raising together."""
   device = client = APPLE_MEM_LIMIT_DEFAULT
   for arg in _read("/proc/cmdline").split():
     name, _, value = arg.partition("=")
@@ -643,7 +643,13 @@ def apple_memory_share():
       client = pct
   if not 0 < client < 100:
     client = device
-  return min(device, client) / 100
+  return device / 100, min(device, client) / 100
+
+
+def apple_memory_share():
+  """The fraction of RAM one Apple GPU client may address: the smaller of the device-wide and
+  per-client limits."""
+  return apple_memory_limits()[1]
 
 
 def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tree"):
@@ -653,6 +659,7 @@ def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tre
   chip = apple_chip(compat_root)
   if not chip:
     return []
+  device_share, client_share = apple_memory_limits()
   gpus = []
   try:
     renders = sorted(name for name in os.listdir(drm_root) if name.startswith("renderD"))
@@ -671,7 +678,8 @@ def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tre
       "vram_gib": 0,
       "gtt_gib": 0,
       "unified": True,
-      "memory_gib": round(ram_gib * apple_memory_share(), 2),
+      "memory_gib": round(ram_gib * client_share, 2),
+      "device_memory_gib": round(ram_gib * device_share, 2),
       "sysfs": "",
     })
     break
@@ -3430,8 +3438,11 @@ def free_memory(gpu):
   elif gpu["vendor"] == "intel":
     gpu_free = gpu["memory_gib"] - gib(mem.get("GPUActive", 0))
   elif gpu["vendor"] == "apple":
-    # An Apple GPU's heap is RAM, so what it has free is the RAM free, up to the heap's size.
-    gpu_free = min(available, gpu["memory_gib"])
+    # An Apple GPU's heap is RAM, and the kernel bounds it both device-wide (all clients
+    # together) and per client. The GPU's buffers are shmem, so the device-wide limit less the
+    # shmem already held is what all clients have left; the per-client heap caps this one.
+    device_free = max(0.0, gpu.get("device_memory_gib", gpu["memory_gib"]) - gib(mem.get("Shmem", 0)))
+    gpu_free = min(available, gpu["memory_gib"], device_free)
   elif gpu["vendor"] == "nvidia" and not gpu.get("unified"):
     lines = _nvidia_smi("memory.free", gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
     if lines:
@@ -4580,6 +4591,23 @@ def write_unit_files(rid, container_text):
   else:
     write_atomic(quadlet_path(rid), container_text)
   systemctl("daemon-reload", check=True)
+
+
+def refresh_host_mounts(rid, manifest, gpu):
+  """Rewrite a saved unit when the host moved under it: a Mesa update can rename a library the
+  AGX driver loads, leaving the unit mounting paths that no longer exist. Every start renders
+  the unit again from the manifest's own setup and today's GPU, so the image and settings the
+  model was set up with stay, and only the host-dependent lines follow the host."""
+  recipe = manifest.get("recipe")
+  runtime = manifest.get("runtime")
+  if not recipe or not runtime:
+    return
+  try:
+    text = render_container(rid, recipe, runtime, manifest["variant"], manifest["roles"], gpu, manifest["fileset"])
+  except (LocalError, KeyError, TypeError):
+    return
+  if _read(quadlet_path(rid)) != text:
+    write_unit_files(rid, text)
 
 
 def start_unit(rid):
@@ -5762,6 +5790,8 @@ def _start(args, catalog, profile):
   # Here too, not only at refresh: refresh may be what the old hooks failed to run.
   repair_unit_hooks()
   gpu = choose_gpu(profile, manifest["gpu"])
+  # A host Mesa update can rename the libraries the AGX driver loads; mount today's.
+  refresh_host_mounts(rid, manifest, gpu)
   # Shown as loading from the click on; the memory checks below take seconds.
   clear_error(rid)
   with contextlib.suppress(FileNotFoundError):
