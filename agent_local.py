@@ -2570,11 +2570,36 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   return entrypoint, argv, env, skipped
 
 
+def apple_vulkan_mounts():
+  """The host files an Apple Silicon container needs to reach the GPU: the Vulkan ICD directory
+  and the AGX driver it names. The driver is mounted from the host because it must match the
+  running kernel (apple/asahi/aurora), which no pinned image can guarantee; the image carries
+  only llama-server and the loader. libxcb-keysyms is the one host library Ubuntu's slim base
+  lacks."""
+  mounts = ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]
+  for name in ("asahi_icd.aarch64.json", "aurora_icd.aarch64.json", "apple_icd.aarch64.json"):
+    path = f"/usr/share/vulkan/icd.d/{name}"
+    if not os.path.isfile(path):
+      continue
+    try:
+      library = json.loads(_read(path)).get("ICD", {}).get("library_path", "")
+    except ValueError:
+      continue
+    if library and os.path.isfile(library):
+      mounts.append(f"{library}:{library}:ro")
+      mounts.append("/usr/lib/libxcb-keysyms.so.1:/usr/lib/libxcb-keysyms.so.1:ro")
+      break
+  return mounts
+
+
 def device_lines(runtime, gpu):
   lines = []
   for device in runtime.get("run", {}).get("devices", []):
     if device == "render":
       lines.append(f"AddDevice={gpu['render_node']}")
+      if gpu["vendor"] == "apple":
+        # An Apple GPU is reached through Vulkan on the host's AGX driver, mounted read-only.
+        lines += [f"Volume={mount}" for mount in apple_vulkan_mounts()]
     elif device == "kfd":
       lines.append("AddDevice=/dev/kfd")
     elif device == "cdi-nvidia":
