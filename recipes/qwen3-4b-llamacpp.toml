@@ -18,8 +18,8 @@ model = "Qwen3-4B-Q6_K.gguf"
 
 [[variant]]
 ctx = 32768
-peak_ram_gib = 8
-peak_gpu_gib = 8
+peak_ram_gib = 9
+peak_gpu_gib = 9
 
 [sampling]
 temperature = 0.7
