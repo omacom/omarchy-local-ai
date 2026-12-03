@@ -160,7 +160,7 @@ rival = dict(gpu, family="amd-other")
 tied = dict(profile, gpus=[gpu, rival])
 raises("different GPU families tied for memory require selection", lambda: a.choose_gpu(tied), "--gpu")
 check("explicit GPU resolves a memory tie", a.choose_gpu(tied, "amd-other") == rival)
-with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
+with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   n1x = a.machine_profile()
 check("an N1x laptop has a unified NVIDIA GPU of its own family", n1x["ram_class"] == 128 and [(g["vendor"], g["family"], g["memory_gib"]) for g in n1x["gpus"]] == [("nvidia", "nvidia-n1x", 120)])
 spark = dict(recipe, hardware=[{"gpu": "nvidia-gb10", "measured": "measurements/model.toml"}])
@@ -224,6 +224,29 @@ check("integrated graphics on xe with no name of its own is named by its device 
 (drm / "devices" / "0000:00:02.0" / "driver").unlink()
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
+
+# Apple Silicon: the SoC GPU is one unified render node, named by its chip, on the
+# apple/asahi/aurora drivers. The device tree names the chip; the kernel's aurora limits bound it.
+(drm / "drivers" / "apple").mkdir()
+(drm / "drivers" / "aurora").mkdir()
+for render, driver in (("renderD130", "apple"), ("renderD131", "aurora")):
+  (drm / render).mkdir()
+  (drm / render / "device").mkdir()
+  (drm / render / "device" / "driver").symlink_to(drm / "drivers" / driver)
+(drm / "compatible").write_bytes(b"apple,j415s\0apple,t6001\0apple,arm-platform\0")
+with patch.object(a, "_read", side_effect=lambda p, d="": "" if p == "/proc/cmdline" else d):
+  apple = a.apple_gpus(64, str(drm), str(drm))
+check("the Apple GPU on Linux is one unified GPU named by its chip, on any Apple driver",
+      len(apple) == 1 and apple[0]["vendor"] == "apple" and apple[0]["family"] == "apple-m1-max"
+      and apple[0]["unified"] and apple[0]["memory_gib"] == 32 and apple[0]["render_node"] == "/dev/dri/renderD130",
+      str(apple))
+check("a runtime runs on the apple vendor and no other",
+      a.runtime_supports(dict(runtime, gpus=["apple"]), apple[0]) and not a.runtime_supports(dict(runtime, gpus=["amd"]), apple[0]))
+with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=75" if p == "/proc/cmdline" else d):
+  check("a raised aurora memory limit widens what the Apple GPU addresses",
+        a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == 48)
+(drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
+check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
@@ -461,7 +484,7 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx5090", 32, False),
       ], str(nv_cards))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
-     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
      patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   check("unified NVIDIA platforms do not also probe discrete NVIDIA cards", [g["family"] for g in a.machine_profile()["gpus"]] == ["nvidia-gb10"])
 
@@ -750,7 +773,7 @@ needs_more = dict(variant, peak_gpu_gib=38, peak_ram_gib=38)
 check("a unified AMD GPU fits by the cap use can raise it to", halo["max_memory_gib"] == 54 and a.fits(needs_more, profile, halo)[0])
 # A 64 GB Arc B390 on a stock kernel: the page limit holds it to half of RAM, Mesa to three quarters.
 arc_b390 = {"vendor": "intel", "family": "intel-arc-b390", "memory_gib": 31.15, "unified": True}
-with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
   arc_b390 = a.machine_profile()["gpus"][0]
 check("an Intel GPU fits by the three quarters Mesa lets it address once use raises the cap", abs(arc_b390["max_memory_gib"] - 46.7) < 0.1 and a.fits(needs_more, profile, arc_b390)[0]
       and not a.fits(dict(needs_more, peak_gpu_gib=48), profile, arc_b390)[0])
@@ -784,6 +807,7 @@ for label, mem_gib, gpu_fixture, want_class, want_max in (
   with patch.object(a, "platform_name", return_value="x86"), \
        patch.object(a, "amd_gpus", return_value=[dict(gpu_fixture)]), \
        patch.object(a, "intel_gpus", return_value=[]), \
+       patch.object(a, "apple_gpus", return_value=[]), \
        patch.object(a, "nvidia_gpus", return_value=[]), \
        patch.object(a, "meminfo", return_value={"MemTotal": int(round(mem_gib * 2**30))}):
     mp = a.machine_profile()
@@ -1288,7 +1312,7 @@ for name in ("c" * 16, "c" * 16 + ".rank0", "d" * 16, "d" * 16 + ".rank0"):
   (base / name).mkdir(parents=True)
 a.prune_filesets("keep", "c" * 16)
 check("pruning keeps a file set's rank inputs and drops the others'", sorted(p.name for p in base.iterdir()) == ["c" * 16, "c" * 16 + ".rank0"])
-with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]):
+with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]):
   check("no pair without a record of one", "pair" not in a.machine_profile())
   Path(a.pair_path()).parent.mkdir(parents=True, exist_ok=True)
   Path(a.pair_path()).write_text(json.dumps({"peer": "10.99.0.2", "host": "spark2", "home": "/home/u", "ram_gib": 121.9}))

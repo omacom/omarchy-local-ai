@@ -95,7 +95,12 @@ RAM. A measurement on the machine's class is not needed; it gives the panel spee
 also checks current free RAM and GPU memory and reserves 8 GiB for the desktop.
 An Intel GPU is integrated graphics on the `xe` kernel driver (Lunar Lake and newer), named by
 `INTEL_FAMILIES` or else `intel-xe-<device id>`, addressing
-three quarters of RAM up to the kernel's `ttm.pages_limit`; `use` raises that limit as it does for a unified AMD GPU, so a model fits by the three quarters. Memory a GPU driver freed and still
+three quarters of RAM up to the kernel's `ttm.pages_limit`; `use` raises that limit as it does for a unified AMD GPU, so a model fits by the three quarters. An Apple Silicon GPU on Linux is the
+SoC's integrated one, a render node whose driver is `apple`, `asahi` or `aurora` depending on the
+kernel, named by its chip (`apple-m1-pro`, `apple-m2`, …) from the device tree; its unified memory
+is the smaller of the `aurora.mem_limit_pct` and `aurora.client_mem_limit_pct` boot parameters
+(both default to half of RAM), which no runtime knob raises. macOS hosts have no such node, so this
+detection only fires on Apple Silicon Linux. Memory a GPU driver freed and still
 holds in its pool (`GPUReclaim` in `/proc/meminfo`) counts as free RAM: the next model loads into it.
 Clean page cache counts as free too (`MemAvailable`). A start that needs more than is free outside it first asks the kernel to reclaim the shortfall, plus a 2 GiB margin, from the user's own cgroups: it writes `<bytes> swappiness=0` to `user@<uid>.service/memory.reclaim`, which the user owns, so no privilege is needed and only file pages go. The model then gets that memory rather than the kernel compressing apps into zram or, on unified NVIDIA memory, CUDA failing to reclaim it. A paired start does the same on the peer. Cache charged outside the user's cgroups (system services) stays. If the kernel refuses the write (an older one has no `swappiness=` key), the start goes ahead with the cache in place.
 Use, start and removal are serialized. Several models can run at once on distinct,

@@ -134,7 +134,22 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "nvidia", "apple")
+# Apple Silicon on Linux (the Asahi/AGX driver): the GPU is the SoC's integrated one, exposed as
+# one DRM render node whose driver is `apple`, `asahi` or `aurora` depending on the kernel, with
+# unified memory reached through Vulkan (Mesa). The family names the SoC chip, from the device
+# tree's compatible strings, so measurements key on the chip the way the hardware names it.
+APPLE_GPU_DRIVERS = ("apple", "asahi", "aurora")
+APPLE_CHIPS = {
+  "t8103": "apple-m1", "t6000": "apple-m1-pro", "t6001": "apple-m1-max", "t6002": "apple-m1-ultra",
+  "t8112": "apple-m2", "t6020": "apple-m2-pro", "t6021": "apple-m2-max", "t6022": "apple-m2-ultra",
+  "t8122": "apple-m3", "t6030": "apple-m3-pro", "t6034": "apple-m3-max",
+  "t8132": "apple-m4", "t6040": "apple-m4-pro", "t6041": "apple-m4-max",
+}
+# The kernel lets the Apple GPU address `aurora.mem_limit_pct` percent of RAM (device-wide) and
+# each client `aurora.client_mem_limit_pct` (both default 50, boot parameters). A model and its
+# context share the smaller of the two, which no runtime knob raises.
+APPLE_MEM_LIMIT_DEFAULT = 50
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
@@ -596,6 +611,67 @@ def _uma_vram_gib(gpu):
   return 0
 
 
+def apple_chip(compat_root="/proc/device-tree"):
+  """The Apple SoC's chip id (t6000 and friends) from the device tree's compatible strings, or
+  "" on any other machine."""
+  try:
+    data = open(os.path.join(compat_root, "compatible"), "rb").read()
+  except OSError:
+    return ""
+  for token in data.split(b"\0"):
+    match = re.fullmatch(rb"apple,(t[0-9a-f]{4})", token)
+    if match:
+      return match.group(1).decode()
+  return ""
+
+
+def apple_memory_share():
+  """The fraction of RAM the kernel lets one Apple GPU client address, from the aurora boot
+  parameters, or half by default. Either limit may be raised, never from a runtime; the smaller
+  of the device-wide and per-client limits applies."""
+  device = client = APPLE_MEM_LIMIT_DEFAULT
+  for arg in _read("/proc/cmdline").split():
+    name, _, value = arg.partition("=")
+    if value and value.isdigit():
+      if name == "aurora.mem_limit_pct":
+        device = int(value)
+      elif name == "aurora.client_mem_limit_pct":
+        client = int(value)
+  return min(device, client) / 100
+
+
+def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tree"):
+  """The Apple Silicon GPU on Linux (the Asahi/AGX driver): one render node with unified memory,
+  Vulkan through Mesa. Machines running macOS have no such node — and their Podman VM has no GPU
+  either — so this only ever fires on Apple Silicon Linux."""
+  chip = apple_chip(compat_root)
+  if not chip:
+    return []
+  gpus = []
+  try:
+    renders = sorted(name for name in os.listdir(drm_root) if name.startswith("renderD"))
+  except OSError:
+    return gpus
+  for render in renders:
+    device = os.path.join(drm_root, render, "device")
+    driver = os.path.basename(os.path.realpath(os.path.join(device, "driver"))) if os.path.isdir(os.path.join(device, "driver")) else ""
+    if driver not in APPLE_GPU_DRIVERS:
+      continue
+    gpus.append({
+      "vendor": "apple",
+      "family": APPLE_CHIPS.get(chip, f"apple-{chip}"),
+      "chip": chip,
+      "render_node": f"/dev/dri/{render}",
+      "vram_gib": 0,
+      "gtt_gib": 0,
+      "unified": True,
+      "memory_gib": round(ram_gib * apple_memory_share(), 2),
+      "sysfs": "",
+    })
+    break
+  return gpus
+
+
 def gpu_memory_ceiling_gib(gpu, ram_gib):
   """The most memory this GPU can be given to address: a unified AMD GPU's cap can rise to its
   BIOS UMA carve-out plus all of Linux-visible RAM but the desktop's reserve (since BIOS carves
@@ -681,6 +757,9 @@ def machine_profile():
   for gpu in gpus:
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
   for gpu in intel_gpus(ram):
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpus.append(gpu)
+  for gpu in apple_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
     gpus.append(gpu)
   if platform in NVIDIA_UNIFIED_FAMILIES:
@@ -3285,6 +3364,9 @@ def free_memory(gpu):
       gpu_free = gib(vram[0] - vram[1])
   elif gpu["vendor"] == "intel":
     gpu_free = gpu["memory_gib"] - gib(mem.get("GPUActive", 0))
+  elif gpu["vendor"] == "apple":
+    # An Apple GPU's heap is RAM, so what it has free is the RAM free, up to the heap's size.
+    gpu_free = min(available, gpu["memory_gib"])
   elif gpu["vendor"] == "nvidia" and not gpu.get("unified"):
     lines = _nvidia_smi("memory.free", gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
     if lines:
