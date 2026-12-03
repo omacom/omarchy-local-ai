@@ -652,6 +652,22 @@ def apple_memory_share():
   return apple_memory_limits()[1]
 
 
+def apple_gpu_memory(path):
+  """The Asahi driver's GPU memory accounting, from sysfs: (device-wide limit, per-client limit,
+  committed bytes), or None on a kernel that does not expose it. `user_committed` plus
+  `kernel_resident` is what the GPU already holds across all clients; `user_kept` is memory the
+  kernel keeps for a client but can reclaim, so it is not counted."""
+  values = {}
+  for line in _read(path).splitlines():
+    name, _, value = line.partition(" ")
+    if value.isdigit():
+      values[name] = int(value)
+  if "limit" not in values or "client_limit" not in values:
+    return None
+  used = values.get("user_committed", 0) + values.get("kernel_resident", 0)
+  return values["limit"], values["client_limit"], max(0, used)
+
+
 def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tree"):
   """The Apple Silicon GPU on Linux (the Asahi/AGX driver): one render node with unified memory,
   Vulkan through Mesa. Machines running macOS have no such node — and their Podman VM has no GPU
@@ -670,6 +686,8 @@ def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tre
     driver = os.path.basename(os.path.realpath(os.path.join(device, "driver"))) if os.path.isdir(os.path.join(device, "driver")) else ""
     if driver not in APPLE_GPU_DRIVERS:
       continue
+    memory_path = os.path.join(device, "gpu_memory")
+    memory = apple_gpu_memory(memory_path)
     gpus.append({
       "vendor": "apple",
       "family": APPLE_CHIPS.get(chip, f"apple-{chip}"),
@@ -678,8 +696,9 @@ def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tre
       "vram_gib": 0,
       "gtt_gib": 0,
       "unified": True,
-      "memory_gib": round(ram_gib * client_share, 2),
-      "device_memory_gib": round(ram_gib * device_share, 2),
+      "memory_gib": round(gib(memory[1]) if memory else ram_gib * client_share, 2),
+      "device_memory_gib": round(gib(memory[0]) if memory else ram_gib * device_share, 2),
+      "apple_memory_sysfs": memory_path,
       "sysfs": "",
     })
     break
@@ -3438,11 +3457,17 @@ def free_memory(gpu):
   elif gpu["vendor"] == "intel":
     gpu_free = gpu["memory_gib"] - gib(mem.get("GPUActive", 0))
   elif gpu["vendor"] == "apple":
-    # An Apple GPU's heap is RAM, and the kernel bounds it both device-wide (all clients
-    # together) and per client. The GPU's buffers are shmem, so the device-wide limit less the
-    # shmem already held is what all clients have left; the per-client heap caps this one.
-    device_free = max(0.0, gpu.get("device_memory_gib", gpu["memory_gib"]) - gib(mem.get("Shmem", 0)))
-    gpu_free = min(available, gpu["memory_gib"], device_free)
+    # The Asahi driver reports the device-wide limit, the per-client limit and what the GPU
+    # already holds across all clients. A new client may address its own limit, and all clients
+    # together only what the device has left; `available` still guards host RAM, and unrelated
+    # tmpfs is not charged to the GPU.
+    memory = apple_gpu_memory(gpu.get("apple_memory_sysfs", ""))
+    if memory:
+      limit, client_limit, used = memory
+      gpu_free = min(available, gib(client_limit), gib(max(0, limit - used)))
+    else:
+      # An older kernel without gpu_memory: the smaller of the cmdline limits is all we know.
+      gpu_free = min(available, gpu["memory_gib"])
   elif gpu["vendor"] == "nvidia" and not gpu.get("unified"):
     lines = _nvidia_smi("memory.free", gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
     if lines:

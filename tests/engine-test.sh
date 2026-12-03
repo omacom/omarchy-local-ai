@@ -257,13 +257,22 @@ with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=
   split = a.apple_gpus(64, str(drm), str(drm))[0]
 check("the Apple GPU keeps the device-wide limit apart from the per-client heap",
       split["device_memory_gib"] == 48 and split["memory_gib"] == 16, str(split))
-apple_u = {"vendor": "apple", "family": "apple-m1-pro", "unified": True, "memory_gib": 32, "device_memory_gib": 32}
-with patch.object(a, "meminfo", return_value={"MemAvailable": 44 * 2**30, "Shmem": 20 * 2**30}):
-  check("free memory on an Apple GPU counts another client's shmem against the device limit",
+apple_u = {"vendor": "apple", "family": "apple-m1-pro", "unified": True, "memory_gib": 32, "device_memory_gib": 32, "apple_memory_sysfs": "/sys/class/drm/renderD128/device/gpu_memory"}
+with patch.object(a, "apple_gpu_memory", return_value=(32 * 2**30, 32 * 2**30, 20 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 44 * 2**30}):
+  check("free memory on an Apple GPU subtracts what all clients committed from the device limit",
         a.free_memory(apple_u) == (44.0, 12.0))
-with patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30, "Shmem": 2 * 2**30}):
-  check("free memory on an Apple GPU is the device limit less the desktop's shmem",
+with patch.object(a, "apple_gpu_memory", return_value=(32 * 2**30, 32 * 2**30, 2 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30}):
+  check("free memory on an Apple GPU is the device limit less its committed buffers",
         a.free_memory(apple_u) == (60.0, 30.0))
+with patch.object(a, "apple_gpu_memory", return_value=None), patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30}):
+  check("an Apple GPU without gpu_memory falls back to its per-client heap",
+        a.free_memory(apple_u) == (60.0, 32.0))
+memfile = Path(os.environ["HOME"]) / "gpu_memory"
+memfile.write_text("user_committed 21474836480\nkernel_resident 1048576\nlimit 34359738368\nclient_limit 34359738368\nuser_kept 0\n")
+check("the Apple GPU reads the device limit, client limit and committed memory from sysfs",
+      a.apple_gpu_memory(str(memfile)) == (34359738368, 34359738368, 21474836480 + 1048576))
+check("an Apple GPU without a gpu_memory file has no sysfs accounting",
+      a.apple_gpu_memory(str(memfile) + ".missing") is None)
 (drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
 check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 
