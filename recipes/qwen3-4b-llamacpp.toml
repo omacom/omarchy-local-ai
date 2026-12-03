@@ -1,0 +1,30 @@
+# Alibaba's Qwen3 4B, the first recipe on Apple Silicon: a small model to prove the Vulkan path
+# end to end. The AGX heap is half of RAM, so a 4B in Q6_K sits comfortably beside a 32K context.
+name = "Qwen3 4B"
+runtime = "llamacpp-vulkan"
+vendor = "qwen"
+architecture = "dense"
+
+[[hardware]]
+gpu = "apple-m1-pro"
+measured = "measurements/qwen3-4b-llamacpp-apple-m1-pro.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-GGUF"
+revision = "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
+license = "apache-2.0"
+files = ["Qwen3-4B-Q6_K.gguf"]
+model = "Qwen3-4B-Q6_K.gguf"
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 8
+peak_gpu_gib = 8
+
+[sampling]
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+
+[server]
+args = ["--parallel", "1"]

@@ -3196,6 +3196,11 @@
     ],
     "unsloth/Qwen3-4B-GGUF@22c9fc8a8c7700b76a1789366280a6a5a1ad1120": [
       {
+        "path": "Qwen3-4B-Q6_K.gguf",
+        "sha256": "002b8b61c298976afc2c9c3ca65f9dbb28deba22c4b6381853dfaa92b5690022",
+        "size": 3306261792
+      },
+      {
         "path": "Qwen3-4B-Q8_0.gguf",
         "sha256": "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d",
         "size": 4280405792
