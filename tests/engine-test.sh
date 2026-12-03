@@ -245,6 +245,14 @@ check("a runtime runs on the apple vendor and no other",
 with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=75" if p == "/proc/cmdline" else d):
   check("a raised aurora memory limit widens what the Apple GPU addresses",
         a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == 48)
+for cmdline, gib, what in (
+    ("aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0", 48, "a client limit of 0 is the device limit"),
+    ("aurora.mem_limit_pct=0 aurora.client_mem_limit_pct=0", 64, "0 on both limits is no limit"),
+    ("aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=25", 16, "the smaller of the two limits applies"),
+    ("aurora.client_mem_limit_pct=0 aurora.mem_limit_pct=75", 48, "the order of the parameters does not matter"),
+):
+  with patch.object(a, "_read", side_effect=lambda p, d="", c=cmdline: c if p == "/proc/cmdline" else d):
+    check(f"{what}", a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == gib)
 (drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
 check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 

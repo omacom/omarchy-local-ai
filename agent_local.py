@@ -628,15 +628,21 @@ def apple_chip(compat_root="/proc/device-tree"):
 def apple_memory_share():
   """The fraction of RAM the kernel lets one Apple GPU client address, from the aurora boot
   parameters, or half by default. Either limit may be raised, never from a runtime; the smaller
-  of the device-wide and per-client limits applies."""
+  of the device-wide and per-client limits applies. The kernel reads 0 for the device limit and
+  >= 100 as no device limit, and 0 for a client as the device limit, which is what the Asahi
+  guide recommends raising together."""
   device = client = APPLE_MEM_LIMIT_DEFAULT
   for arg in _read("/proc/cmdline").split():
     name, _, value = arg.partition("=")
-    if value and value.isdigit():
-      if name == "aurora.mem_limit_pct":
-        device = int(value)
-      elif name == "aurora.client_mem_limit_pct":
-        client = int(value)
+    if not value.isdigit():
+      continue
+    pct = int(value)
+    if name == "aurora.mem_limit_pct":
+      device = pct if 0 < pct < 100 else 100
+    elif name == "aurora.client_mem_limit_pct":
+      client = pct
+  if not 0 < client < 100:
+    client = device
   return min(device, client) / 100
 
 
