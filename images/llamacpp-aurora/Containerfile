@@ -1,0 +1,72 @@
+# llama.cpp's llama-server, built with Vulkan for Apple Silicon, as
+# runtimes/llamacpp-vulkan.toml runs it, published as ghcr.io/omacom/omarchy-local-ai/llamacpp-aurora.
+# Built from ggml-org/llama.cpp at a pinned commit with no patches. The image carries no Mesa and no
+# weights: the host's AGX driver (apple/asahi/aurora) is mounted read-only at run time, because it
+# must match the running kernel and no pinned image can guarantee that. Only llama-server, its
+# libggml CPU backends (one per armv8 variant, picked at start), the Vulkan loader, curl and static
+# busybox ship, beside their exact shared libraries. The README's "Build a runtime image" says how to
+# rebuild, publish and pin it.
+
+ARG BASE=docker.io/library/ubuntu:26.04
+
+FROM ${BASE} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
+      libvulkan-dev glslc spirv-headers curl busybox-static \
+ && rm -rf /var/lib/apt/lists/*
+# llama.cpp's build tag for COMMIT, which names the published image (b12464-<n>).
+ARG BUILD=b12464
+ARG COMMIT=d3c3e242c16b8cbf51400fad410cd69b22d64f35
+RUN git clone https://github.com/ggml-org/llama.cpp /src \
+ && git -C /src checkout --quiet "$COMMIT"
+# One CPU backend per armv8 instruction set, picked at start, so the image runs on any Apple Silicon.
+RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+      -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
+ && cmake --build /build -j"$(nproc)" \
+ && DESTDIR=/out cmake --install /build --strip
+# The licenses of llama.cpp, ggml and the third-party code built in.
+RUN mkdir -p /licenses \
+ && cd /src \
+ && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
+    | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
+# Stage a minimal runtime rootfs: llama-server, its CPU backends and core libs, the Vulkan loader,
+# libgomp, curl, static busybox (sh/grep for health probes and CI), and their exact shared libraries.
+# No ICD is staged; the host's AGX driver and ICD are mounted at run time.
+RUN set -euo pipefail \
+ && mkdir -p /rootfs/usr/bin /rootfs/usr/lib /rootfs/etc /rootfs/tmp /rootfs/usr/share/vulkan/icd.d \
+ && chmod 1777 /rootfs/tmp \
+ && ln -s usr/bin /rootfs/bin && ln -s usr/bin /rootfs/sbin && ln -s usr/lib /rootfs/lib && ln -s usr/lib /rootfs/lib64 \
+ && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nrender:x:989:\nnobody:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && install -Dm755 /out/usr/bin/llama-server /rootfs/usr/bin/llama-server \
+ && cp -a /out/usr/bin/libggml-*.so /rootfs/usr/lib/ \
+ && libdir=/out/usr/lib/aarch64-linux-gnu \
+ && for lib in libllama libllama-common libllama-server-impl libggml libggml-base libmtmd; do \
+      cp -a "$libdir"/"$lib".so* /rootfs/usr/lib/; \
+    done \
+ && install -Dm755 "$(command -v busybox)" /rootfs/usr/bin/busybox \
+ && for cmd in sh grep env; do ln -s busybox "/rootfs/usr/bin/$cmd"; done \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && cp -a /usr/lib/aarch64-linux-gnu/libvulkan.so.1* /rootfs/usr/lib/ \
+ && cp -a /usr/lib/aarch64-linux-gnu/libgomp.so.1* /rootfs/usr/lib/ \
+ && LD_LIBRARY_PATH=/rootfs/usr/lib ldd /rootfs/usr/bin/llama-server /rootfs/usr/lib/libggml-*.so /rootfs/usr/lib/libllama*.so /usr/bin/curl /usr/lib/aarch64-linux-gnu/libvulkan.so.1 2>/dev/null \
+    | awk '/=> \// { print $3 } /^\t\// { print $1 }' | sort -u \
+    | while read -r lib; do \
+        real=$(readlink -f "$lib"); rbase=$(basename "$real"); \
+        [ -e "/rootfs/usr/lib/$rbase" ] || cp -a "$real" "/rootfs/usr/lib/$rbase"; \
+      done \
+ && ldconfig -r /rootfs \
+ && find /rootfs -exec touch -h -d @0 {} +
+
+FROM scratch
+COPY --from=build /rootfs/ /
+COPY --from=build /licenses /usr/share/licenses/llama.cpp
+ENV PATH=/usr/bin:/bin
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="llama.cpp's llama-server, built with Vulkan for omarchy-local-ai on Apple Silicon"
+LABEL org.opencontainers.image.licenses="MIT"
+EXPOSE 8080
+CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]
