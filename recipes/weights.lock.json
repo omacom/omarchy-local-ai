@@ -3182,6 +3182,11 @@
     ],
     "unsloth/Qwen3-4B-GGUF@22c9fc8a8c7700b76a1789366280a6a5a1ad1120": [
       {
+        "path": "Qwen3-4B-Q6_K.gguf",
+        "sha256": "002b8b61c298976afc2c9c3ca65f9dbb28deba22c4b6381853dfaa92b5690022",
+        "size": 3306261792
+      },
+      {
         "path": "Qwen3-4B-Q8_0.gguf",
         "sha256": "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d",
         "size": 4280405792
@@ -3192,6 +3197,13 @@
         "path": "Qwen3-4B-Instruct-2507-Q8_0.gguf",
         "sha256": "391c1e410fd9f4cf2de2b510273b56a84c19ce18f4fa3bfb3774031dac4ef068",
         "size": 4280405600
+      }
+    ],
+    "unsloth/Qwen3.6-35B-A3B-GGUF@a483e9e6cbd595906af30beda3187c2663a1118c": [
+      {
+        "path": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+        "sha256": "a8138f183e3993f12cdc23afd2babb8cdb084e64088ce4a256d49101d47b949c",
+        "size": 20893015008
       }
     ],
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF@5bc3e238d916f48a861bac2f8a1990a0e9b7e98d": [
