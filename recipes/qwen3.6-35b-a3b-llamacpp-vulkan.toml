@@ -13,6 +13,10 @@ architecture = "moe"
 gpu = "apple-m1-pro"
 measured = "measurements/qwen3.6-35b-a3b-llamacpp-vulkan-apple-m1-pro.toml"
 
+[[hardware]]
+gpu = "apple-m4-pro"
+measured = "measurements/qwen3.6-35b-a3b-llamacpp-vulkan-apple-m4-pro.toml"
+
 [[artifacts]]
 repo = "unsloth/Qwen3.6-35B-A3B-GGUF"
 revision = "a483e9e6cbd595906af30beda3187c2663a1118c"
@@ -31,4 +35,4 @@ top_p = 0.8
 top_k = 20
 
 [server]
-args = ["--parallel", "1"]
+args = ["--parallel", "1", "--cache-ram", "2048"]

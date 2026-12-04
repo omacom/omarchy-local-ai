@@ -156,3 +156,11 @@ music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 gpu = "apple-m1-pro"
 ram_class = 32
 recipes = ["qwen3.6-35b-a3b-llamacpp-vulkan"]
+
+# On an M4 Pro (46.6 GiB reported, 64 GB class) the same recipe loads in 11 s and is faster:
+# 46.9 tok/s short, 26.9 tok/s at 31.7K tokens, 158.5 tok/s prefill (e-fu's record). The 32K
+# variant fits with room, so this class needs no separate sizing.
+[[class]]
+gpu = "apple-m4-pro"
+ram_class = 64
+recipes = ["qwen3.6-35b-a3b-llamacpp-vulkan"]
