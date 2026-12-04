@@ -1188,6 +1188,7 @@ def validate_pair_runtime(where, runtime, run):
 
 ARCHITECTURES = ("dense", "moe")
 INPUTS = ("text", "image")
+REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def validate_recipe(rid, recipe, runtimes, root=None):
@@ -1227,6 +1228,14 @@ def validate_recipe(rid, recipe, runtimes, root=None):
   # screenshot to a model it thinks is text-only fails every later request.
   if "input" in recipe and not (isinstance(recipe["input"], list) and "text" in recipe["input"] and all(item in INPUTS for item in recipe["input"]) and len(set(recipe["input"])) == len(recipe["input"])):
     errors.append(f"{where}.input: must list text and optionally image")
+  if "reasoning_efforts" in recipe and not (
+      isinstance(recipe["reasoning_efforts"], list)
+      and kind == "text"
+      and recipe["reasoning_efforts"]
+      and all(item in REASONING_EFFORTS for item in recipe["reasoning_efforts"])
+      and len(set(recipe["reasoning_efforts"])) == len(recipe["reasoning_efforts"])
+  ):
+    errors.append(f"{where}.reasoning_efforts: must be a non-empty list of unique levels from {', '.join(REASONING_EFFORTS)}, for text models only")
   runtime_id = recipe.get("runtime")
   runtime = runtimes.get(runtime_id)
   if runtime is None:
@@ -6208,6 +6217,7 @@ def shared_listing(record, catalog, profile, dns):
       "ctx": model["ctx"],
       "max_tokens": max_output_tokens(manifest) if manifest else DEFAULT_MAX_OUTPUT_TOKENS,
       "input": model_inputs(manifest) if manifest else ["text"],
+      **({"reasoning_efforts": efforts} if (efforts := model_reasoning_efforts(manifest) if manifest else None) else {}),
       "unit": model["unit"],
       "error": model["error"],
       "fits": model["fits"],
@@ -6867,6 +6877,8 @@ def clean_listing(listing, dns):
       continue
     observed = model.get("observed") if isinstance(model.get("observed"), dict) else {}
     inputs = [value for value in model.get("input") or ["text"] if value in INPUTS] if isinstance(model.get("input"), list) else ["text"]
+    efforts = ([value for value in model.get("reasoning_efforts") if value in REASONING_EFFORTS]
+               if isinstance(model.get("reasoning_efforts"), list) else [])
     ctx = _number(model.get("ctx"))
     tokens = _number(model.get("max_tokens"))
     models.append({
@@ -6881,6 +6893,7 @@ def clean_listing(listing, dns):
       "ctx": int(ctx) if ctx and ctx > 0 else 0,
       "max_tokens": int(min(tokens, ctx or tokens)) if tokens and tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS,
       "input": inputs or ["text"],
+      **({"reasoning_efforts": list(dict.fromkeys(efforts))} if efforts else {}),
       "unit": model.get("unit") if model.get("unit") in REMOTE_UNITS else "inactive",
       "error": _clean(model.get("error"), 300),
       "fits": model.get("fits") is not False,
@@ -7310,6 +7323,7 @@ def remote_target(model):
     # A host that doesn't publish its cap yet gets the old default.
     "max_tokens": model.get("max_tokens") or DEFAULT_MAX_OUTPUT_TOKENS,
     "input": model["input"],
+    "reasoning_efforts": model.get("reasoning_efforts"),
     "file": f"{model['host']}--{model['recipe']}",
   }
 
@@ -7328,12 +7342,13 @@ def local_target(manifest):
     "ctx": manifest["variant"]["ctx"],
     "max_tokens": max_output_tokens(manifest),
     "input": model_inputs(manifest),
+    "reasoning_efforts": model_reasoning_efforts(manifest),
     "file": rid,
   }
 
 
 def pi_model(target):
-  return {
+  model = {
     "type": "chat",
     "id": target["model"],
     "name": target["name"],
@@ -7344,6 +7359,14 @@ def pi_model(target):
     "contextWindow": target["ctx"],
     "maxTokens": target["max_tokens"],
   }
+  if target.get("reasoning_efforts"):
+    efforts = set(target["reasoning_efforts"])
+    effort_map = {level: (level if level in efforts else None) for level in ("minimal", "low", "medium", "high")}
+    for level in ("xhigh", "max"):
+      if level in efforts:
+        effort_map[level] = level
+    model["thinkingLevelMap"] = effort_map
+  return model
 
 
 def pi_provider_source(header, targets):
@@ -7455,6 +7478,11 @@ def max_output_tokens(manifest):
 
 def model_inputs(manifest):
   return list(manifest["recipe"].get("input", ["text"]))
+
+
+def model_reasoning_efforts(manifest):
+  efforts = manifest.get("recipe", {}).get("reasoning_efforts")
+  return list(efforts) if isinstance(efforts, list) and efforts else None
 
 
 def opencode_overlay(rid=None):

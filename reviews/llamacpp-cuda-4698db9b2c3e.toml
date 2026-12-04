@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+publisher = "Omacom (published by .github/workflows/images.yml as llamacpp-cuda:v1.1.1-104 from images/llamacpp-cuda: ggml-org/llama.cpp v1.1.1 with no patches)"
+reviewer = "Antigravity for David Heinemeier Hansson"
+date = "2026-12-04"
+version = "llama.cpp v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0), built with CUDA 13.4.3 (--compress-mode=size --concat) for compute 12.1a onto scratch"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp-cuda/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT (the LICENSE at 1579b025 hashes as above); ggml is MIT; its vendored third-party code keeps its notices; the texts ship in /usr/share/licenses/llama.cpp",
+  "license: libcudart.so.13, libcublas.so.13 and libcublasLt.so.13 (CUDA 13.4.3) are redistributables under NVIDIA's CUDA EULA, Attachment A, shipped inside this value-added runtime with their package copyright files in /usr/share/licenses/llama.cpp/nvidia",
+  "build: images/llamacpp-cuda/Containerfile builds ggml-org/llama.cpp at commit 1579b02545274244eb159d204218d8dfab37baf0 on docker.io/nvidia/cuda@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9 (13.4.3-devel-ubuntu24.04) with CUDA_ARCHITECTURES=121a, --compress-mode=size --concat, GGML_CUDA_FA_ALL_QUANTS=ON, GGML_CUDA_NCCL=OFF, GGML_BACKEND_DL=ON and LLAMA_OPENSSL=OFF, and stages only stripped llama-server, libggml-*.so, cuBLAS/cudart, curl, static busybox and exact shared libs onto scratch (639.8 MiB compressed, 5 layers); built and published as v1.1.1-104 by .github/workflows/images.yml (run 47338069829)",
+  "behavior: loads models from local paths only; carries no weights; runs with --offline and --no-webui and reserves download, tool, agent, MCP, RPC and web UI flags; libcuda arrives through CDI",
+  "acceptance (2026-12-04): pulled anonymously from GHCR and verified live on a DGX Spark (NVIDIA GB10) with Qwen4 35B-A3B UD-Q4_K_XL + MTP-Q8_0 + BF16 mmproj under read-only root, tmpfs at /tmp, all capabilities dropped, no-new-privileges and CDI GPU; rejects requests without the key (401) and serves with it (200) on /v1/models (/health 200), generates chat completions on CUDA, and exits cleanly on SIGTERM",
+]

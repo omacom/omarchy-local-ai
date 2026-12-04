@@ -1,0 +1,48 @@
+recipe = "qwen4-35b-a3b-llamacpp"
+measured_at = "2026-12-04"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:c1ea391c6d207adb02e9b63528c6fda565c94a1a5bf2975ffe5d6d25322320ff"
+ctx = 262144
+load_seconds = 6.0
+fileset = "25b3650c783b1920"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 192
+system = "Framework Desktop (AMD Ryzen AI Max 400 Series)"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+
+[memory]
+observed_at_load_gib = 24.7
+min_available_during_bench_gib = 112.8
+total_gib = 184.6
+
+[short]
+prompt_tokens = 52
+completion_tokens = 400
+ttft_s = 0.36
+prefill_tok_s = 143.5
+decode_tok_s = 85.6
+total_s = 5.02
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 30.34
+prefill_tok_s = 1045.4
+decode_tok_s = 135.0
+total_s = 34.12
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 2.2
+prefill_tok_s = 1051.4
+decode_tok_s = 319.0
+total_s = 3.81
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"

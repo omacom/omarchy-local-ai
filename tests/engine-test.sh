@@ -3040,5 +3040,76 @@ for caddyfile in caddyfiles:
   needed = {"admin off", "auto_https off", "persist_config off", "storage_clean_interval off"}
   check(f"{rel} disables admin, auto HTTPS, config persistence and storage cleaning for read-only root",
         needed.issubset(opts), f"missing {sorted(needed - opts)}")
+
+# Qwen4 35B-A3B Vulkan gating: 20+ GiB iGPU/dGPU floor, Intel restricted to Panther Lake 12Xe (Arc B390).
+real_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+b390_32 = ({"platform": "x86", "ram_gib": 30.9, "ram_class": 32},
+           {"vendor": "intel", "family": "intel-arc-b390", "unified": True, "memory_gib": 22.9, "max_memory_gib": 22.9})
+b390_64 = ({"platform": "x86", "ram_gib": 62.3, "ram_class": 64},
+           {"vendor": "intel", "family": "intel-arc-b390", "unified": True, "memory_gib": 46.7, "max_memory_gib": 46.7})
+lunar_32 = ({"platform": "x86", "ram_gib": 30.9, "ram_class": 32},
+            {"vendor": "intel", "family": "intel-arc-140v", "unified": True, "memory_gib": 22.9, "max_memory_gib": 22.9})
+ptl_other = ({"platform": "x86", "ram_gib": 30.9, "ram_class": 32},
+             {"vendor": "intel", "family": "intel-xe-b081", "unified": True, "memory_gib": 22.9, "max_memory_gib": 22.9})
+amd_16g = ({"platform": "x86", "ram_gib": 32.0, "ram_class": 32},
+           {"vendor": "amd", "family": "amd-gfx1200", "unified": False, "memory_gib": 16.0, "max_memory_gib": 16.0, "vram_class": 16})
+amd_20g = ({"platform": "x86", "ram_gib": 32.0, "ram_class": 32},
+           {"vendor": "amd", "family": "amd-gfx1100", "unified": False, "memory_gib": 20.0, "max_memory_gib": 20.0, "vram_class": 20})
+amd_24g = ({"platform": "x86", "ram_gib": 32.0, "ram_class": 32},
+           {"vendor": "amd", "family": "amd-gfx1100", "unified": False, "memory_gib": 24.0, "max_memory_gib": 24.0, "vram_class": 24})
+halo_192 = ({"platform": "x86", "ram_gib": 184.6, "ram_class": 192},
+            {"vendor": "amd", "family": "amd-strix-halo", "unified": True, "memory_gib": 176.0, "max_memory_gib": 176.0})
+n1x_128 = ({"platform": "aarch64-n1x", "ram_gib": 120.0, "ram_class": 128},
+           {"vendor": "nvidia", "family": "nvidia-n1x", "unified": True, "memory_gib": 120.0, "max_memory_gib": 120.0})
+
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *b390_32)
+check("qwen4-35b-a3b-llamacpp fits 32 GB Panther Lake Arc B390 at 64K ctx beside the desktop", v is not None and v["ctx"] == 65536, repr(v))
+b390_20g = ({"platform": "x86", "ram_gib": 28.5, "ram_class": 32},
+            {"vendor": "intel", "family": "intel-arc-b390", "unified": True, "memory_gib": 20.0, "max_memory_gib": 20.0})
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *b390_20g)
+check("qwen4-35b-a3b-llamacpp fits a unified GPU at the 20 GiB floor with 64K ctx", v is not None and v["ctx"] == 65536, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *b390_64)
+check("qwen4-35b-a3b-llamacpp picks 262K ctx on 64 GB Panther Lake Arc B390", v is not None and v["ctx"] == 262144, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *lunar_32)
+check("qwen4-35b-a3b-llamacpp excludes Lunar Lake Arc 140V", v is None, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *ptl_other)
+check("qwen4-35b-a3b-llamacpp excludes non-B390 Intel Xe Panther Lake SKUs", v is None, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *amd_16g)
+check("qwen4-35b-a3b-llamacpp excludes 16 GB discrete AMD GPUs (below 20 GiB floor)", v is None, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *amd_20g)
+check("qwen4-35b-a3b-llamacpp fits 20 GB discrete AMD GPUs at 64K ctx", v is not None and v["ctx"] == 65536, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *amd_24g)
+check("qwen4-35b-a3b-llamacpp fits 24 GB discrete AMD GPUs at 131K ctx", v is not None and v["ctx"] == 131072, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp", *halo_192)
+check("qwen4-35b-a3b-llamacpp fits Strix Halo at 262K ctx", v is not None and v["ctx"] == 262144, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp-cuda", *n1x_128)
+check("qwen4-35b-a3b-llamacpp-cuda fits 128 GB N1x at 262K ctx", v is not None and v["ctx"] == 262144, repr(v))
+check("retired qwen3.6-35b-a3b-llamacpp stays on its existing llamacpp runtime pin",
+      real_cat.recipes["qwen3.6-35b-a3b-llamacpp"]["runtime"] == "llamacpp"
+      and real_cat.recipes["qwen4-35b-a3b-llamacpp"]["runtime"] == "llamacpp-qwen4")
+
+# Qwen4 x86 CUDA gating (discrete NVIDIA >= 20 GiB VRAM, compute 8.6/8.9/12.0+) and Pi thinkingLevelMap.
+rtx_5060ti = ({"platform": "x86", "ram_gib": 32.0, "ram_class": 32},
+              {"vendor": "nvidia", "family": "nvidia-rtx5060-ti", "unified": False, "memory_gib": 16.0, "max_memory_gib": 16.0, "vram_class": 16, "compute_cap": "12.0"})
+rtx_5090_lap = ({"platform": "x86", "ram_gib": 64.0, "ram_class": 64},
+                {"vendor": "nvidia", "family": "nvidia-rtx5090-laptop", "unified": False, "memory_gib": 24.0, "max_memory_gib": 24.0, "vram_class": 24, "compute_cap": "12.0"})
+rtx_pro_6000 = ({"platform": "x86", "ram_gib": 125.2, "ram_class": 128},
+                {"vendor": "nvidia", "family": "nvidia-rtx-pro-6000-blackwell-workstation-edition", "unified": False, "memory_gib": 95.6, "max_memory_gib": 95.6, "vram_class": 96, "compute_cap": "12.0"})
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp-cuda-x86", *rtx_5060ti)
+check("qwen4-35b-a3b-llamacpp-cuda-x86 excludes 16 GB discrete NVIDIA cards", v is None, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp-cuda-x86", *rtx_5090_lap)
+check("qwen4-35b-a3b-llamacpp-cuda-x86 fits 24 GB discrete NVIDIA cards at 64K ctx", v is not None and v["ctx"] == 65536, repr(v))
+v, _ = a.compatibility(real_cat, "qwen4-35b-a3b-llamacpp-cuda-x86", *rtx_pro_6000)
+check("qwen4-35b-a3b-llamacpp-cuda-x86 fits 96 GB RTX PRO 6000 at 262K ctx", v is not None and v["ctx"] == 262144, repr(v))
+pi_m = a.pi_model({
+  "model": "qwen4-35b-a3b-llamacpp", "name": "Qwen4 35B-A3B", "base_url": "http://127.0.0.1:11437/v1",
+  "input": ["text", "image"], "ctx": 262144, "max_tokens": 16384, "reasoning_efforts": ["low", "high", "xhigh"],
+})
+check("pi_model emits thinkingLevelMap hiding unsupported minimal/medium and enabling xhigh",
+      pi_m.get("thinkingLevelMap") == {"minimal": None, "low": "low", "medium": None, "high": "high", "xhigh": "xhigh"},
+      repr(pi_m.get("thinkingLevelMap")))
+cleaned = a.clean_listing({"schema": a.NETWORK_SCHEMA, "models": [{"recipe": "qwen4-35b-a3b-llamacpp", "ctx": 131072, "reasoning_efforts": ["low", "bogus", "high", "high", "xhigh"]}]}, "box.tail.ts.net")
+check("clean_listing preserves valid unique reasoning_efforts and drops unknown levels",
+      cleaned["models"][0].get("reasoning_efforts") == ["low", "high", "xhigh"], repr(cleaned))
 PY
 python3 -m unittest discover -s "$ROOT/tests" -p "test_mirror_*.py" -v

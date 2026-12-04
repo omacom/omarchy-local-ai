@@ -1,0 +1,81 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-qwen4"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 28.6
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Qwen4's chat template supports low, high and xhigh (not minimal or medium); Pi hides unsupported levels.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/qwen4-35b-a3b-llamacpp-strix-halo.toml"
+
+[[hardware]]
+gpu = "intel-arc-b390"
+measured = "measurements/qwen4-35b-a3b-llamacpp-arc-b390.toml"
+
+# Unsloth's Dynamic v3.1 UD-IQ3_S build of Qwen4-35B-A3B (17.03 GiB main weights with embedded
+# Q4_K MTP head + 10.73 GiB Engram n-gram table lazily mapped from disk via --lazy-mode on),
+# plus the BF16 vision projector (861 MiB). Retains 94.7% (-0.7% vs BF16) while fitting inside a
+# 20+ GiB GPU / 32 GB Panther Lake Arc B390's 22.9 GiB GPU ceiling beside the desktop.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
+  "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf"
+
+# For 64 GB+ unified memory (Strix Halo, 64 GB Strix Point, 64 GB Arc B390): full 262K window
+# with a 2 GiB prompt cache (~150K tokens of Qwen4 hybrid cache).
+[[variant]]
+ctx = 262144
+peak_ram_gib = 29
+peak_gpu_gib = 26
+args = ["--cache-ram", "2048"]
+
+# For 24 GB discrete AMD GPUs: 131K window in VRAM with a 2 GiB host prompt cache.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
+peak_gpu_gib = 21.5
+args = ["--cache-ram", "2048"]
+
+# For 32 GB unified memory (Panther Lake 12Xe Arc B390, 32 GB Strix Point/Halo) and unified GPUs
+# at the 20 GiB GPU-addressable floor: 64K window with prompt cache off. Measured on a 32 GB Dell
+# XPS 16 (Arc B390) beside the Omarchy desktop (~2.0 GiB GPUActive leaving ~20.9 GiB GPU free):
+# 20.5 GiB at load in 13 s, 2.5 GiB min available during tools/bench (31.7K prompt).
+[[variant]]
+ctx = 65536
+peak_ram_gib = 20.5
+peak_gpu_gib = 20
+args = ["--cache-ram", "0"]
+
+# For 20 GB discrete AMD GPUs: 64K window in VRAM with a 2 GiB host prompt cache.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 4
+peak_gpu_gib = 20
+args = ["--cache-ram", "2048"]
+
+# Qwen4's recommended thinking-mode defaults (min_p = 0.0 is set in server.args).
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# One slot with Flash Attention, lazy-mapped Engram tables (--lazy-mode on, keeping the 10.73 GiB
+# n-gram table out of resident RAM/VRAM), q8_0 KV cache for both target and MTP draft contexts,
+# embedded MTP + ngram-mod speculative decoding, and the BF16 vision projector on GPU.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja",
+        "--min-p", "0.0", "--lazy-mode", "on",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]

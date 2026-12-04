@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:c1ea391c6d207adb02e9b63528c6fda565c94a1a5bf2975ffe5d6d25322320ff"
+publisher = "Omacom (published by .github/workflows/images.yml as llamacpp:v1.1.1-104 from images/llamacpp: ggml-org/llama.cpp v1.1.1 with no patches)"
+reviewer = "Antigravity for Spencer Bull"
+date = "2026-12-04"
+version = "llama.cpp v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0, build 12977), staged onto scratch with Arch Mesa RADV/ANV"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT (the LICENSE at 1579b025 hashes as above); ggml is MIT; third-party and Arch package licenses ship under /usr/share/licenses",
+  "build: images/llamacpp/Containerfile builds ggml-org/llama.cpp at commit 1579b02545274244eb159d204218d8dfab37baf0 with no patches on Arch Linux (-DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DLLAMA_OPENSSL=OFF) and stages only stripped llama-server, libggml-*.so, required libllama/libggml/libmtmd libs, Arch Mesa RADV/ANV ICDs, vulkan-icd-loader, drirc.d, curl, static busybox and exact shared libs onto scratch (4 layers, 370.3 MB unpacked); built and published as v1.1.1-104 by .github/workflows/images.yml (run 47338069829)",
+  "behavior: loads the model from the local path given as an argument; carries no weights; runs with --offline and --no-webui and reserves download, tool, agent, MCP, RPC and web UI flags; built without OpenSSL",
+  "acceptance (2026-12-04): pulled anonymously from GHCR and verified under read-only root, tmpfs at /tmp, --cap-drop ALL, no-new-privileges and --network none: llama-server --version succeeds (1.1.1-dev build 12977), Mesa RADV and ANV ICDs (radeon_icd.json and intel_icd.json) are present, and live serving verified on AMD Strix Halo and Intel Arc B390",
+]

@@ -1,0 +1,57 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Qwen4's chat template supports low, high and xhigh (not minimal or medium); Pi hides unsupported levels.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-n1x.toml"
+
+# Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (23.0 GiB main weights + 10.7 GiB
+# Engram n-gram table), paired with the native Q8_0 multi-token-prediction drafter (1.9 GiB)
+# and the BF16 vision projector (861 MiB). With --lazy-mode on, the Engram table stays lazily
+# mapped from disk while active experts, attention, vision and MTP run on the GPU.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+  "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+draft = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+
+# Measured on a DGX Spark running the Omarchy desktop: 34.4 GiB at load in 13 s, 80.3 GiB min
+# available during tools/bench (31.7K prompt), fitting both 64 GB (N1x) and 128 GB (GB10 / N1x)
+# with the full 262K window.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 38
+peak_gpu_gib = 36
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# One slot with Flash Attention, lazy-mapped Engram tables (--lazy-mode on, cutting ~11 GiB of
+# resident memory and ~2x load time), MTP + ngram-mod speculative decoding capped at 3 draft
+# tokens (--spec-draft-n-max 3 beats n-max 4 on Qwen4's single native MTP layer while ngram-mod
+# accelerates code edits), and the BF16 vision projector on GPU.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "3",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]
