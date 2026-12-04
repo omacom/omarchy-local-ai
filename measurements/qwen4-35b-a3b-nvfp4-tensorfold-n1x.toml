@@ -2,47 +2,47 @@ recipe = "qwen4-35b-a3b-nvfp4-tensorfold"
 measured_at = "2026-12-04"
 image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-qwen4@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 ctx = 262144
-load_seconds = 0.0
-fileset = "0000000000000000"
-method = "PENDING: written by tools/bench once images/tensorfold-qwen4 is published; replace this file with its --output and update the image digest in runtimes/tensorfold-qwen4.toml and the review"
+load_seconds = 34.0
+fileset = "5c9a6d6eca030ec2"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "aarch64-n1x"
 gpu = "nvidia-n1x"
 ram_class = 64
-system = "NVIDIA NVIDIA_DGX_Spark"
-kernel = "7.3.6-16-omarchy"
+system = "ASUS ProArt P14 H7407BA"
+kernel = "7.3.6-29-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
 gpu_driver = "620.73.04"
 
 [memory]
-observed_at_load_gib = 0
-min_available_during_bench_gib = 0
+observed_at_load_gib = 30.0
+min_available_during_bench_gib = 17.5
 total_gib = 57.5
 
 [short]
-prompt_tokens = 0
-completion_tokens = 0
-ttft_s = 0
-prefill_tok_s = 0
-decode_tok_s = 0
-total_s = 0
+prompt_tokens = 52
+completion_tokens = 270
+ttft_s = 0.08
+prefill_tok_s = 634.0
+decode_tok_s = 81.6
+total_s = 3.38
 
 [long]
-prompt_tokens = 0
-completion_tokens = 0
-ttft_s = 0
-prefill_tok_s = 0
-decode_tok_s = 0
-total_s = 0
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 11.41
+prefill_tok_s = 2779.1
+decode_tok_s = 64.1
+total_s = 19.38
 
 [edit]
-prompt_tokens = 0
-completion_tokens = 0
-ttft_s = 0
-prefill_tok_s = 0
-decode_tok_s = 0
-total_s = 0
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 0.93
+prefill_tok_s = 2504.7
+decode_tok_s = 418.8
+total_s = 2.15
 
 [[artifacts]]
 repo = "RadixArk/Qwen4-35B-A3B-NVFP4"

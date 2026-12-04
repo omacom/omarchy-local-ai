@@ -2,7 +2,7 @@
 #
 # Upstream TensorFold at TF_REF (c05d9ff3, 2026-12-04) does not load this checkpoint: its Flash Next CUDA
 # engine is built for one shape (2560 wide, 48 layers) and has no DFlash2 drafter for it. drowzeys'
-# keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark carries four patches against that commit, copied here from its
+# keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark (Apache-2.0) carries four patches against that commit, copied here from its
 # pinned revision and checked by SHA-256, which add the 35B shape as a build option (-Dflashnext-shape=a3b)
 # and wire the DFlash2 drafter into that engine. The result serves Qwen4-35B-A3B NVFP4 with RadixArk's
 # DFlash2 drafter on one Spark; it does not serve the original 2560-wide Flash Next checkpoints, and the
@@ -119,10 +119,13 @@ RUN test -n "${TF_REF}" || { echo "TF_REF build arg is required" >&2; exit 1; } 
 # drowzeys' four patches, from keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark at 439809d, checked by SHA-256.
 COPY 0001-*.patch 0002-*.patch 0003-*.patch 0004-*.patch /opt/tf-patches/
 RUN cd /opt/tf-patches \
- && echo "df41776515f8e56d6e2bd465828047b46ca33fea0dded0931874b8a0e3dbda2d  0001-flashnext-cuda-a-build-time-checkpoint-shape-with-Qw.patch
-4150688119f03e92eca56561217ec362526b2d919198193c9edc9e283da6cb2e  0002-flashnext-cuda-the-MTP-head-s-fused-BF16-experts-loa.patch
-7437d00f38e2cffa915f393ded501b06cc653b5557a00b0f06d15c77f08809cd  0003-flashnext-cuda-fused-BF16-experts-only-from-the-weig.patch
-e560c6a98f6699c16e2c96b8708fce0ae8bb612b2402d51e9e8d5d9904591c98  0004-flashnext-cuda-drafter-runs-a-DFlash2-draft-over-the.patch" | sha256sum -c -
+ && printf '%s\n' \
+      'df41776515f8e56d6e2bd465828047b46ca33fea0dded0931874b8a0e3dbda2d  0001-flashnext-cuda-a-build-time-checkpoint-shape-with-Qw.patch' \
+      '4150688119f03e92eca56561217ec362526b2d919198193c9edc9e283da6cb2e  0002-flashnext-cuda-the-MTP-head-s-fused-BF16-experts-loa.patch' \
+      '7437d00f38e2cffa915f393ded501b06cc653b5557a00b0f06d15c77f08809cd  0003-flashnext-cuda-fused-BF16-experts-only-from-the-weig.patch' \
+      'e560c6a98f6699c16e2c96b8708fce0ae8bb612b2402d51e9e8d5d9904591c98  0004-flashnext-cuda-drafter-runs-a-DFlash2-draft-over-the.patch' \
+      > SHA256SUMS \
+ && sha256sum -c SHA256SUMS
 WORKDIR /src/tensorfold
 RUN shopt -s nullglob \
  && patches=(/opt/tf-patches/0*.patch) \
@@ -139,7 +142,7 @@ ARG ZIG_JOBS=
 ARG STRIP=true
 ARG TOOLS=0
 ARG PREFIX=/opt/tensorfold
-RUN --mount=type=cache,id=tensorfold-zig-global,target=/root/.cache/zig \
+RUN \
     test "$(cat .zig-version)" = "${ZIG_VERSION}" \
       || { echo "TensorFold needs Zig $(cat .zig-version), ZIG_VERSION=${ZIG_VERSION}" >&2; exit 1; } \
  && steps="native grammar" && if [[ "${TOOLS}" == 1 ]]; then steps="install ${steps}"; fi \
@@ -189,6 +192,9 @@ COPY --from=cublas /opt/cuda/NVIDIA-CUDA-EULA.txt ${PREFIX}/LICENSES/NVIDIA-CUDA
 RUN ln -s "${PREFIX}/native/bin/tensorfold-native" /usr/local/bin/tensorfold-native \
  && ln -s "${PREFIX}/native/bin/tensorfold-native" /usr/local/bin/tensorfold \
  && tensorfold-native --version
+# omarchy-local-ai: the served directory is assembled at start from the read-only /models mount, since
+# TensorFold reads the tokenizer from the model root and Qwen4 ships it under tokenizer-compat/.
+COPY serve-qwen4 /usr/local/bin/serve-qwen4
 LABEL tf.engine="zig" \
       tf.ref="${TF_REF}" \
       tf.repo="${TF_REPO}" \
@@ -210,4 +216,4 @@ ENV HOME=/tmp \
     HF_HUB_OFFLINE=1 \
     TF_FLASHNEXT_CHUNK_SOLO=3072
 WORKDIR /tmp
-CMD ["tensorfold-native", "--help"]
+CMD ["serve-qwen4", "/models/target", "--help"]

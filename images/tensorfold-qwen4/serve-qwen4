@@ -1,0 +1,31 @@
+#!/bin/bash
+# omarchy-local-ai entry: TensorFold reads tokenizer.json, merges.txt, vocab.json and the chat template
+# from the model directory's root, but Qwen4's checkpoints ship them under tokenizer-compat/ (the root's
+# tokenizer is Qwen's own tiktoken encoding). The engine mounts the model read-only under /models with its
+# paths as published, so this builds a served directory in the writable /tmp: the weights, config and
+# drafter by symlink, the tokenizer files at the root where the server looks for them.
+#
+# The engine passes `tensorfold-native serve`'s arguments, with the model directory among them; the
+# first argument that is an existing directory is the model.
+set -euo pipefail
+src=""
+args=()
+for a in "$@"; do
+  if [ -z "$src" ] && [ -d "$a" ] && [ "${a#/}" != "$a" ]; then src="$a"; else args+=("$a"); fi
+done
+[ -n "$src" ] || { echo "serve-qwen4: no model directory among the arguments" >&2; exit 2; }
+if [ -f "$src/tokenizer.json" ]; then
+  exec tensorfold-native serve "$src" "${args[@]}"
+fi
+dst=/tmp/serve
+mkdir -p "$dst"
+for f in "$src"/* "$src"/.[!.]*; do
+  [ -e "$f" ] || continue
+  name="$(basename "$f")"
+  [ "$name" = "tokenizer-compat" ] && continue
+  ln -sfn "$f" "$dst/$name"
+done
+if [ -d "$src/tokenizer-compat" ]; then
+  for f in "$src"/tokenizer-compat/*; do ln -sfn "$f" "$dst/$(basename "$f")"; done
+fi
+exec tensorfold-native serve "$dst" "${args[@]}"

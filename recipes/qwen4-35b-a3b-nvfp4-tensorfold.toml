@@ -31,13 +31,13 @@ files = ["*.safetensors", "*.json"]
 dest = "drafter"
 draft = "."
 
-# Measured on a 64 GB DGX Spark (58 GiB) running the Omarchy desktop: 25 GiB of weights and two streams at
-# 6.7 GiB each at the full 262K window, with the engine's 5.8 GiB reserve, about 38 GiB on the GPU and 19 GiB
-# still available to the desktop. The model's own context window.
+# Measured on a 64 GB N1x (57.5 GiB) running the Omarchy desktop: 30 GiB at load and 17.5 GiB still available
+# at the bench's busiest, with two streams at 6.7 GiB each reserved against the full 262K window. The model's
+# own context window.
 [[variant]]
 ctx = 262144
-peak_ram_gib = 45
-peak_gpu_gib = 38
+peak_ram_gib = 40
+peak_gpu_gib = 30
 
 [sampling]
 temperature = 1.0

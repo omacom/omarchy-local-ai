@@ -8,7 +8,7 @@ image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-qwen4@sha256:000000000000000
 tier = "third-party"
 review = "reviews/tensorfold-qwen4-000000000000.toml"
 port = 8888
-command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]
+command = ["serve-qwen4", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]
 health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
 run = { devices = ["cdi-nvidia"], memlock = "unlimited" }
 # Its CUDA kernels are built for the GB10's sm_121 (the N1x shares its class).
