@@ -27,4 +27,4 @@ top_p = 0.8
 top_k = 20
 
 [server]
-args = ["--parallel", "1", "--cache-ram", "2048"]
+args = ["--parallel", "1", "--cache-ram", "2048", "--keep", "512"]
