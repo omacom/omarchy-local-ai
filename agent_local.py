@@ -71,6 +71,9 @@ REBOOT_FOR_GPU_MEMORY = "Reboot to raise the GPU memory limit"
 GPU_MEMORY_DROP_IN = "/etc/limine-entry-tool.d/amd-gpu-memory.conf"
 TTM_PAGES_LIMIT = "/sys/module/ttm/parameters/pages_limit"
 GPU_TOO_SMALL = "Not enough GPU memory"
+# A model that found no Vulkan device loads on the CPU and still reports healthy. On an Apple GPU,
+# whose driver must match the running kernel, a start that holds no GPU memory is stopped instead.
+GPU_NOT_USED = "Running without the GPU"
 # What a start reclaims past the model's own need: the kernel keeps its watermarks free.
 RECLAIM_MARGIN_GIB = 2
 # Run as root with the drop-in and the page count. A failed rebuild puts the drop-in back as it
@@ -739,6 +742,10 @@ def gpu_memory_pending(variant, gpu):
 def gpu_short_error(variant, gpu):
   """Why a variant can't start on what the GPU addresses now: a reboot when a raised cap is
   waiting for it, otherwise the shortfall, and that use raises the cap where it can."""
+  if gpu["vendor"] == "apple":
+    return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}: "
+                      f"raise the driver's share of RAM with aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0 "
+                      f"in /etc/default/grub, then omarchy-mac-boot-update and reboot", short=GPU_TOO_SMALL)
   if gpu_memory_pending(variant, gpu):
     return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}, until a reboot raises its memory limit",
                       short=REBOOT_FOR_GPU_MEMORY)
@@ -1664,7 +1671,11 @@ def fits(variant, profile, gpu):
   # Judged by the most the GPU can be given: use raises a cap that's lower.
   ceiling = gpu.get("max_memory_gib", gpu["memory_gib"])
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > ceiling:
-    return False, f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {ceiling:.1f}"
+    reason = f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {ceiling:.1f}"
+    if gpu.get("vendor") == "apple":
+      reason += ("; raise aurora.mem_limit_pct and set aurora.client_mem_limit_pct=0 in /etc/default/grub, "
+                 "then omarchy-mac-boot-update and reboot")
+    return False, reason
   if discrete_variant(variant) and not discrete_gpu(gpu):
     return False, f"sized for a discrete GPU's own {variant['peak_gpu_gib']:g} GiB of VRAM"
   uma = _uma_vram_gib(gpu)
@@ -4671,6 +4682,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile):
     write_status(catalog, profile, {rid: "activating"}, pending={rid: manifest})
     load_seconds = start_unit(rid)
     post_start_checks(rid, key, runtime)
+    check_gpu_used(rid, manifest["variant"], gpu)
   except (LocalError, subprocess.CalledProcessError) as error:
     stop_unit(rid)
     write_unit_files(rid, previous_text)
@@ -5531,6 +5543,67 @@ def gpu_held_vram_bytes(cgroup, gpu):
   return held_vram_bytes(cgroup, device=gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
 
 
+def cgroup_pids(cgroup, cgroup_root="/sys/fs/cgroup"):
+  """The processes of one cgroup and its children, from cgroup.procs."""
+  base = os.path.join(cgroup_root, cgroup.lstrip("/"))
+  pids = []
+  for folder, _, files in os.walk(base):
+    if "cgroup.procs" in files:
+      pids += [pid for pid in _read(os.path.join(folder, "cgroup.procs")).split() if pid.isdigit()]
+  return pids
+
+
+def apple_gpu_used_bytes(proc="/proc", pids=None):
+  """What the given processes (or every process, by default) have the Apple GPU hold, from each
+  GPU client's fdinfo, counted once per client. A buffer shared between clients is in each one's
+  drm-shared-system, so it counts once: as private memory plus the largest shared block, rather
+  than in every client's total."""
+  def size(field):
+    words = field.split()
+    if not words or not words[0].isdigit():
+      return 0
+    return int(words[0]) * {"KiB": 1024, "MiB": 2**20, "GiB": 2**30}.get(words[1] if len(words) > 1 else "", 1)
+  if pids is None:
+    try:
+      pids = [pid for pid in os.listdir(proc) if pid.isdigit()]
+    except OSError:
+      return 0
+  clients = {}
+  for pid in pids:
+    try:
+      names = os.listdir(os.path.join(proc, str(pid), "fdinfo"))
+    except OSError:
+      continue
+    for name in names:
+      fields = {}
+      for line in _read(os.path.join(proc, str(pid), "fdinfo", name)).splitlines():
+        key, _, value = line.partition(":")
+        fields[key] = value.strip()
+      total = size(fields.get("drm-total-system", ""))
+      if fields.get("drm-driver") in APPLE_GPU_DRIVERS and fields.get("drm-client-id") and total:
+        shared = min(total, size(fields.get("drm-shared-system", "")))
+        clients[fields["drm-client-id"]] = (total - shared, shared)
+  return sum(private for private, _ in clients.values()) + max((shared for _, shared in clients.values()), default=0)
+
+
+def check_gpu_used(rid, variant, gpu, cgroup_root="/sys/fs/cgroup", proc="/proc"):
+  """A server that finds no Vulkan device loads the model on the CPU and still reports healthy, at
+  a fraction of the speed. On an Apple GPU, whose driver must match the running kernel, a model
+  that should hold GPU memory and holds next to none is refused instead."""
+  if gpu.get("vendor") != "apple" or variant.get("peak_gpu_gib", 0) <= 0:
+    return
+  cgroup = unit_props(rid, "ControlGroup").get("ControlGroup", "")
+  pids = cgroup_pids(cgroup, cgroup_root) if cgroup else []
+  if not pids:
+    return
+  held = gib(apple_gpu_used_bytes(proc, pids))
+  if held < variant["peak_gpu_gib"] / 4:
+    raise LocalError(
+      f"{rid} loaded holding {held:.1f} GiB of GPU memory where it should hold up to {variant['peak_gpu_gib']:g}: "
+      f"its image's Vulkan driver didn't open the Apple GPU, so it would run on the CPU",
+      short=GPU_NOT_USED)
+
+
 def cmd_memory(argv):
   """What each running model holds now, in GiB, for the panel's memory bar: observed.ram_used_gib
   is what it took to load, and an idle model may since have let much of that go. On a discrete
@@ -5865,6 +5938,13 @@ def _start(args, catalog, profile):
       write_status(catalog, profile)
       raise
     manifest.pop("unchecked")
+  try:
+    check_gpu_used(rid, manifest["variant"], gpu)
+  except LocalError as error:
+    stop_unit(rid)
+    record_error(rid, error.short)
+    write_status(catalog, profile)
+    raise
   # The unit only reports started once the model is loaded and healthy, so
   # what memory went since the check is what it holds. A setup saved while
   # memory was busy gets its first measurement here; later starts refresh it.

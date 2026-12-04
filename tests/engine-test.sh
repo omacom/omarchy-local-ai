@@ -273,6 +273,10 @@ check("the Apple GPU reads the device limit, client limit and committed memory f
       a.apple_gpu_memory(str(memfile)) == (34359738368, 34359738368, 21474836480 + 1048576))
 check("an Apple GPU without a gpu_memory file has no sysfs accounting",
       a.apple_gpu_memory(str(memfile) + ".missing") is None)
+ok, reason = a.fits({"peak_ram_gib": 40, "peak_gpu_gib": 40}, {"platform": "aarch64-apple", "ram_gib": 31.1, "ram_class": 32, "gpus": [apple_u]}, apple_u)
+check("an Apple fit error names the aurora boot parameters", not ok and "aurora.mem_limit_pct" in reason, reason)
+check("an Apple shortfall names the aurora boot parameters",
+      "aurora.mem_limit_pct" in str(a.gpu_short_error({"peak_gpu_gib": 40}, apple_u)))
 (drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
 check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
 
@@ -310,6 +314,38 @@ with patch.object(a, "render_container", return_value="same unit"), \
      patch.object(a, "write_unit_files", side_effect=lambda rid, text: writes.append((rid, text))):
   a.refresh_host_mounts("rid", saved, apple_u)
 check("a start leaves an up-to-date unit alone", writes == [])
+fdinfo = Path(os.environ["HOME"]) / "apple-proc"
+for pid, fd, driver, client, total in (("10", "4", "aurora", "1", "512 MiB"), ("10", "5", "aurora", "1", "512 MiB"),
+                                       ("11", "3", "aurora", "2", "1 GiB"), ("12", "3", "amdgpu", "3", "4 GiB")):
+  (fdinfo / pid / "fdinfo").mkdir(parents=True, exist_ok=True)
+  (fdinfo / pid / "fdinfo" / fd).write_text(f"pos:\t0\ndrm-driver:\t{driver}\ndrm-client-id:\t{client}\ndrm-total-system:\t{total}\n")
+check("what the processes have the Apple GPU hold counts each client once, on its driver only",
+      a.apple_gpu_used_bytes(str(fdinfo)) == int(1.5 * 2**30))
+shared_proc = Path(os.environ["HOME"]) / "apple-proc-shared"
+for pid, client, total, shared_size in (("20", "1", "300 MiB", "100 MiB"), ("21", "2", "100 MiB", "100 MiB"), ("22", "3", "50 MiB", "")):
+  (shared_proc / pid / "fdinfo").mkdir(parents=True, exist_ok=True)
+  (shared_proc / pid / "fdinfo" / "3").write_text(f"drm-driver:\taurora\ndrm-client-id:\t{client}\ndrm-total-system:\t{total}\n"
+                                                + (f"drm-shared-system:\t{shared_size}\n" if shared_size else ""))
+check("a buffer two Apple GPU clients share counts once, not in each", a.apple_gpu_used_bytes(str(shared_proc)) == 350 * 2**20)
+check("the Apple GPU memory of some processes only is theirs alone", a.apple_gpu_used_bytes(str(shared_proc), ["22"]) == 50 * 2**20)
+gpu_cgroups = Path(os.environ["HOME"]) / "apple-cgroups"
+(gpu_cgroups / "user.slice" / "m.service" / "libpod-payload").mkdir(parents=True)
+(gpu_cgroups / "user.slice" / "m.service" / "libpod-payload" / "cgroup.procs").write_text("31\n")
+gpu_proc = Path(os.environ["HOME"]) / "apple-proc-model"
+(gpu_proc / "31" / "fdinfo").mkdir(parents=True)
+def model_holds(total):
+  (gpu_proc / "31" / "fdinfo" / "7").write_text(f"drm-driver:\taurora\ndrm-client-id:\t9\ndrm-total-system:\t{total}\n")
+  with patch.object(a, "unit_props", return_value={"ControlGroup": "/user.slice/m.service"}):
+    try:
+      a.check_gpu_used("m", {"peak_gpu_gib": 18}, {"vendor": "apple", "driver": "aurora"}, str(gpu_cgroups), str(gpu_proc))
+    except a.LocalError as error:
+      return error.short
+  return None
+check("an Apple model holding its weights on the GPU passes", model_holds("17 GiB") is None)
+check("an Apple model that loaded holding next to no GPU memory is refused as running on the CPU", model_holds("12 MiB") == a.GPU_NOT_USED)
+with patch.object(a, "unit_props", side_effect=AssertionError("not asked")):
+  check("other GPUs and models that take no GPU memory aren't checked",
+        a.check_gpu_used("m", {"peak_gpu_gib": 18}, {"vendor": "amd"}) is None and a.check_gpu_used("m", {"peak_gpu_gib": 0}, {"vendor": "apple"}) is None)
 
 
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
