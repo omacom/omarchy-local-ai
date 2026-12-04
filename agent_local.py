@@ -2649,12 +2649,22 @@ def host_library_deps(path):
   return deps
 
 
+# Mesa's per-driver and per-application defaults (driconf), installed with the host driver.
+DRIRC = "/usr/share/drirc.d"
+
+
 def apple_vulkan_mounts():
   """The host files an Apple Silicon container needs to reach the GPU: the Vulkan ICD directory,
   the AGX driver it names, and the host libraries that driver loads. The driver is mounted from
   the host because it must match the running kernel (apple/asahi/aurora), which no pinned image
-  can guarantee; the image carries only llama-server and the Vulkan loader."""
+  can guarantee; the image carries only llama-server and the Vulkan loader.
+
+  The driver's defaults in /usr/share/drirc.d come with it. They make Honeykrisp report its own
+  driver ID to ggml-vulkan, which picks its matrix multiply tiles by driver ID and doesn't know
+  aurora's: without them, prompt processing on an M1 Pro runs at half the speed."""
   mounts = ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]
+  if os.path.isdir(DRIRC):
+    mounts.append(f"{DRIRC}:{DRIRC}:ro")
   for name in ("asahi_icd.aarch64.json", "aurora_icd.aarch64.json", "apple_icd.aarch64.json"):
     path = f"/usr/share/vulkan/icd.d/{name}"
     if not os.path.isfile(path):

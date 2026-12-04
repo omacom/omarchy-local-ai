@@ -104,8 +104,11 @@ runtime raises. The driver reports the device limit, the per-client limit and wh
 committed in `/sys/class/drm/render*/device/gpu_memory`, which admission uses with free RAM;
 macOS hosts have no such node, so this detection only fires on Apple Silicon Linux. An Apple GPU is
 reached through Vulkan on the host's AGX driver, which an Apple runtime mounts read-only from the
-host (`/usr/share/vulkan/icd.d` and the driver library it names), because the driver must match
-the running kernel and no pinned image can guarantee that. The Apple recipes pass `--cache-ram
+host (`/usr/share/vulkan/icd.d`, the driver library it names and the driver's defaults in
+`/usr/share/drirc.d`), because the driver must match the running kernel and no pinned image can
+guarantee that. The defaults matter for speed: they make Honeykrisp report its own driver ID to
+ggml-vulkan, which picks its matrix multiply tiles by driver ID, and without them prompt
+processing runs at half the speed. The Apple recipes pass `--cache-ram
 2048` so llama-server's swapped-out context cache stays inside a 32 GB machine's margin, and
 `--keep 512` so a full context keeps the agent's initial prompt when it shifts. A fit error names
 the boot parameters and where to set them (`/etc/default/grub`, then `omarchy-mac-boot-update` and a

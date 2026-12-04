@@ -295,12 +295,19 @@ check("the host AGX driver's dependencies skip the C and C++ runtime the image c
       deps == ["/usr/lib/libdrm.so.2", "/usr/lib/libxcb.so.1"], str(deps))
 with patch.object(a, "host_library_deps", return_value=["/usr/lib/libdrm.so.2"]), \
      patch.object(a.os.path, "isfile", side_effect=lambda p: p in ("/usr/share/vulkan/icd.d/aurora_icd.aarch64.json", "/usr/lib/libvulkan_asahi.so")), \
+     patch.object(a.os.path, "isdir", side_effect=lambda p: p == "/usr/share/drirc.d"), \
      patch.object(a, "_read", return_value='{"ICD": {"library_path": "/usr/lib/libvulkan_asahi.so"}}'):
   mounts = a.apple_vulkan_mounts()
-check("an Apple runtime mounts the host ICD, its AGX driver and that driver's host libraries",
+check("an Apple runtime mounts the host ICD, the driver's defaults, its AGX driver and that driver's host libraries",
       mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro",
+                 "/usr/share/drirc.d:/usr/share/drirc.d:ro",
                  "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
                  "/usr/lib/libdrm.so.2:/usr/lib/libdrm.so.2:ro"], str(mounts))
+with patch.object(a, "host_library_deps", return_value=[]), \
+     patch.object(a.os.path, "isfile", return_value=False), \
+     patch.object(a.os.path, "isdir", return_value=False):
+  mounts = a.apple_vulkan_mounts()
+check("a host without driver defaults mounts no drirc.d", mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"], str(mounts))
 writes = []
 saved = {"recipe": {"name": "Qwen"}, "runtime": {"image": "x"}, "variant": {}, "roles": [], "fileset": "abc"}
 with patch.object(a, "render_container", return_value="new unit"), \
