@@ -1,0 +1,52 @@
+name = "Qwen4 35B-A3B"
+runtime = "tensorfold-qwen4"
+vendor = "qwen"
+architecture = "moe"
+# Vision is unchecked on this build (the keys-TF README lists it as not verified), so text only until it is.
+input = ["text"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen4-35b-a3b-nvfp4-tensorfold-n1x.toml"
+
+# NVIDIA ModelOpt's NVFP4 export: the routed experts in NVFP4 (group 16), the layer-1 n-gram table in FP8
+# (about 5 GiB where the BF16 table is 11), the rest BF16. 44 GiB on disk, 25 GiB on the GPU; the n-gram table
+# is read from the mapped shards, a few rows a token. The server loads the directory.
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-NVFP4"
+revision = "7d83fac3c8f038eebf69d6373e332853fb5001a7"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "tokenizer-compat/*", "tiktoken.model"]
+dest = "target"
+model = "."
+
+# RadixArk's DFlash2 block drafter for this checkpoint: a tree of draft tokens a round, checked by the target.
+# Its model card reports 3.0-5.8 tokens kept a round under SGLang; on a Spark with TensorFold 2.3-5.0, and
+# replies are token for token what --no-drafts gives.
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
+revision = "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json"]
+dest = "drafter"
+draft = "."
+
+# Measured on a 64 GB DGX Spark (58 GiB) running the Omarchy desktop: 25 GiB of weights and two streams at
+# 6.7 GiB each at the full 262K window, with the engine's 5.8 GiB reserve, about 38 GiB on the GPU and 19 GiB
+# still available to the desktop. The model's own context window.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 45
+peak_gpu_gib = 38
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# Two streams, which the engine fits at this window beside the weights on 64 GB. The prompt cache gets what is
+# left after them: it keeps a conversation where its last turn ended, so an agent's follow-up turn resumes instead
+# of prefilling again. The keys-TF measurements were taken with the cache off; resume with the drafter on is
+# the one case its README lists as unchecked.
+[server]
+args = ["--parallel", "2", "--prompt-cache-gib", "8", "--max-tokens", "65536"]

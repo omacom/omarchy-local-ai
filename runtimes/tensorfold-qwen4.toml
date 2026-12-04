@@ -1,0 +1,26 @@
+# TensorFold's native server, tensorfold-native, built from upstream at c05d9ff3 with drowzeys' four patches
+# (keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark) by images/tensorfold-qwen4, for Qwen4-35B-A3B. The patches add the
+# 35B-A3B checkpoint shape to the Flash Next CUDA engine as a build option and wire its DFlash2 drafter in; the
+# stock tensorfold image's kernels are built for the 2560-wide, 48-layer shape and refuse this checkpoint, and this
+# one's refuse that. Configured by `tensorfold-native serve` arguments, with the model directory bare, the drafter
+# through --drafter and the key in TENSORFOLD_API_KEY. libcuda arrives through CDI; the image carries no CUDA toolkit.
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-qwen4@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+tier = "third-party"
+review = "reviews/tensorfold-qwen4-000000000000.toml"
+port = 8888
+command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited" }
+# Its CUDA kernels are built for the GB10's sm_121 (the N1x shares its class).
+gpus = ["nvidia-gb10"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--vision-urls", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "TENSORFOLD_MEMORY_RESERVE_GIB", "HF_HUB_OFFLINE", "HF_TOKEN"]
+
+[inputs]
+model = { positional = true }
+draft = { arg = "--drafter" }
+ctx = { arg = "--context" }
+alias = { arg = "--name" }
+key = { env = "TENSORFOLD_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }
