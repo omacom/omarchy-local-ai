@@ -14,9 +14,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
       libvulkan-dev glslc spirv-headers curl busybox-static \
  && rm -rf /var/lib/apt/lists/*
-# llama.cpp's build tag for COMMIT, which names the published image (b12464-<n>).
-ARG BUILD=b12464
-ARG COMMIT=d3c3e242c16b8cbf51400fad410cd69b22d64f35
+# llama.cpp's release tag for COMMIT, which names the published image (v1.1.1-<n>).
+ARG BUILD=v1.1.1
+ARG COMMIT=1579b02545274244eb159d204218d8dfab37baf0
 RUN git clone https://github.com/ggml-org/llama.cpp /src \
  && git -C /src checkout --quiet "$COMMIT"
 # One CPU backend per armv8 instruction set, picked at start, so the image runs on any Apple Silicon.
