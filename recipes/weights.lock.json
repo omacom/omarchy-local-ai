@@ -2446,6 +2446,18 @@
         "size": 6722759
       }
     ],
+    "bartowski/Inkling-2-Mini-GGUF@ad66863fd3b7f3236c0b7a0862412c9e00f78a6e": [
+      {
+        "path": "Inkling-2-Mini-Q4_0.gguf",
+        "sha256": "e8a583198523fe1119120061ed68fc3ce14dd1052ef53815014c867b307b9e37",
+        "size": 15064977088
+      },
+      {
+        "path": "mmproj-Inkling-2-Mini-f16.gguf",
+        "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7",
+        "size": 639348512
+      }
+    ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170": [
       {
         "git_oid": "09917a9139b22d5bf8be52132787f435147b1020",
