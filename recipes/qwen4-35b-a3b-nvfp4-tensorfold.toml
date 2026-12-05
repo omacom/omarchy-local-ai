@@ -2,8 +2,8 @@ name = "Qwen4 35B-A3B"
 runtime = "tensorfold-qwen4"
 vendor = "qwen"
 architecture = "moe"
-# Vision is unchecked on this build (the keys-TF README lists it as not verified), so text only until it is.
-input = ["text"]
+# Screenshots and photos through the checkpoint's Qwen-VL tower, which --vision loads (1.5 GiB).
+input = ["text", "image"]
 
 [[hardware]]
 gpu = "nvidia-gb10"
@@ -31,22 +31,23 @@ files = ["*.safetensors", "*.json"]
 dest = "drafter"
 draft = "."
 
-# Measured on a 64 GB N1x (57.5 GiB) running the Omarchy desktop: 30 GiB at load and 17.5 GiB still available
-# at the bench's busiest, with two streams at 6.7 GiB each reserved against the full 262K window. The model's
-# own context window.
+# Measured on a 64 GB N1x (57.5 GiB) running the Omarchy desktop: 30.4 GiB at load and 13.7 GiB still available
+# at the bench's busiest, with the vision tower loaded and one stream at 6.7 GiB reserved against the full
+# 262K window. The model's own context window.
 [[variant]]
 ctx = 262144
-peak_ram_gib = 40
-peak_gpu_gib = 30
+peak_ram_gib = 44
+peak_gpu_gib = 31
 
 [sampling]
 temperature = 1.0
 top_p = 0.95
 top_k = 20
 
-# Two streams, which the engine fits at this window beside the weights on 64 GB. The prompt cache gets what is
-# left after them: it keeps a conversation where its last turn ended, so an agent's follow-up turn resumes instead
-# of prefilling again. The keys-TF measurements were taken with the cache off; resume with the drafter on is
-# the one case its README lists as unchecked.
+# One stream: two at this window need 13.4 GiB and the vision tower's 1.5 GiB leaves 13.2 beside the weights on
+# 64 GB, so the engine refuses --parallel 2 with --vision (it fits without the tower). What the second stream
+# would take goes to the prompt cache instead, which keeps a conversation where its last turn ended, so an
+# agent's next turn resumes instead of prefilling again. The keys-TF measurements were taken with the cache off;
+# resume with the drafter on is the one case its README lists as unchecked.
 [server]
-args = ["--parallel", "2", "--prompt-cache-gib", "8", "--max-tokens", "65536"]
+args = ["--parallel", "1", "--prompt-cache-gib", "12", "--max-tokens", "65536", "--vision", "--vision-max-images", "50"]
