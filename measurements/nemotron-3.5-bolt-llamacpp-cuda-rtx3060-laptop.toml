@@ -1,0 +1,51 @@
+recipe = "nemotron-3.5-bolt-llamacpp-cuda"
+measured_at = "2026-12-04"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ad3702c846310c96b7b06e86dbb781c0df26f9a7ee56da3b1bdbe22318a526aa"
+ctx = 65536
+load_seconds = 7.0
+fileset = "cf06ac970e92b8e0"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx3060-laptop"
+ram_class = 64
+vram_class = 6
+system = "ASUSTeK COMPUTER INC. ASUS TUF Gaming A17 FA707RM_FA707RM"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 7 6800H with Radeon Graphics"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 0.6
+min_available_during_bench_gib = 48.4
+total_gib = 62.0
+peak_gpu_gib = 4.4
+
+[short]
+prompt_tokens = 39
+completion_tokens = 30
+ttft_s = 0.08
+prefill_tok_s = 486.3
+decode_tok_s = 47.3
+total_s = 0.69
+
+[long]
+prompt_tokens = 34316
+completion_tokens = 512
+ttft_s = 12.83
+prefill_tok_s = 2673.7
+decode_tok_s = 30.4
+total_s = 29.64
+
+[edit]
+prompt_tokens = 2581
+completion_tokens = 512
+ttft_s = 0.92
+prefill_tok_s = 2817.4
+decode_tok_s = 45.1
+total_s = 12.26
+
+[[artifacts]]
+repo = "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF"
+revision = "b738967d6da3441a7d1c71fcec15e49e32e16ecd"

@@ -1,0 +1,34 @@
+name = "Nemotron 3.5 Bolt E4B"
+runtime = "llamacpp-cuda-x86"
+vendor = "nvidia"
+architecture = "dense"
+
+[[hardware]]
+gpu = "nvidia-rtx3060-laptop"
+measured = "measurements/nemotron-3.5-bolt-llamacpp-cuda-rtx3060-laptop.toml"
+
+# Unsloth's UD-Q4_K_XL of NVIDIA's Nemotron 3.5 Bolt E4B (4.7 GiB), a small dense model that sits entirely in the VRAM of a
+# 6 GB card with its KV cache, so nothing crosses the PCIe link per token. No --gpu-layers: llama.cpp fits the whole model.
+[[artifacts]]
+repo = "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF"
+revision = "b738967d6da3441a7d1c71fcec15e49e32e16ecd"
+license = "other (NVIDIA OpenMDW License Agreement 1.1, see the model card)"
+files = ["NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"]
+model = "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf"
+
+# The model's context is 64K tokens. VRAM (a process's own, from nvidia-smi): 4.4 GiB in tools/bench with a 34K-token prompt and
+# 4.7 GiB with a 48K-token one. The host RAM figure is the weights file's page cache plus the server's own memory, estimated
+# rather than measured.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 6
+peak_gpu_gib = 4.7
+
+# The model card's recommended sampling in both of its thinking modes.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+
+# One slot and the KV cache at 8 bits.
+[server]
+args = ["--parallel", "1", "-ctk", "q8_0", "-ctv", "q8_0"]
