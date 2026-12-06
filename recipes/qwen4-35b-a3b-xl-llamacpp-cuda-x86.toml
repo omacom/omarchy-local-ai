@@ -1,0 +1,55 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/qwen4-35b-a3b-xl-llamacpp-cuda-x86-rtx5090.toml"
+
+# Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (23.0 GiB main weights + 10.7 GiB
+# Engram n-gram table), and the BF16 vision projector (861 MiB). On a 32 GB desktop RTX 5090,
+# UD-Q4_K_XL fits fully in VRAM alongside the full 262K q8_0 KV cache and vision tower when
+# --lazy-mode on keeps the Engram table mapped from disk, needing minimal host RAM.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+# Measured on an RTX 5090 Desktop (32 GB VRAM, Ryzen 9 9950X, 32 GB host RAM): 30.0 GiB peak
+# VRAM at full 262K context (loaded in 26 s, 19.0 GiB host RAM still available during tools/bench),
+# decoding 246.6 tok/s on a short prompt, 209.3 tok/s after a 31.7K-token prompt read at
+# 5,242 tok/s, and 1,378.2 tok/s on a code edit.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 4
+peak_gpu_gib = 30.5
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
+peak_gpu_gib = 27.5
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# Full GPU offload, one slot, Flash Attention with q8_0 KV cache, lazily read Engram tables
+# (--lazy-mode on), BF16 vision projector on GPU, and native MTP + ngram-mod speculative decoding.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]

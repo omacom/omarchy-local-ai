@@ -122,6 +122,15 @@ vram_class = 12
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
+# On an RTX 5090 Desktop (32 GB VRAM), Qwen4 35B-A3B UD-Q4_K_XL + BF16 vision runs fully on GPU at
+# the full 262K window via llama.cpp CUDA (30.0 GiB peak VRAM, minimal host RAM so it fits 32 GB RAM
+# desktops where Basalt's 33 GiB host tier does not), decoding 247 tok/s short, 209 tok/s after a
+# 31.7K prompt (5,242 tok/s prefill), and 1,378 tok/s on code edits.
+[[class]]
+gpu = "nvidia-rtx5090"
+vram_class = 32
+recipes = ["qwen4-35b-a3b-xl-llamacpp-cuda-x86"]
+
 # On an RTX 5090 Laptop (24 GB VRAM, hybrid display on iGPU leaving ~23.5 GiB free), Qwen4 35B-A3B leads on
 # Basalt: NVFP4 experts and a DFlash 2 drafter decode at 380 tok/s on a short prompt and 313 tok/s on a 32K one,
 # with the full 262K window, where llama.cpp manages 180 and 166 in a 96K window (it stays ahead on code edits,
