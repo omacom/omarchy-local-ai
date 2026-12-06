@@ -1,0 +1,68 @@
+name = "Inkling 2 Mini"
+runtime = "basalt-cuda-x86"
+vendor = "thinkingmachines"
+architecture = "moe"
+download_gib = 18
+# Screenshots and photos through the checkpoint's vision tower, which the pack carries.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-rtx5090-laptop"
+measured = "measurements/inkling-2-mini-basalt-cuda-x86-rtx5090-laptop.toml"
+
+# Basalt's own pack of Thinking Machines' release: the routed experts in the release's own NVFP4 (layers 0 to 19) and
+# MXFP8 (20 to 23) bits for Blackwell's block-scaled tensor cores, the dense projections in Q8_0, the vision encoder,
+# and the DSpark block drafter, which drafts up to seven tokens a pass.
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-NVFP4-MX8.basalt"]
+model = "Inkling-2-Mini-NVFP4-MX8.basalt"
+
+# Basalt places what the card has free: the experts that do not fit stay in page-locked RAM, computed by the CPU, and
+# the ones a conversation uses are copied onto the card as room allows. Measured on a Razer Blade 18 (RTX 5090 Laptop
+# 24 GB, desktop on the Intel iGPU): 22.2 GiB VRAM peak, decoding 206 tok/s on a short prompt, 190 after a 38.6K-token
+# prompt read at 7,748 tok/s, and 325 on a code edit. The smaller cards' speeds and RAM are from the same image with
+# VRAM held by another process, each answering text and images correctly across the prompt lengths that once decoded
+# "!" (jesdga95/basalt#1535); their VRAM peaks are from a local build of the same commit before that fix.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 18
+peak_gpu_gib = 23
+
+# For 16 GB cards: the same card with 8.4 GiB held by another process, leaving 14.8 GiB free, peaked at 14.2 GiB with
+# most experts on the CPU and 25.4 GiB of RAM, and decoded 126, 115 and 181 tok/s, so it needs 48 GB of RAM. Basalt
+# refuses this context somewhere between 11.2 and 14.8 GiB free, so a 16 GB card that also drives the desktop may not
+# start it.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 26
+peak_gpu_gib = 14.5
+
+# For 12 GB cards: with 11.2 GiB free the KV cache for the full context does not fit beside the weights (Basalt offers
+# 138K at most); at 64K it peaked at 10.2 GiB and 25.1 GiB of RAM and decoded 76, 82 and 116 tok/s.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 26
+peak_gpu_gib = 10.5
+
+# For 16 GB cards in 32 GB machines: at 64K with 14.8 GiB free it peaked at 14.2 GiB and 21.4 GiB of RAM, decoding
+# 139, 117 and 176 tok/s. These three are this laptop's GPU and its 24-core Core Ultra 9 290HX standing in for a
+# smaller card; upstream's community runs on real ones are in the same range (an RTX 5080 at 184 to 240 tok/s in
+# conversation, a 5060 Ti at 105 to 112, a 12 GB 5070 Ti Laptop at 103).
+[[variant]]
+ctx = 65536
+peak_ram_gib = 22
+peak_gpu_gib = 14.5
+
+# Thinking Machines' generation defaults: temperature 1.0, no top-p or top-k cut.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# int8 KV, as upstream's community runs use, and image input, which Basalt leaves off unless asked for: dynamic reads
+# an image inside the engine on borrowed expert-cache slots, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic"]

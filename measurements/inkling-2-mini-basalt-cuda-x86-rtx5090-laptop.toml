@@ -1,0 +1,51 @@
+recipe = "inkling-2-mini-basalt-cuda-x86"
+measured_at = "2026-12-06"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+ctx = 262144
+load_seconds = 11.0
+fileset = "5a9d70c1837d4573"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090-laptop"
+ram_class = 128
+vram_class = 24
+system = "Razer Blade 18 - RZ09-0582"
+kernel = "7.3.6-11-omarchy"
+cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 11.3
+min_available_during_bench_gib = 85.4
+total_gib = 125.2
+peak_gpu_gib = 22.2
+
+[short]
+prompt_tokens = 44
+completion_tokens = 324
+ttft_s = 0.11
+prefill_tok_s = 406.4
+decode_tok_s = 205.6
+total_s = 1.68
+
+[long]
+prompt_tokens = 38585
+completion_tokens = 512
+ttft_s = 4.98
+prefill_tok_s = 7747.7
+decode_tok_s = 190.3
+total_s = 7.67
+
+[edit]
+prompt_tokens = 2889
+completion_tokens = 512
+ttft_s = 0.36
+prefill_tok_s = 7930.7
+decode_tok_s = 324.8
+total_s = 1.94
+
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"

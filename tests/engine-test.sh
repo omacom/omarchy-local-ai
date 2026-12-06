@@ -566,15 +566,21 @@ for card, rid, ctx, need, busy, free in (
 primary_cuda = dict(nv_cards[1], family="nvidia-rtx5090", memory_gib=32, vram_gib=32, vram_class=32, compute_cap="12.0")
 secondary_cuda = dict(nv_cards[1], family="nvidia-rtx5090-laptop", compute_cap="12.0")
 dual_cuda = dict(dgpu_profile, gpus=[primary_cuda, secondary_cuda])
-with (patch.object(a, "load_catalog", return_value=inkling_catalog),
+# Keep both cards' recommendations fixed as best.toml's ranking changes.
+rid = "inkling-2-mini-llamacpp-cuda"
+dual_catalog = SimpleNamespace(root=inkling_catalog.root, recipes={rid: inkling_catalog.recipes[rid]},
+                               runtimes=inkling_catalog.runtimes, best={"class": [
+  {"gpu": card["family"], "vram_class": card["vram_class"], "recipes": [rid]}
+  for card in dual_cuda["gpus"]
+]})
+with (patch.object(a, "load_catalog", return_value=dual_catalog),
       patch.object(a, "machine_profile", return_value=dual_cuda),
       patch.object(a, "free_memory", side_effect=lambda gpu: (25, 20 if gpu is primary_cuda else 23.5)),
       patch.object(a, "local_held_vram_gib", return_value=0),
       patch.object(a, "_use_setup", return_value=0) as setup,
       patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
       patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as spawn):
-  rid = "inkling-2-mini-llamacpp-cuda"
-  row = next(row for row in a.recipe_listing(inkling_catalog, dual_cuda) if row["id"] == rid)
+  row = next(row for row in a.recipe_listing(dual_catalog, dual_cuda) if row["id"] == rid)
   check("the available CUDA build can be recommended on a secondary GPU", row["available"] and row["best"])
   check("bare use chooses the idle compatible GPU",
         a.cmd_use([rid]) == 0 and setup.call_args.args[5] is secondary_cuda)
@@ -1693,6 +1699,16 @@ with patch.object(a, "known_models", return_value=["alpha", "beta"]), patch.obje
         and a.pi_model({"model": "m", "name": "M", "base_url": "u", "input": ["text"], "ctx": 1, "max_tokens": 1, "reasoning_efforts": ["low", "high", "xhigh"]})["thinkingLevelMap"]
             == {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh"}
         and a.pi_thinking_levels(["medium"]) == {"minimal": "medium", "low": "medium", "medium": "medium", "high": "medium"})
+  # A paired host's model refuses the same efforts there, so its listing carries them to this pi; an
+  # unknown or repeated effort from the wire is dropped, and a listing without any leaves pi's defaults.
+  heard = a.clean_listing({"schema": a.NETWORK_SCHEMA, "models": [
+    {"recipe": "qwen", "name": "Q", "input": ["text"], "ctx": 8, "reasoning_efforts": ["low", "high", "bogus", "high", "xhigh"]},
+    {"recipe": "plain", "name": "P", "input": ["text"], "ctx": 8, "reasoning_efforts": "high"}]}, "peer.tail.ts.net")["models"]
+  over_wire = {m["recipe"]: a.remote_target(dict(m, host="peer", endpoint="https://peer/v1")) for m in heard}
+  check("a paired model's listed efforts reach pi's thinking levels, cleaned",
+        [m.get("reasoning_efforts") for m in heard] == [["low", "high", "xhigh"], None]
+        and a.pi_model(over_wire["qwen"])["thinkingLevelMap"]["medium"] == "high"
+        and "thinkingLevelMap" not in a.pi_model(over_wire["plain"]), repr(heard))
   with patch.object(a, "resolve_model", return_value=pi_set_up["beta"]):
     path, overlay_name, overlay_model = a.pi_overlay("beta")
   name, provider = pi_registered(path)
@@ -1830,8 +1846,8 @@ for state, removed in (("activating", True), ("active", False)):
        patch.object(a.subprocess, "run", side_effect=lambda argv, **_: calls.append(tuple(argv))):
     a.stop_unit("loading")
   unit, container = a.unit_name("loading"), a.unit_base("loading")
-  expected = [("stop", "--no-block", unit), ("podman", "rm", "-v", "-f", "-i", "-t", "0", container), ("stop", unit), ("reset-failed", unit)] if removed else [("stop", unit)]
-  check(f"stopping a model that is {state} {'removes its container' if removed else 'leaves it to ExecStop'}", calls == expected, repr(calls))
+  expected = [("stop", "--no-block", unit), ("podman", "rm", "-v", "-f", "-i", "-t", "0", container), ("stop", unit), ("reset-failed", unit)] if removed else [("stop", unit), ("reset-failed", unit)]
+  check(f"stopping a model that is {state} {'removes its container' if removed else 'leaves it to ExecStop'} and clears a failed state", calls == expected, repr(calls))
 a.clear_error("loading")
 with patch.dict(os.environ, {"SERVICE_RESULT": "exit-code"}), patch.object(a, "unit_props", return_value={"InactiveExitTimestamp": "@1"}), patch.object(a, "write_status") as written:
   a.cmd_status(["--write", "--stopped", "loading"])
@@ -2863,6 +2879,15 @@ os.unlink(os.path.join(a.state_dir(), "last"))
 with patch.object(a, "shared_recipes", return_value=["picture"]):
   listed = a.shared_listing({"models": {"picture": dict(picture_row, edit=True)}, "ram_total_gib": 64}, img_catalog, profile, "me.tail.ts.net")["models"]
   check("a shared image model is listed with its kind and whether it edits", [(m["recipe"], m["kind"], m["edit"]) for m in listed] == [("picture", "image", True)], repr(listed))
+  check("and lists no reasoning efforts, having none", "reasoning_efforts" not in listed[0], repr(listed))
+with patch.object(a, "shared_recipes", return_value=["thinker"]):
+  efforts_catalog = SimpleNamespace(recipes={"thinker": {"name": "T", "runtime": "none", "reasoning_efforts": ["low", "high"]}}, runtimes={})
+  thinker = a.shared_listing({"models": {"thinker": dict(picture_row, kind="text")}, "ram_total_gib": 64}, efforts_catalog, profile, "me.tail.ts.net")["models"]
+  check("a shared text model lists the efforts its recipe takes", [m.get("reasoning_efforts") for m in thinker] == [["low", "high"]], repr(thinker))
+  with patch.object(a, "load_model", return_value={"recipe": {"name": "T", "runtime": "none", "reasoning_efforts": ["high"]}, "variant": {"ctx": 8, "args": []}, "runtime": {}}):
+    thinker = a.shared_listing({"models": {"thinker": dict(picture_row, kind="text")}, "ram_total_gib": 64}, efforts_catalog, profile, "me.tail.ts.net")["models"]
+  check("and the ones it was set up with, when a newer catalog says otherwise", [m.get("reasoning_efforts") for m in thinker] == [["high"]], repr(thinker))
+with patch.object(a, "shared_recipes", return_value=["picture"]):
   handlers.clear()
   with patch.object(a, "tailscale", side_effect=fake_tailscale), patch.object(a, "tailscale_status", return_value=ts_status), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stderr="")):
     a.publish_shares({"models": {"picture": picture_row}, "ram_total_gib": 64}, img_catalog, profile, force=True)
@@ -3103,6 +3128,63 @@ stopped.clear()
 stop_unless_used("held", "shared")
 check("a hold ends when the holder's input closes", holder.returncode == 0 and stopped == ["held"], repr((holder.returncode, stopped)))
 os.unlink(a.clients_path())
+
+# Voice models (kind = "voice", api = "voice"): checked via /props for stt, tts, vad and turn parts,
+# available on CPU-only machines, and recommended via best.toml's cpu class fallback on both
+# CPU-only machines and GPU machines whose class lists no voice model of its own.
+voice_rt = {"image": "registry.example/test/voice-lite@sha256:" + "f" * 64, "tier": "omarchy", "api": "voice", "port": 8086,
+            "health": {"probe": ["voice-server", "--health-check", "http://127.0.0.1:8086/health"]}, "command": ["voice-server"],
+            "reserved": ["--host", "--port", "--api-key-file", "VOICE_API_KEY"], "run": {"tmpfs": "/tmp"}, "gpus": ["cpu"],
+            "inputs": {"model": {"arg": "--models"}, "key": {"env": "VOICE_API_KEY"}}}
+voice_variant = {"peak_ram_gib": 2, "peak_gpu_gib": 0}
+voice_rec = {"name": "Parakeet + Kokoro Voice", "vendor": "omarchy", "kind": "voice", "runtime": "voice-lite",
+             "hardware": [{"gpu": "cpu", "measured": "measurements/model.toml"}],
+             "artifacts": [
+               {"repo": "test/vad", "revision": "a" * 40, "license": "mit", "files": ["onnx/model.onnx"], "dest": "voice", "model": "."},
+               {"repo": "test/stt", "revision": "b" * 40, "license": "cc-by-4.0", "files": ["encoder.int8.onnx"], "dest": "voice/stt"},
+               {"repo": "test/tts", "revision": "c" * 40, "license": "apache-2.0", "files": ["model.onnx"], "dest": "voice/tts"},
+             ],
+             "variant": [voice_variant]}
+check("a CPU voice runtime and multi-artifact recipe validate",
+      not a.validate_runtime("voice-lite", voice_rt) and not a.validate_recipe("parakeet-kokoro-voice", voice_rec, {"voice-lite": voice_rt}),
+      "\n".join(a.validate_runtime("voice-lite", voice_rt) + a.validate_recipe("parakeet-kokoro-voice", voice_rec, {"voice-lite": voice_rt})))
+voice_best = {"class": [
+  dict(entry),
+  {"gpu": "cpu", "ram_class": 32, "voice": ["parakeet-kokoro-voice"]},
+]}
+check("best.toml accepts a cpu class recommending a voice recipe",
+      not a.validate_best(voice_best, {"model": recipe, "parakeet-kokoro-voice": voice_rec}),
+      "\n".join(a.validate_best(voice_best, {"model": recipe, "parakeet-kokoro-voice": voice_rec})))
+voice_found = b'{"models": {"stt": ["stt/encoder.int8.onnx"], "tts": ["tts/model.onnx"], "vad": ["onnx/model.onnx"], "turn": ["turn/smart-turn-v3.2-cpu.onnx"]}}'
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, voice_found)]):
+  a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt)
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": {"stt": ["stt/encoder.int8.onnx"], "tts": ["tts/model.onnx"], "vad": ["onnx/model.onnx"]}}')]):
+  raises("a voice-server missing turn is refused", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "found no turn model for voice")
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": null}')]):
+  raises("a malformed null models /props payload raises LocalError for rollback", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "found no stt, tts, vad, turn model for voice")
+voice_cat = SimpleNamespace(root=str(repo), recipes={"model": recipe, "parakeet-kokoro-voice": voice_rec},
+                            runtimes={"server": runtime, "voice-lite": voice_rt}, best=voice_best)
+cpu_best_rid, _, _, cpu_best_gpu = a.resolve_best(voice_cat, cpu_only_profile, field="voice")
+check("resolve_best picks cpu voice model on a machine with no supported GPU",
+      cpu_best_rid == "parakeet-kokoro-voice" and cpu_best_gpu["family"] == "cpu", repr((cpu_best_rid, cpu_best_gpu)))
+raises("resolve_best still requires a GPU for text on a CPU-only machine",
+       lambda: a.resolve_best(voice_cat, cpu_only_profile, field="recipes"), "No supported GPU")
+gpu_best_rid, _, _, gpu_best_gpu = a.resolve_best(voice_cat, profile, field="voice")
+check("resolve_best falls back to cpu voice model when a GPU class lists no voice recipe",
+      gpu_best_rid == "parakeet-kokoro-voice" and gpu_best_gpu["family"] == "cpu", repr((gpu_best_rid, gpu_best_gpu)))
+voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only_profile)}
+check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
+      voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
+
+voice_cat.recipes["voice-dgpu"] = dict(dgpu_cat.recipes["music-dgpu"], kind="voice")
+voice_cat.runtimes.update(dgpu_cat.runtimes)
+voice_cat.best["class"].append({"gpu": nv_cards[1]["family"], "vram_class": 24, "voice": ["voice-dgpu"]})
+voice_profile = dict(dgpu_profile, ram_class=32)
+with (patch.object(a, "free_memory", return_value=(25, 7)),
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  voice_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, voice_profile)}
+  check("a CPU recommendation takes over when the GPU recipe is short on VRAM",
+        not voice_rows["voice-dgpu"]["available"] and voice_rows["parakeet-kokoro-voice"]["best"], repr(voice_rows))
 
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or

@@ -1,0 +1,51 @@
+recipe = "qwen4-35b-a3b-basalt-cuda-x86"
+measured_at = "2026-12-06"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+ctx = 262144
+load_seconds = 16.0
+fileset = "b35d4d80e81cc01f"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090-laptop"
+ram_class = 128
+vram_class = 24
+system = "Razer Blade 18 - RZ09-0582"
+kernel = "7.3.6-11-omarchy"
+cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 29.4
+min_available_during_bench_gib = 67.2
+total_gib = 125.2
+peak_gpu_gib = 22.6
+
+[short]
+prompt_tokens = 52
+completion_tokens = 337
+ttft_s = 0.09
+prefill_tok_s = 603.5
+decode_tok_s = 380.2
+total_s = 0.97
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 3.98
+prefill_tok_s = 7969.5
+decode_tok_s = 313.2
+total_s = 5.61
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 0.51
+prefill_tok_s = 4535.7
+decode_tok_s = 691.4
+total_s = 1.25
+
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"

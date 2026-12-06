@@ -1,0 +1,64 @@
+# Voice Lite CPU server for omarchy-local-ai.
+# Runs Parakeet TDT 0.6B v3 INT8 (STT via sherpa-onnx), Kokoro-82M (TTS via direct
+# ONNX Runtime + espeak-ng), Silero VAD v5, and Smart Turn v3.2 on CPU across both
+# x86_64 and aarch64 with no GPU required. Exposes an authenticated OpenAI-compatible
+# speech HTTP API (/v1/audio/transcriptions, /v1/audio/speech) plus /v1/audio/vad,
+# /v1/audio/turn, /props and /health.
+
+ARG BASE=docker.io/library/python@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39
+ARG BUILD=voice-lite-1
+
+FROM ${BASE} AS build
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir \
+      sherpa-onnx==2.0.3 \
+      onnxruntime==1.32.0 \
+      numpy==2.4.6 \
+ && SITE=$(echo /opt/venv/lib/python*/site-packages) \
+ && rm -rf /opt/venv/bin/pip* \
+           "$SITE"/pip* \
+           "$SITE"/setuptools* \
+           "$SITE"/pkg_resources* \
+           "$SITE"/_distutils_hack* \
+           "$SITE"/distutils-precedence.pth \
+           "$SITE"/numpy/tests \
+           "$SITE"/numpy/_core/tests \
+           "$SITE"/numpy/f2py \
+           "$SITE"/numpy/testing \
+           "$SITE"/numpy/doc \
+           "$SITE"/numpy/_core/include \
+           "$SITE"/numpy/_core/lib \
+           "$SITE"/numpy/random/lib \
+           "$SITE"/onnxruntime/capi/libonnxruntime.so.* \
+           "$SITE"/onnxruntime/transformers \
+           "$SITE"/onnxruntime/quantization \
+           "$SITE"/onnxruntime/tools \
+           "$SITE"/onnxruntime/datasets \
+           "$SITE"/onnxruntime/backend \
+           "$SITE"/sherpa_onnx/lib/libsherpa-onnx-c-api.so \
+           "$SITE"/sherpa_onnx/lib/libsherpa-onnx-cxx-api.so \
+           "$SITE"/sherpa_onnx/include \
+           "$SITE"/google \
+           "$SITE"/protobuf* \
+           "$SITE"/flatbuffers* \
+ && find /opt/venv -type d -name __pycache__ -exec rm -rf {} + \
+ && find /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '*.a' \) -delete
+
+FROM ${BASE}
+# espeak-ng phonemizes text to IPA for Kokoro. Health probes use `voice-server --health-check`.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends espeak-ng \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/venv /opt/venv
+COPY --chmod=0755 voice-server /usr/bin/voice-server
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="Voice Lite CPU speech server (Parakeet TDT + Kokoro-82M + Silero VAD + Smart Turn v3.2) for omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT"
+
+EXPOSE 8086
+CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models"]

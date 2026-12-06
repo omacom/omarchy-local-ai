@@ -1,0 +1,54 @@
+From 828b2434d6fc6b35d5dc87f8ed72f6718f7c34b6 Mon Sep 17 00:00:00 2001
+From: Jesus Gulfo <jesdga95@gmail.com>
+Date: Sun, 6 Dec 2026 01:38:25 -0500
+Subject: [PATCH] inkling2: a short prompt chunk stages the RAM experts its
+ pairs route to (#1535)
+
+The staging mask of a short chunk was built from the pairs' ids after remap_ids had turned them into slot values, and
+mapped them through the layer's expert-to-slot table again, so the chunk staged other slots than the ones its experts
+run from and read stale weights: "!!!!" on every reply once some experts stay in RAM. With several slots every prompt
+reads in grid pieces, so this hit the 0.7.0 default (64 slots); one slot reads wide chunks, which stage everything. The
+ids mark the mask as they are.
+
+Reported in #1535
+---
+ src/models/inkling2/prompt.cpp | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/src/models/inkling2/prompt.cpp b/src/models/inkling2/prompt.cpp
+index 2c72bb2e..f244ca89 100644
+--- a/src/models/inkling2/prompt.cpp
++++ b/src/models/inkling2/prompt.cpp
+@@ -977,7 +977,7 @@ private:
+                         const std::vector<uint8_t> mask = want_slots(raw, main_table, g_.n_expert);
+                         routed_.assign(mask.begin(), mask.end());
+                         want = routed_.data();
+-                    } else if (!(want = routed(pairs, m_.spill().slot[(size_t) l]))) return false;
++                    } else if (!(want = routed(pairs))) return false;
+                 }
+                 if (!m_.stage(l, want, strm(), stage_verdict(arena, peer), !beside_) ||
+                     !ok(cudaMemsetAsync(w.experts + (uint64_t) g_.n_expert * w.expert_stride, 0, kSlotGuard, strm())))
+@@ -1118,13 +1118,16 @@ private:
+     }
+ 
+     // The slots a short chunk's pairs route to, for the staging: the host waits for the router, as a short chunk reads only a
+-    // part of a layer's RAM experts. Indexed by slot value, which is what the staging's want mask is indexed by: an expert id
+-    // is a slot value only under an identity layout. Null when the readback failed.
+-    const uint8_t* routed(int pairs, const std::vector<int32_t>& slot) {
++    // part of a layer's RAM experts. The pairs' ids are slot values by now (remap_ids ran on them), which is what the
++    // staging's want mask is indexed by, so they mark the mask as they are; a pair the remap left out (-1) marks nothing.
++    // Null when the readback failed.
++    const uint8_t* routed(int pairs) {
+         if (cudaMemcpyAsync(routed_ids_, b().ids, (size_t) pairs * 4, cudaMemcpyDeviceToHost, strm()) != cudaSuccess ||
+             cudaStreamSynchronize(strm()) != cudaSuccess)
+             return nullptr;
+-        routed_ = want_slots(std::vector<int32_t>(routed_ids_, routed_ids_ + pairs), slot, g_.n_expert);
++        routed_.assign((size_t) g_.n_expert, 0);
++        for (int i = 0; i < pairs; ++i)
++            if (routed_ids_[i] >= 0 && routed_ids_[i] < g_.n_expert) routed_[(size_t) routed_ids_[i]] = 1;
+         return routed_.data();
+     }
+ 
+-- 
+2.56.1
+

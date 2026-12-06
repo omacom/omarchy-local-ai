@@ -1,0 +1,41 @@
+recipe = "parakeet-kokoro-voice"
+measured_at = "2026-12-06"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-lite@sha256:dc0bbebb8f1157358f17bd8fd61e7bb8918b6a4f354127b015bd29b30b852477"
+load_seconds = 2.1
+method = "round-trip Kokoro-82M TTS (5.88s clip) -> Parakeet TDT 0.6B v3 INT8 STT -> Silero VAD v5 (50 keep-alive frames) -> Smart Turn v3.2 through the published multi-arch voice-lite container on CPU"
+
+[machine]
+platform = "x86"
+gpu = "cpu"
+ram_class = 96
+system = "MS-A2"
+kernel = "7.2.15-5-omarchy"
+cpu = "AMD Ryzen 9 9955HX 16-Core Processor"
+
+[memory]
+observed_at_load_gib = 1.1
+peak_ram_gib = 1.5
+total_gib = 91.98
+peak_gpu_gib = 0.0
+
+[voice]
+stt_ms = 164.7
+tts_rtf = 0.111
+vad_ms = 0.22
+turn_ms = 34.6
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+revision = "ed5d745623472f97cfc2e6c2916ee248798fc5a8"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"

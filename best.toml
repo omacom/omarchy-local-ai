@@ -5,9 +5,9 @@
 # Kept by hand, and what the agents panel puts forward: any recipe whose runtime runs on a machine
 # and that fits it can be added from Local AI, but only these are recommended. A recipe may be listed
 # only for GPUs it has a measurement record for.
-# `recipes` are text models: the agents' default and `use best text`. `images`, `videos` and `music`
-# list the models recommended beside them for each kind, `use best <kind>`, in the same
-# order of preference, and never compete with `recipes` or each other.
+# `recipes` are text models: the agents' default and `use best text`. `images`, `videos`, `music`
+# and `voice` list the models recommended beside them for each kind, `use best <kind>`, in the
+# same order of preference, and never compete with `recipes` or each other.
 
 # On 32 GB Strix Halo, Inkling 2 Mini's GSQ-RCO IQ3_S build fits in the ~23 GiB left beside
 # the desktop (131K context via Vulkan RADV), alongside pictures and songs. Bigger Strix Halo
@@ -19,10 +19,9 @@ recipes = ["inkling-2-mini-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
-# 27B also fits at 128 and 192 GB, but on agent work it is much weaker and slower, so those get
-# Flash Next first with Inkling 2 Mini as the fast secondary option (192 GB inherits from 128 GB).
-# At 64 GB Inkling 2 Mini leads: on Gufo 0.39 with DFlash2 and two sessions it loads in 33.6 GiB
-# with a 256K window and decodes ~4x faster than Qwen3.8 27B on long prompts.
+# 128 and 192 GB get Flash Next first with Inkling 2 Mini as the fast secondary option (192 GB inherits
+# from 128 GB). At 64 GB Inkling 2 Mini leads: on Gufo 0.39 with DFlash2 and two sessions it loads in
+# 33.6 GiB with a 256K window. Qwen4 35B-A3B follows, with a 4 GiB prompt cache to fit beside the desktop.
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 128
@@ -31,7 +30,7 @@ recipes = ["qwen3.8-flash-next-gufo", "inkling-2-mini-gufo"]
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 64
-recipes = ["inkling-2-mini-gufo", "qwen3.8-27b-gufo"]
+recipes = ["inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
 videos = ["minimax-h3-sdcpp"]
 
 # The N1x and the GB10 share these lists (GPU_CLASSES): only memory sets them apart.
@@ -41,14 +40,16 @@ gpu = "nvidia-gb10"
 ram_class = 128
 recipes = ["qwen3.8-flash-next-tensorfold", "inkling-2-mini-tensorfold"]
 
-# Inkling 2 Mini leads at 64 GB: in a blind-judged run of Omarchy's theme, plugin, app and game make tasks it
-# averaged 8.5 of 10 to Qwen3.8 27B's 8.0, at about 1.7 times its speed, and fits in 41 GiB with one stream.
+# Inkling 2 Mini leads at 64 GB and fits in 41 GiB with one stream; Qwen4 35B-A3B follows in 36 GiB with the
+# full 262K window. In a blind-judged run of Omarchy's theme, plugin, app and game make tasks on an RTX 5090
+# Laptop, Qwen4 averaged 7.5 of 10 to Inkling 2 Mini's 6.6, a lead that is all one game Inkling left unbuilt:
+# without it they tie.
 # All four CUDA image, video and music models fit comfortably at 64 GB too (MiniMax H3 leaves 9.5 GiB free).
-# Nemotron 3.5 Bolt, which scored 4.4 there, is retired.
+# Nemotron 3.5 Bolt, which scored 4.4 in an earlier run, is retired.
 [[class]]
 gpu = "nvidia-gb10"
 ram_class = 64
-recipes = ["inkling-2-mini-tensorfold", "qwen3.8-27b-tensorfold"]
+recipes = ["inkling-2-mini-tensorfold", "qwen4-35b-a3b-llamacpp-cuda"]
 images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
 videos = ["minimax-h3-sdcpp-cuda"]
 music = ["ace-step-1.5-turbo-acestep-cuda"]
@@ -62,7 +63,7 @@ ram_class = 128
 recipes = ["deepseek-v4.1-flash-tensorfold-pair", "glm-5.3-flash-tensorfold-pair"]
 
 # On an Arc B390 a mixture-of-experts model is the sweet spot (a dense 27B runs at 5 tok/s).
-# Inkling 2 Mini leads on agentic coding and vision (same model that beat Qwen3.8 27B at 64 GB NVIDIA)
+# Inkling 2 Mini leads on agentic coding and vision
 # and ISTA-DASLab's GSQ-RCO IQ3_S build fits in 32 GB (~18 GiB at load, 131K context), alongside image
 # and music generation via Vulkan. Bigger Arc B390 classes inherit these picks. Qwen3.6 35B-A3B is retired.
 [[class]]
@@ -121,14 +122,21 @@ vram_class = 12
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
-# On an RTX 5090 Laptop (24 GB VRAM, hybrid display on iGPU leaving ~23.5 GiB free), Inkling 2 Mini
-# UD-Q4_K_XL + BF16 vision + DFlash2 runs fully on GPU at 131K context via CUDA (~23.1 GiB peak VRAM,
-# 113 tok/s short decode, 96 tok/s long decode at 38.6K tokens), alongside CUDA image (FLUX.2 Klein 4B,
-# Z-Image Turbo), video (MiniMax H3 Q4_K_M up to 5 s clips) and music (ACE-Step 1.5 Turbo) models.
+# On an RTX 5090 Laptop (24 GB VRAM, hybrid display on iGPU leaving ~23.5 GiB free), Qwen4 35B-A3B leads on
+# Basalt: NVFP4 experts and a DFlash 2 drafter decode at 380 tok/s on a short prompt and 313 tok/s on a 32K one,
+# with the full 262K window, where llama.cpp manages 180 and 166 in a 96K window (it stays ahead on code edits,
+# 946 to 691, by copying from the prompt). Basalt's answers match llama.cpp's within noise (GSM8K 243 to 245 of
+# 250, HumanEval 157 to 158 of 164, and two blind judges scored Omarchy's make tasks a tie). On llama.cpp Qwen4
+# outscored Inkling 2 Mini there, 7.5 to 6.6, though only by one game Inkling left unbuilt. Basalt holds ~33 GiB
+# of host RAM, about half of it the experts that don't fit on the card, so it needs 48 GB; below that Inkling 2
+# Mini UD-Q4_K_XL + BF16 vision + DFlash2, which needs only 4 GiB, runs fully on GPU at 131K context via CUDA
+# (~23.1 GiB peak VRAM, 113 tok/s short decode, 96 tok/s long decode at 38.6K tokens). Both sit beside CUDA
+# image (FLUX.2 Klein 4B, Z-Image Turbo), video (MiniMax H3 Q4_K_M up to 5 s clips) and music (ACE-Step 1.5
+# Turbo) models.
 [[class]]
 gpu = "nvidia-rtx5090-laptop"
 vram_class = 24
-recipes = ["inkling-2-mini-llamacpp-cuda"]
+recipes = ["qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-llamacpp-cuda"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 videos = ["minimax-h3-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
@@ -144,3 +152,11 @@ gpu = "nvidia-rtx5060-ti"
 vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
+# Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
+# default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
+[[class]]
+gpu = "cpu"
+ram_class = 32
+voice = ["parakeet-kokoro-voice"]

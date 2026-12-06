@@ -2,6 +2,9 @@ name = "Qwen3.8 27B"
 runtime = "gufo"
 vendor = "qwen"
 architecture = "dense"
+# No longer offered: Qwen4 35B-A3B replaces it. Measured on a newer Strix Halo, Qwen4 reads and decodes a 32K
+# prompt about 9 times as fast, for 8 GiB more at load. Kept so an existing setup keeps working.
+retired = true
 # Screenshots and photos through its vision projector, which loads on first use.
 input = ["text", "image"]
 

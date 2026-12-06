@@ -1,0 +1,3 @@
+#!/bin/sh
+# Healthy once the model has loaded: Basalt's /health answers 200 while it is still loading, with "loaded": false.
+curl -fsS --max-time 4 http://127.0.0.1:8080/health | grep -q '"loaded": true'

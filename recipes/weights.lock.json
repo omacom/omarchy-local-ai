@@ -2446,6 +2446,47 @@
         "size": 6722759
       }
     ],
+    "csukuangfj/kokoro-multi-lang-v1_0@f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b": [
+      {
+        "path": "model.onnx",
+        "sha256": "b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11",
+        "size": 325560556
+      },
+      {
+        "git_oid": "4c5460434a54a6ce2b3fb6133d79dbc24f183e23",
+        "path": "tokens.txt",
+        "sha256": "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
+        "size": 687
+      },
+      {
+        "path": "voices.bin",
+        "sha256": "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29",
+        "size": 28200960
+      }
+    ],
+    "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8@ed5d745623472f97cfc2e6c2916ee248798fc5a8": [
+      {
+        "path": "decoder.int8.onnx",
+        "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+        "size": 11845274
+      },
+      {
+        "path": "encoder.int8.onnx",
+        "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+        "size": 652282294
+      },
+      {
+        "path": "joiner.int8.onnx",
+        "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+        "size": 6355277
+      },
+      {
+        "git_oid": "fc43e1c723e262df60b70e1919614417162d1fe2",
+        "path": "tokens.txt",
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        "size": 93939
+      }
+    ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170": [
       {
         "git_oid": "09917a9139b22d5bf8be52132787f435147b1020",
@@ -2488,6 +2529,20 @@
         "path": "model.safetensors",
         "sha256": "217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee",
         "size": 989975616
+      }
+    ],
+    "jesdga/Inkling-2-Mini-Basalt@9a5ef396a53796613dac88d671324d4d987e349c": [
+      {
+        "path": "Inkling-2-Mini-NVFP4-MX8.basalt",
+        "sha256": "28ec70723feaa037942a02f55b9d5e898276f3e62a3b1fa083745f932a041b99",
+        "size": 19606374189
+      }
+    ],
+    "jesdga/Qwen4-35B-A3B-Basalt@03fa7457eda12655d96f8aa13cfe3b5852ff6f0c": [
+      {
+        "path": "Qwen4-35B-A3B-NVFP4.basalt",
+        "sha256": "40f7b2c0449eef1bc0d4002776a88d307df57a3ed9e11b0bddf198e9a153dee9",
+        "size": 46176601478
       }
     ],
     "leejet/FLUX.2-klein-4B-GGUF@3b1f5a9dc3abb32238b053aeb3d823c30afdacbd": [
@@ -3040,6 +3095,20 @@
         "path": "tokenizer_config.json",
         "sha256": "c6067a79d81c7bf7b1485588b2a407ac9fe124056f4f759f09fc211d7114d123",
         "size": 617
+      }
+    ],
+    "onnx-community/silero-vad@e71cae966052b992a7eca6b17738916ce0eca4ec": [
+      {
+        "path": "onnx/model.onnx",
+        "sha256": "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808",
+        "size": 2243022
+      }
+    ],
+    "pipecat-ai/smart-turn-v3@f766f81d3cfdf7737ac64aad813d91bbfd56bf93": [
+      {
+        "path": "smart-turn-v3.2-cpu.onnx",
+        "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+        "size": 8679182
       }
     ],
     "stabilityai/stable-audio-3-optimized@30cb2644da54bfa63275d1bc7f1fa67fc718680f": [

@@ -1,0 +1,76 @@
+# Basalt, a local inference engine for NVIDIA Blackwell, built for x86_64 discrete cards (compute 12.0) as
+# runtimes/basalt-cuda-x86.toml runs it, published as ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86.
+# Built from jesdga95/basalt at a pinned commit of main: Qwen4-35B-A3B and its DFlash 2 drafter landed after v0.6.2.
+# patches/ carries one later upstream commit, 828b2434, which stops Inkling 2 Mini decoding "!" when part of its experts
+# sit in RAM (jesdga95/basalt#1535). No release has it yet, and main at 26b8951 decodes Qwen4 15 to 20% slower on an
+# RTX 5090 Laptop. Only the Qwen4 and Inkling 2 model families are compiled in.
+# The driver's libcuda arrives through CDI; the image carries only the CUDA runtime libraries the engine links,
+# which NVIDIA's CUDA EULA lists as redistributable (Attachment A).
+
+# CUDA 13.4.3, the toolkit matching the 615+ driver's CUDA 13.4, on Ubuntu 24.04; Ubuntu 24.04 to run, for the
+# Python 3.12 the server's venv is built against.
+ARG BUILD_BASE=docker.io/nvidia/cuda@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9
+ARG BASE=docker.io/library/ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+
+FROM ${BUILD_BASE} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends cmake ninja-build git ca-certificates python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+# Basalt's version, the main commit past it and the patch, which name the published image (v0.6.2-6f472f6-828b243-<n>).
+ARG BUILD=v0.6.2-6f472f6-828b243
+ARG COMMIT=6f472f6f50f9b9069889c0cfc3801b6f99ff9031
+RUN git init /opt/basalt \
+ && git -C /opt/basalt remote add origin https://github.com/jesdga95/basalt \
+ && git -C /opt/basalt fetch --depth 1 origin "$COMMIT" \
+ && git -C /opt/basalt checkout --quiet FETCH_HEAD
+WORKDIR /opt/basalt
+COPY requirements.lock /requirements.lock
+COPY patches /patches
+RUN git -C /opt/basalt apply /patches/*.patch
+# The engine's binaries land in bin/; the server runs from serve/ and tools/ with upstream's pinned requirements,
+# installed from requirements.lock by hash, and the engine reads its expert profiles from data/. A binary takes the
+# directory above itself as the install root.
+RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=120 \
+      -DBASALT_MODELS="qwen4exp;inkling2" \
+ && cmake --build build -j"$(nproc)" \
+ && python3 -m venv .venv \
+ && .venv/bin/pip install --no-cache-dir --require-hashes --only-binary :all: -r /requirements.lock \
+ && strip --strip-unneeded bin/*
+# The CUDA libraries the engine and its vision sidecar link, with their packages' copyright files for the EULA; any
+# other library would ship without its license, so the build stops on one.
+RUN mkdir -p /cuda /licenses/nvidia \
+ && ldd bin/basalt bin/basalt-vision | awk '/\/usr\/local\/cuda/ { print $3 }' | sort -u \
+    | while read -r lib; do cp -L "$lib" /cuda/; done \
+ && [ "$(ls /cuda | tr '\n' ' ')" = "libcublas.so.13 libcublasLt.so.13 libcudart.so.13 " ] \
+ && chmod 0644 /cuda/* \
+ && touch -d @0 /cuda /cuda/* \
+ && for package in cuda-cudart-13-4 libcublas-13-4; do \
+      install -Dm644 "/usr/share/doc/$package/copyright" "/licenses/nvidia/$package"; \
+    done \
+ && install -Dm644 LICENSE /licenses/LICENSE \
+ && install -Dm644 THIRD_PARTY_LICENSES /licenses/THIRD_PARTY_LICENSES \
+ && ls -la /cuda
+
+FROM ${BASE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /cuda/ /usr/local/lib/
+RUN ldconfig
+COPY --from=build /opt/basalt/.venv /opt/basalt/.venv
+COPY --from=build /opt/basalt/bin /opt/basalt/bin
+COPY --from=build /opt/basalt/serve /opt/basalt/serve
+COPY --from=build /opt/basalt/tools /opt/basalt/tools
+COPY --from=build /opt/basalt/data /opt/basalt/data
+COPY --from=build /opt/basalt/requirements.txt /opt/basalt/requirements.txt
+COPY --from=build /licenses /usr/share/licenses/basalt
+COPY basalt-serve basalt-ready /usr/bin/
+# The engine log and the per-model folder go under $HOME/.cache/basalt, on the /tmp tmpfs under a read-only root.
+ENV HOME=/tmp \
+    PYTHONUNBUFFERED=1 \
+    PATH=/opt/basalt/bin:/usr/bin:/bin
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="Basalt, built with CUDA for x86_64 discrete NVIDIA Blackwell GPUs in omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT"
+EXPOSE 8080
+CMD ["basalt-serve", "--host", "0.0.0.0", "--port", "8080"]

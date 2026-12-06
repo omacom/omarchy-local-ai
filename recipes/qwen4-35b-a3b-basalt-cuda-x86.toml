@@ -1,0 +1,63 @@
+name = "Qwen4 35B-A3B"
+runtime = "basalt-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 43
+# Screenshots and photos through the checkpoint's vision tower, which the pack carries.
+input = ["text", "image"]
+# Qwen's chat encoder takes xhigh, high and low (and off); pi's medium maps to high.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5090-laptop"
+measured = "measurements/qwen4-35b-a3b-basalt-cuda-x86-rtx5090-laptop.toml"
+
+# Basalt's own pack of Qwen's BF16 checkpoint: routed experts in NVFP4 for Blackwell's FP4 tensor cores, dense
+# projections in Q6_K, the n-gram table in Q8_0 (read from the file a few rows a token, not held in memory), the
+# vision tower, the MTP head, and RadixArk's DFlash 2 block drafter, which drafts 7 tokens a pass and is the default
+# on one card.
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-NVFP4.basalt"]
+model = "Qwen4-35B-A3B-NVFP4.basalt"
+
+# Basalt places what the card has free: the experts that do not fit stay in 17.5 GB of page-locked RAM, computed by the
+# CPU, and the ones a conversation uses are copied onto the card as room allows, so it fills what is free rather than
+# stopping at these peaks. That tier holds RAM whatever the card: the unit peaked at 32.0 to 32.3 GiB in all three runs
+# below, so a machine needs 48 GB of RAM. The variants have the same context and RAM, so they are tried in this order,
+# largest first. Measured on a Razer Blade 18 (RTX 5090 Laptop 24 GB, desktop on the Intel iGPU): 22.6 GiB VRAM peak,
+# decoding 380 tok/s on a short prompt, 313 after a 31.7K-token prompt read at 7,970 tok/s, and 691 on a code edit.
+# The smaller cards' figures and the RAM peaks come from a local build of the same commit without the Inkling patch,
+# which the published image matched within noise on the full card.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 33
+peak_gpu_gib = 23
+
+# For 16 GB cards: the same card with 8.4 GiB held by another process, leaving 14.8 GiB free, peaked at 14.1 GiB with
+# 8.5 GiB of experts on the CPU, and decoded 314, 271 and 578 tok/s on the same three prompts.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 33
+peak_gpu_gib = 14.5
+
+# For 12 GB cards: the same card with 11.2 GiB free peaked at 10.2 GiB, with 12.4 GiB of experts on the CPU, and
+# decoded 253, 256 and 407 tok/s. These two are this laptop's GPU and its 24-core Core Ultra 9 290HX standing in for a
+# smaller card; a real one with less bandwidth, a narrower PCIe link, or a slower CPU and RAM decodes slower.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 33
+peak_gpu_gib = 10.5
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# int8 KV halves the cache against fp16, as Basalt recommends for this model. Image input is off unless asked for;
+# dynamic reads an image inside the engine on borrowed expert-cache slots, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic"]

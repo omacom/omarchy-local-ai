@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-lite@sha256:dc0bbebb8f1157358f17bd8fd61e7bb8918b6a4f354127b015bd29b30b852477"
+publisher = "Omacom (multi-arch GHCR manifest built from images/voice-lite: voice-server + sherpa-onnx 2.0.3 + onnxruntime 1.32.0 + numpy 2.4.6 + espeak-ng)"
+reviewer = "Antigravity for David Heinemeier Hansson"
+date = "2026-12-06"
+version = "voice-lite-1-145 (sherpa-onnx 2.0.3, onnxruntime 1.32.0, numpy 2.4.6, espeak-ng)"
+source = "open (MIT), https://github.com/omacom/omarchy-local-ai (images/voice-lite); sherpa-onnx (Apache-2.0), onnxruntime (MIT), espeak-ng (GPL-3.0)"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/v0.23.1/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "license: voice-server and Containerfile are MIT (omacom/omarchy-local-ai LICENSE at v0.23.1 hashes as above); sherpa-onnx is Apache-2.0, onnxruntime is MIT, espeak-ng is GPL-3.0 (Debian package); model weights arrive separately at runtime under CC-BY-4.0 (Parakeet), Apache-2.0 (Kokoro), MIT (Silero VAD) and BSD-2-Clause (Smart Turn)",
+  "build: published as multi-arch OCI index (amd64 sha256:f974a5cf4c01... + arm64 sha256:38702a79c4ef...) by .github/workflows/images.yml run #145 from images/voice-lite on docker.io/library/python@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39 (~288 MB unpacked after trimming unused libonnxruntime.so, C/C++ API libs, setuptools, protobuf/flatbuffers, tests and curl)",
+  "behavior: discovers STT, TTS, VAD and Smart Turn weights under --models, enforces constant-time Bearer auth on every route from VOICE_API_KEY / --api-key-file, provides `voice-server --health-check` reading VOICE_API_KEY from env (never argv), separates inference concurrency from /health and /props with header and total body deadlines, normalizes Smart Turn waveforms to match WhisperFeatureExtractor(do_normalize=True), and carries no weights",
+  "acceptance (2026-12-06): verified on both amd64 and arm64 in CI under --read-only, --tmpfs /tmp, --cap-drop ALL, --security-opt no-new-privileges and --network none (auth enforcement, --health-check, real ONNX Runtime sessions, audio routes, espeak-ng phonemization) and end-to-end against real Parakeet, Kokoro, and Smart Turn weights",
+]

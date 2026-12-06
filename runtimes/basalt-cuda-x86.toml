@@ -1,0 +1,30 @@
+# Basalt (jesdga95/basalt main at 6f472f6, past v0.6.2, with upstream's later 828b2434 as a patch), a local inference
+# engine for NVIDIA Blackwell, built by Omacom from images/basalt-cuda-x86 with CUDA 13.4.3 for x86_64 discrete cards
+# (compute 12.0) and only the Qwen4 and Inkling 2 model families. It runs the routed experts on Blackwell's FP4 tensor
+# cores and drafts with each pack's block drafter, and keeps experts that do not fit the card in RAM, computed by the
+# CPU. basalt-serve hands it the key from BASALT_API_KEY as a file on /tmp; the key covers every route but /health, and
+# basalt-ready is healthy only once the model has loaded. The engine fetches nothing: it reads the pack it is given. The
+# driver's libcuda arrives through CDI; the image carries only cudart and cuBLAS.
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+tier = "third-party"
+review = "reviews/basalt-cuda-x86-d9f7d989e059.toml"
+port = 8080
+command = ["basalt-serve", "--host", "0.0.0.0", "--port", "8080"]
+health = { probe = ["basalt-ready"] }
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
+# Its CUDA kernels are built for compute 12.0 only: the FP4 and block-scaled instructions are 12.0's own.
+gpus = ["nvidia-discrete"]
+compute_caps = ["12.0"]
+# The key, where it listens and who may call it, which model, engine and Python it runs, request logging, files it
+# writes or reads beyond the pack, image fetches by URL, and unloading or loading on its own, which would leave the unit
+# up with no model behind it.
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--cors-origin", "--session-headers", "--debug", "--request-lines", "--config", "--engine-bin", "--mock-engine", "--script", "--open", "--tokenizer", "--image-dir", "--image-url-host", "--image-remote-only", "--totals-file", "--totals-reset", "--lazy", "--idle-unload", "--idle-sleep", "--python", "BASALT_API_KEY"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--max-context" }
+alias = { arg = "--alias" }
+key = { env = "BASALT_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

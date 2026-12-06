@@ -1,0 +1,22 @@
+# Voice Lite CPU server, built by Omacom from images/voice-lite (MIT) with sherpa-onnx,
+# onnxruntime, numpy and espeak-ng. Runs Parakeet TDT 0.6B v3 INT8 (STT), Kokoro-82M (TTS),
+# Silero VAD v5, and Smart Turn v3.2 on CPU across x86_64 and aarch64 with no GPU devices.
+# Serves OpenAI-compatible /v1/audio/transcriptions and /v1/audio/speech plus /v1/audio/vad,
+# /v1/audio/turn, /props and /health behind constant-time Bearer auth from VOICE_API_KEY.
+image = "ghcr.io/omacom/omarchy-local-ai/voice-lite@sha256:dc0bbebb8f1157358f17bd8fd61e7bb8918b6a4f354127b015bd29b30b852477"
+tier = "third-party"
+review = "reviews/voice-lite-dc0bbebb8f11.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health"] }
+# Writes nothing outside /tmp (read-only root and model mounts).
+run = { tmpfs = "/tmp" }
+# Runs on CPU across x86_64 and aarch64 with no GPU devices required.
+gpus = ["cpu"]
+reserved = ["--host", "--port", "--api-key-file", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { env = "VOICE_API_KEY" }
+alias = { arg = "--alias" }

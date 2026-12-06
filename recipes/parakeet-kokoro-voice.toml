@@ -1,0 +1,55 @@
+# Universal CPU full-duplex voice stack: NVIDIA Parakeet TDT 0.6B v3 INT8 (STT),
+# Kokoro-82M v1.0 (TTS), Silero VAD v5, and Smart Turn v3.2. Runs on any x86_64 or
+# aarch64 machine with no GPU required.
+name = "Parakeet + Kokoro Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-lite"
+# What a setup downloads: the pinned ONNX weights below (~0.97 GiB), not the runtime image.
+download_gib = 0.97
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/parakeet-kokoro-voice-ryzen9955hx.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+revision = "ed5d745623472f97cfc2e6c2916ee248798fc5a8"
+license = "cc-by-4.0"
+files = [
+  "encoder.int8.onnx",
+  "decoder.int8.onnx",
+  "joiner.int8.onnx",
+  "tokens.txt",
+]
+dest = "voice/stt"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+license = "apache-2.0"
+files = [
+  "model.onnx",
+  "voices.bin",
+  "tokens.txt",
+]
+dest = "voice/tts"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[variant]]
+peak_ram_gib = 2
+peak_gpu_gib = 0
