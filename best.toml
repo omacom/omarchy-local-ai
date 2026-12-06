@@ -145,3 +145,14 @@ gpu = "nvidia-rtx5060-ti"
 vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# On an RTX 5070 (12 GB VRAM, also driving the desktop), Qwen3.5 9B UD-Q4_K_XL runs whole on the
+# GPU at 40K context with a q8_0 KV cache (6.4 GiB peak, 86 tok/s short decode, 74 tok/s after a
+# 31.7K prompt read at 3,910 tok/s). Inkling 2 Mini
+# UD-Q4_K_XL also runs here with 21 layers' experts in RAM (--n-cpu-moe 21 --no-op-offload --load-mode
+# none, 40K), but on a 6-core desktop CPU that decodes at 12 tok/s and reads a 31.7K prompt at
+# 24 tok/s, too slow to recommend.
+[[class]]
+gpu = "nvidia-rtx5070"
+vram_class = 12
+recipes = ["qwen3.5-9b-llamacpp-cuda-x86"]

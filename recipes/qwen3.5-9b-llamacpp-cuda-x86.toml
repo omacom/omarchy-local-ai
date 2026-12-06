@@ -1,0 +1,50 @@
+name = "Qwen3.5 9B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "dense"
+# Text-only: the checkpoint's vision tower (mmproj-BF16, 861 MiB) is left out to spend the
+# VRAM on context; this recipe is for the coding agents.
+input = ["text"]
+
+[[hardware]]
+gpu = "nvidia-rtx5070"
+measured = "measurements/qwen3.5-9b-llamacpp-cuda-x86-nvidia-rtx5070.toml"
+
+# Unsloth's Dynamic 2.0 UD-Q4_K_XL build (5.6 GiB), fully on the GPU. Dense 9B is what fits
+# a 12 GB card beside the desktop whole: no MoE offload, so prefill and decode stay on the
+# card's own bandwidth.
+[[artifacts]]
+repo = "unsloth/Qwen3.5-9B-GGUF"
+revision = "3885219b6810b007914f3a7950a8d1b469d598a5"
+license = "apache-2.0"
+files = ["Qwen3.5-9B-UD-Q4_K_XL.gguf"]
+model = "Qwen3.5-9B-UD-Q4_K_XL.gguf"
+
+# Measured peaks on the RTX 5070: 32 layers, ~68 KiB of q8_0 KV per token, ~4.6 GiB of
+# weights and compute buffers.
+[[variant]]
+ctx = 40960
+peak_ram_gib = 7
+peak_gpu_gib = 7.5
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 7
+peak_gpu_gib = 6.9
+
+[[variant]]
+ctx = 16384
+peak_ram_gib = 7
+peak_gpu_gib = 5.8
+
+# Qwen's generation defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# Full GPU offload, one slot, Flash Attention with q8_0 KV cache, --ubatch-size 1024.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--ubatch-size", "1024",
+        "--flash-attn", "on", "--jinja",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
