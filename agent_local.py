@@ -110,6 +110,7 @@ BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music":
 # /v1/models that lists the recipe id, stable-diffusion.cpp's model status reporting ready, or
 # acestep.cpp's / sa3-server's list of the models it found.
 APIS = ("openai", "sdcpp", "acestep", "sa3")
+# Reasoning levels understood by Pi
 GFX_FAMILIES = {"gfx1151": "amd-strix-halo", "gfx1150": "amd-strix-point"}
 # Linux UAPI constants from <drm/amdgpu_drm.h> for DRM_IOCTL_AMDGPU_INFO / AMDGPU_INFO_DEV_INFO.
 # DRM_IOCTL_AMDGPU_INFO = _IOW('d', 0x45, struct drm_amdgpu_info [32 bytes]) per asm-generic/ioctl.h
@@ -6879,6 +6880,7 @@ def clean_listing(listing, dns):
     inputs = [value for value in model.get("input") or ["text"] if value in INPUTS] if isinstance(model.get("input"), list) else ["text"]
     ctx = _number(model.get("ctx"))
     tokens = _number(model.get("max_tokens"))
+    efforts = model.get("reasoning_efforts")
     models.append({
       "recipe": model["recipe"],
       "name": _clean(model.get("name") or model["recipe"]),
@@ -6890,6 +6892,7 @@ def clean_listing(listing, dns):
       "architecture": model.get("architecture") if model.get("architecture") in ARCHITECTURES else "",
       "ctx": int(ctx) if ctx and ctx > 0 else 0,
       "max_tokens": int(min(tokens, ctx or tokens)) if tokens and tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS,
+      **({"reasoning_efforts": efforts} if isinstance(efforts, list) and efforts and all(isinstance(e, str) and 0 < len(e) <= 32 for e in efforts) else {}),
       "input": inputs or ["text"],
       "unit": model.get("unit") if model.get("unit") in REMOTE_UNITS else "inactive",
       "error": _clean(model.get("error"), 300),
@@ -7319,6 +7322,7 @@ def remote_target(model):
     "ctx": model["ctx"],
     # A host that doesn't publish its cap yet gets the old default.
     "max_tokens": model.get("max_tokens") or DEFAULT_MAX_OUTPUT_TOKENS,
+    **({"reasoning_efforts": model["reasoning_efforts"]} if "reasoning_efforts" in model else {}),
     "input": model["input"],
     "file": f"{model['host']}--{model['recipe']}",
   }

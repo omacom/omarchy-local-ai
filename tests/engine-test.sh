@@ -2086,10 +2086,10 @@ ts_status = {
   },
 }
 listing = {"schema": 1, "host": "box", "dns": "box.tail.ts.net", "ram_total_gib": 121.9, "models": [
-  {"recipe": "big-model", "name": "Big\x1b[31m Model", "vendor": "qwen", "architecture": "moe", "ctx": 262144, "max_tokens": 10 ** 9, "input": ["text", "image", "audio"], "unit": "active",
+  {"recipe": "big-model", "name": "Big\x1b[31m Model", "vendor": "qwen", "architecture": "moe", "ctx": 262144, "max_tokens": 10 ** 9, "reasoning_efforts": ["low", "high", "xhigh"], "input": ["text", "image", "audio"], "unit": "active",
    "observed": {"ram_used_gib": 80, "evil": "x"}, "since_ms": None, "decode_tok_s": 40},
   {"recipe": "../escape", "name": "bad"},
-  {"recipe": "odd-state", "unit": "rebooting", "architecture": "<b>moe</b>"},
+  {"recipe": "odd-state", "unit": "rebooting", "architecture": "<b>moe</b>", "reasoning_efforts": ["low", 7]},
 ]}
 clean = a.clean_listing(listing, "box.tail.ts.net")
 check("a peer's listing keeps only recipe ids it can put in a path", [m["recipe"] for m in clean["models"]] == ["big-model", "odd-state"])
@@ -2098,6 +2098,12 @@ check("a peer's listing keeps only known states and measurements", clean["models
 check("a peer's listing keeps a known architecture and drops any other", clean["models"][0]["architecture"] == "moe" and clean["models"][1]["architecture"] == "")
 check("a peer's reply cap is kept within its context, and a missing one is the default",
       clean["models"][0]["max_tokens"] == 262144 and clean["models"][1]["max_tokens"] == a.DEFAULT_MAX_OUTPUT_TOKENS)
+check("a peer's listing keeps the reasoning levels it publishes and drops a malformed list",
+      clean["models"][0]["reasoning_efforts"] == ["low", "high", "xhigh"] and "reasoning_efforts" not in clean["models"][1])
+target = {"model": "m", "name": "M", "base_url": "http://box/v1", "input": ["text"], "ctx": 8192, "max_tokens": 1024}
+check("a paired model's published levels reach pi, so its default never sends one it refuses",
+      a.pi_model(a.remote_target(dict(clean["models"][0], host="box", endpoint="http://box/v1")))["thinkingLevelMap"]["medium"] == "high"
+      and "thinkingLevelMap" not in a.pi_model(target))
 raises("a listing of another schema is refused", lambda: a.clean_listing({"schema": 2, "models": []}, "box"), "Not an Omarchy")
 check("a number too big for a float is no number", a._number(10 ** 400) is None)
 class Huge:
