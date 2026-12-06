@@ -2,7 +2,7 @@ recipe = "qwen3.6-35b-a3b-llamacpp-vulkan"
 measured_at = "2026-12-06"
 image = "ghcr.io/cichowlasp/omarchy-local-ai/llamacpp-aurora@sha256:1f93d56b6daff98c1de87efc8454bf9f96bd5008f06fcf7956717325fb8119fe"
 ctx = 32768
-load_seconds = 14.0
+load_seconds = 13.1
 fileset = "b8b5a09ad817b059"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
@@ -15,33 +15,33 @@ kernel = "7.3.0-7-1-ARCH"
 cpu = "Apple M1 Pro"
 
 [memory]
-observed_at_load_gib = 21.0
-min_available_during_bench_gib = 3.6
+observed_at_load_gib = 21.1
+min_available_during_bench_gib = 3.1
 total_gib = 31.1
 
 [short]
 prompt_tokens = 41
 completion_tokens = 53
-ttft_s = 0.95
-prefill_tok_s = 43.3
-decode_tok_s = 28.7
-total_s = 2.76
+ttft_s = 0.94
+prefill_tok_s = 43.4
+decode_tok_s = 28.9
+total_s = 2.74
 
 [long]
 prompt_tokens = 31705
 completion_tokens = 512
-ttft_s = 336.11
-prefill_tok_s = 94.3
-decode_tok_s = 17.6
-total_s = 365.19
+ttft_s = 275.38
+prefill_tok_s = 115.1
+decode_tok_s = 17.3
+total_s = 304.85
 
 [edit]
 prompt_tokens = 2306
 completion_tokens = 512
-ttft_s = 17.23
-prefill_tok_s = 133.9
-decode_tok_s = 51.9
-total_s = 27.08
+ttft_s = 10.77
+prefill_tok_s = 214.1
+decode_tok_s = 46.6
+total_s = 21.73
 
 [[artifacts]]
 repo = "unsloth/Qwen3.6-35B-A3B-GGUF"
