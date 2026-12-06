@@ -166,6 +166,39 @@ check("an N1x laptop has a unified NVIDIA GPU of its own family", n1x["ram_class
 spark = dict(recipe, hardware=[{"gpu": "nvidia-gb10", "measured": "measurements/model.toml"}])
 check("an N1x runs what a GB10 with the same memory runs", a.runtime_supports(dict(runtime, gpus=["nvidia-gb10"]), n1x["gpus"][0]) and a.match_class({"class": [dict(entry, gpu="nvidia-gb10", ram_class=128)]}, n1x, n1x["gpus"][0]) is not None)
 check("best treats the N1x and GB10 as one class", any("same selectors" in e for e in a.validate_best({"class": [dict(entry, gpu="nvidia-gb10", ram_class=128, recipes=["spark"]), dict(entry, gpu="nvidia-n1x", ram_class=128, recipes=["spark"])]}, {"spark": spark})))
+# A Snapdragon X2 Elite laptop (qcom,glymur) has unified memory and its own Qualcomm family,
+# and 48 GB machines class into 48 instead of jumping to 64.
+qcom_dir = Path(os.environ["HOME"]) / "qcom-drm"
+(qcom_dir / "drivers" / "msm_dpu").mkdir(parents=True)
+(qcom_dir / "devices" / "gpu").mkdir(parents=True)
+(qcom_dir / "devices" / "gpu" / "driver").symlink_to(qcom_dir / "drivers" / "msm_dpu")
+(qcom_dir / "renderD128").mkdir()
+(qcom_dir / "renderD128" / "device").symlink_to(qcom_dir / "devices" / "gpu")
+dt_glymur = qcom_dir / "compatible-glymur"
+dt_glymur.write_bytes(b"asus,zenbook-a16-ux3607oa\x00qcom,glymur\x00")
+dt_other = qcom_dir / "compatible-other"
+dt_other.write_bytes(b"qcom,x1e80100\x00")
+real_qualcomm_gpus = a.qualcomm_gpus
+with patch.object(a, "platform_name", return_value="aarch64-qualcomm"), \
+     patch.object(a, "amd_gpus", return_value=[]), \
+     patch.object(a, "intel_gpus", return_value=[]), \
+     patch.object(a, "nvidia_gpus", return_value=[]), \
+     patch.object(a, "meminfo", return_value={"MemTotal": int(46.54 * 2**30)}), \
+     patch.object(a, "qualcomm_gpus", side_effect=lambda p, r: real_qualcomm_gpus(p, r, str(dt_glymur), str(qcom_dir))):
+  x2 = a.machine_profile()
+check("a Snapdragon X2 Elite (qcom,glymur) is detected as qualcomm-x2-elite with 48 GB RAM class and msm render node",
+      x2["ram_class"] == 48
+      and [(g["vendor"], g["family"], g["render_node"], g["unified"], g["memory_gib"]) for g in x2["gpus"]]
+      == [("qualcomm", "qualcomm-x2-elite", "/dev/dri/renderD128", True, 46.54)], str(x2))
+check("unknown Qualcomm SoCs and non-Qualcomm platforms are not mislabeled as qualcomm-x2-elite",
+      a.qualcomm_gpus("aarch64-qualcomm", 46.54, str(dt_other), str(qcom_dir)) == []
+      and a.qualcomm_gpus("x86", 46.54, str(dt_glymur), str(qcom_dir)) == [])
+check("48 GB machines class into 48 GB while 64 GB machines stay 64 GB",
+      a.ram_class(46.54) == 48 and a.ram_class(62.0) == 64)
+qcom_rt = dict(runtime, gpus=["qualcomm-x2-elite"], run={"devices": ["render"]})
+check("runtime accepts qualcomm-x2-elite with render device and rejects kfd",
+      not a.validate_runtime("qcom-rt", qcom_rt)
+      and any("can't be reached" in e for e in a.validate_runtime("qcom-rt", dict(qcom_rt, run={"devices": ["render", "kfd"]}))))
 # Families that share a class may each have a measurement: a machine shows its own family's,
 # and one chip measurement applies across every RAM class.
 shared = Path(os.environ["HOME"]) / "shared-measurements"

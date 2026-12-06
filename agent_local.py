@@ -93,7 +93,7 @@ if ! log=$(limine-mkinitcpio 2>&1) || grep -q 'mkinitcpio failed for kernel' <<<
   exit 1
 fi
 """
-RAM_CLASSES = (32, 64, 96, 128, 192, 256, 512)
+RAM_CLASSES = (32, 48, 64, 96, 128, 192, 256, 512)
 VRAM_CLASSES = (8, 10, 12, 16, 24, 32, 48, 80, 96)
 STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora", "ctx", "alias", "key", "temperature", "top_p", "top_k")
 # The files a recipe's artifacts can name, each reaching the server through the runtime input of
@@ -134,7 +134,7 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "nvidia", "qualcomm")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
@@ -142,6 +142,9 @@ INTEL_MEMORY_SHARE = 0.75
 # laptop: it keeps its own family name so a measurement records which machine it came from,
 # but it runs what a GB10 with the same memory runs.
 NVIDIA_UNIFIED_FAMILIES = {"aarch64-gb10": "nvidia-gb10", "aarch64-n1x": "nvidia-n1x"}
+# Qualcomm SoCs with unified memory, matched by Linux device-tree compatible string so
+# different generations stay distinct under aarch64-qualcomm.
+QUALCOMM_SOC_FAMILIES = {"qcom,glymur": "qualcomm-x2-elite"}
 # Families that share recipes, qualification and recommendations: only memory sets them apart.
 GPU_CLASSES = {"nvidia-n1x": "nvidia-gb10"}
 
@@ -547,6 +550,45 @@ def nvidia_gpus():
   return gpus
 
 
+def _qualcomm_render_node(drm_root="/sys/class/drm"):
+  try:
+    entries = sorted(os.listdir(drm_root))
+  except OSError:
+    return ""
+  for entry in entries:
+    if not entry.startswith("renderD"):
+      continue
+    driver = os.path.basename(os.path.realpath(os.path.join(drm_root, entry, "device", "driver")))
+    if driver in ("msm", "msm_dpu"):
+      return f"/dev/dri/{entry}"
+  return ""
+
+
+def qualcomm_gpus(platform, ram_gib, dt_compatible="/proc/device-tree/compatible", drm_root="/sys/class/drm"):
+  if platform != "aarch64-qualcomm":
+    return []
+  try:
+    with open(dt_compatible, "rb") as handle:
+      tokens = [tok.decode("utf-8", "ignore") for tok in handle.read().split(b"\x00") if tok]
+  except OSError:
+    return []
+  family = next((QUALCOMM_SOC_FAMILIES[tok] for tok in tokens if tok in QUALCOMM_SOC_FAMILIES), None)
+  if not family:
+    return []
+  memory = round(ram_gib, 2)
+  return [{
+    "vendor": "qualcomm",
+    "family": family,
+    "render_node": _qualcomm_render_node(drm_root),
+    "vram_gib": 0,
+    "gtt_gib": 0,
+    "unified": True,
+    "memory_gib": memory,
+    "max_memory_gib": memory,
+    "sysfs": "",
+  }]
+
+
 def gpu_rank(gpu):
   """Ordering key for GPU selection: pairs outrank single nodes, discrete GPUs outrank
   integrated ones (whose GTT share of system RAM can exceed a card's VRAM), and larger
@@ -687,6 +729,7 @@ def machine_profile():
     gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": ""})
   else:
     gpus.extend(nvidia_gpus())
+  gpus.extend(qualcomm_gpus(platform, ram))
   uma_vram = sum(_uma_vram_gib(gpu) for gpu in gpus)
   profile = {"platform": platform, "ram_gib": round(ram, 2), "ram_class": ram_class(ram + uma_vram), "gpus": gpus}
   pair = cached_pair(profile)
@@ -1015,7 +1058,7 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor in ("intel", "qualcomm") and "kfd" in devices):
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]
