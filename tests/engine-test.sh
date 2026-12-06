@@ -217,6 +217,16 @@ with patch.object(a, "meminfo", return_value={"MemAvailable": 20 * 2**30, "GPURe
 with patch.object(a, "TTM_PAGES_LIMIT", str(drm / "no-limit")):
   arc140v = a.intel_gpus(32, str(drm))
 check("an Arc 140V (Lunar Lake 0x64a0) is named intel-arc-140v", [(g["family"], g["memory_gib"]) for g in arc140v] == [("intel-arc-140v", 24)])
+detect_intel = a.intel_gpus
+with (patch.object(a, "meminfo", return_value={"MemTotal": int(30.8 * 2**30)}),
+      patch.object(a, "platform_name", return_value="x86"),
+      patch.object(a, "intel_gpus", side_effect=lambda ram: detect_intel(ram, str(drm))),
+      patch.object(a, "TTM_PAGES_LIMIT", str(drm / "no-limit")),
+      patch.object(a, "xe_vram", return_value=None),
+      patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]),
+      patch.object(a, "cached_pair", return_value=None)):
+  laptop = a.machine_profile()
+laptop_gpu, = laptop["gpus"]
 (drm / "devices" / "0000:00:02.0" / "device").write_text("0x6420\n")
 with patch.object(a, "TTM_PAGES_LIMIT", str(drm / "no-limit")):
   lunar = a.intel_gpus(64, str(drm))
@@ -275,6 +285,40 @@ check("a longer context that outgrows a card's VRAM gives way to the shorter one
       a.pick_variant(text_both, dict(big_card, gpus=[card_16]), card_16)[0]["ctx"] == 65536
       and a.pick_variant(text_both, big_card, amd_card)[0]["ctx"] == 131072
       and a.pick_variant(text_both, apu_profile, found_amd[1])[0]["ctx"] == 131072)
+
+# Use the shipped catalog and a simulated 32 GB Arc 140V for the default
+# that previously selected 131072 even on the desktop in #220.
+laptop_catalog = a.load_catalog()
+laptop_inkling = "inkling-2-mini-llamacpp"
+recommended, default_variant, _, _ = a.resolve_best(laptop_catalog, laptop)
+check("32 GB Arc 140V defaults to the shared-memory 32K Inkling variant",
+      laptop["ram_class"] == 32 and laptop_gpu["max_memory_gib"] == 23.1
+      and recommended == laptop_inkling and default_variant["ctx"] == 32768 and not a.discrete_variant(default_variant),
+      repr((laptop, default_variant)))
+inkling_recipe = laptop_catalog.recipes[laptop_inkling]
+_, inkling_argv, _, _ = a.server_invocation(laptop_catalog.runtimes[inkling_recipe["runtime"]], inkling_recipe,
+                                            default_variant, {"model": "fixture.gguf"}, laptop_inkling)
+check("the Arc 140V Inkling runner is configured for 32K", inkling_argv[inkling_argv.index("--ctx-size") + 1] == "32768")
+inkling_row = next(row for row in a.recipe_listing(laptop_catalog, laptop) if row["id"] == laptop_inkling)
+check("the Arc 140V listing advertises 32K without the 131K benchmark's speeds",
+      inkling_row["available"] and inkling_row["best"] and inkling_row["context"] == 32768
+      and inkling_row["decode_tok_s"] is None and inkling_row["prefill_tok_s"] is None)
+check("an explicit 131K request on the Arc 140V still goes through the regular fit check",
+      a.compatibility(laptop_catalog, laptop_inkling, laptop, laptop_gpu, 131072)[0]["ctx"] == 131072)
+other_intel = dict(laptop_gpu, family="intel-arc-b390")
+other_profile = dict(laptop, gpus=[other_intel])
+check("the Arc 140V default leaves the Arc B390 and discrete RX 9060 XT variants available",
+      a.compatibility(laptop_catalog, laptop_inkling, other_profile, other_intel)[0]["ctx"] == 131072
+      and a.compatibility(laptop_catalog, laptop_inkling, big_card, card_16)[0]["ctx"] == 65536)
+with (patch.object(a, "load_catalog", return_value=laptop_catalog),
+      patch.object(a, "machine_profile", return_value=laptop),
+      patch.object(a, "raise_gpu_memory"),
+      patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as launch):
+  check("detached Inkling setup passes the 32K context to the worker",
+        a.cmd_use([laptop_inkling, "--detach"]) == 0
+        and launch.call_args.args[0][-4:] == ["--ctx", "32768", "--gpu", "intel-arc-140v"])
+  a.clear_installing(laptop_inkling)
 # Fit goes by the card's size: a card that also drives a desktop can't give the largest variant its
 # 15 GiB, however many models stop, so use sets up the next one that fits what the card can give.
 full_variant = {"peak_ram_gib": 4, "peak_gpu_gib": 15}
