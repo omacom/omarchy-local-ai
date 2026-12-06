@@ -1,0 +1,56 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-vulkan-qwen4"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "apple-m1-pro"
+measured = "measurements/qwen4-35b-a3b-llamacpp-vulkan-apple-m1-pro.toml"
+
+# Unsloth's Dynamic 2.0 UD-Q3_K_XL build of Qwen4-35B-A3B (18.0 GiB main weights + 10.7 GiB
+# Engram n-gram table) and the BF16 vision projector (861 MiB). The K-quants take the AGX GPU's
+# fast matmul path; the IQ builds the other 32 GB recipes run (UD-IQ3_S, UD-IQ4_XS) decode many
+# times slower on it (no integer dot product), and UD-Q4_K_S's 21.1 GiB leave no room beside a
+# 32 GB Mac's desktop. With --lazy-mode on, the Engram table stays on disk and its rows are read
+# on demand.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+  "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"
+
+# For 32 GB: measured on a 32 GB MacBook Pro M1 Pro running the Omarchy desktop, with the GPU
+# limit at 75% of RAM (aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0). Qwen4's hybrid
+# Gated DeltaNet / Sparse Attention keeps the KV cache small, so 64K costs little more than 40K.
+# 20.0 GiB at load in 13 s; with the desktop's own GPU clients the GPU holds 21.9 of its 23.2 GiB
+# after a 31.7K-token prompt, and the desktop's lowest available RAM during tools/bench was 1.9 GiB.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 21
+peak_gpu_gib = 21
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# One slot with Flash Attention, an F16 KV cache and --ubatch-size 512, every layer and the
+# vision projector on the GPU: a 1024x1024 image takes 13 s there and 200 s on the CPU. No MTP: on the AGX GPU both the embedded head and the separate Q8_0 drafter
+# decode slower than one token per step at long context (18.6 and 14.9 against 21.0 tok/s at
+# 27.5K tokens), and a q8_0 KV cache drops it to 14.5 tok/s. --keep 512 as in the other Apple
+# recipes, but --cache-ram 1024: a swapped-out conversation costs about 80 MiB per 1K tokens in
+# RAM here, so 1 GiB keeps one of about 13K tokens, and 2 GiB left the desktop 1.1 GiB.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "512", "--flash-attn", "on",
+        "--lazy-mode", "on", "--no-host", "--cache-ram", "1024", "--keep", "512",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]

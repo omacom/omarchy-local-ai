@@ -1,0 +1,60 @@
+name = "Inkling 2 Mini"
+runtime = "llamacpp-inkling2-vulkan"
+vendor = "thinkingmachines"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "apple-m1-pro"
+measured = "measurements/inkling-2-mini-llamacpp-vulkan-apple-m1-pro.toml"
+
+# bartowski's Q4_0 (14.03 GiB) rather than the IQ3_S build the AMD and Intel recipe runs: on
+# Apple's GPU through Honeykrisp, the IQ2/IQ3 expert matmuls (MUL_MAT_ID) run about 30x slower
+# than Q4_0 or the K-quants (no integer dot product), so IQ3_S decodes at under 2 tok/s, and Q4_0
+# is the smallest file whose experts take the fast path. The f16 vision projector stays on the
+# CPU (--no-mmproj-offload): it is only used for images, and its 0.6 GiB is what a 32 GB Mac's
+# GPU budget lacks beside the desktop.
+[[artifacts]]
+repo = "bartowski/Inkling-2-Mini-GGUF"
+revision = "ad66863fd3b7f3236c0b7a0862412c9e00f78a6e"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-Q4_0.gguf", "mmproj-Inkling-2-Mini-f16.gguf"]
+model = "Inkling-2-Mini-Q4_0.gguf"
+
+# IncoAI's DFlash2 block-diffusion drafter quantized to Q4_K_M (287 MB), passed via --model-draft.
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-DFlash2-Q4_K_M.gguf"]
+draft = "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+
+# For 32 GB: measured on a 32 GB MacBook Pro M1 Pro running the Omarchy desktop. About 17.5 GiB
+# of GPU memory with DFlash2 and a 38.6K-token prompt; 18.0 GiB resident at load. llama-server
+# keeps the contexts it swaps out of its one slot in RAM, up to 8 GiB by default, which a 32 GB
+# Mac doesn't have: --cache-ram 2048 keeps one full 40K context (~44 MiB per 1K tokens), so an
+# agent's side request doesn't cost it its conversation, and no more.
+# The Apple GPU driver lets the GPU allocate half of RAM unless the kernel command line raises it
+# (aurora.mem_limit_pct and aurora.client_mem_limit_pct), and the desktop's own GPU clients (4 GiB
+# here) count against that limit: a 32 GB Mac needs it raised to 75%.
+[[variant]]
+ctx = 40960
+peak_ram_gib = 21
+peak_gpu_gib = 18
+
+# Thinking Machines' generation defaults: temperature 1.0, no top-p or top-k cut.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# The AMD and Intel recipe's settings (one slot with Flash Attention, F16 KV cache, DFlash2
+# drafting capped at --spec-draft-n-max 2) but --ubatch-size 512: at 1024 the drafter's compute
+# buffers no longer fit beside a 32 GB Mac's desktop when the first prompt arrives. --keep 512,
+# as in the other Apple recipes, keeps the agent's initial prompt when a full context shifts.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "512", "--flash-attn", "on",
+        "--cache-ram", "2048", "--keep", "512",
+        "--spec-type", "draft-dflash2", "--spec-draft-n-max", "2",
+        "--mmproj", "/models/mmproj-Inkling-2-Mini-f16.gguf", "--no-mmproj-offload"]
