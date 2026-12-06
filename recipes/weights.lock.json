@@ -3180,6 +3180,13 @@
         "size": 641805760
       }
     ],
+    "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF@b738967d6da3441a7d1c71fcec15e49e32e16ecd": [
+      {
+        "path": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+        "sha256": "84ff34f5834b929043f5ae74799e8d562d4056998f6a5923ceb44831e8ad84d6",
+        "size": 5060482240
+      }
+    ],
     "unsloth/Qwen3-4B-GGUF@22c9fc8a8c7700b76a1789366280a6a5a1ad1120": [
       {
         "path": "Qwen3-4B-Q8_0.gguf",

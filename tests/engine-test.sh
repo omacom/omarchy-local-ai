@@ -451,6 +451,7 @@ smi_rows = [
     "0, NVIDIA GeForce RTX 5070 Laptop GPU, 8151, 12.0, GPU-1111",
     "1, NVIDIA GeForce RTX 4090, 24576, 8.9, GPU-2222",
     "2, NVIDIA GeForce RTX 5090, 32607, 12.0, GPU-3333",
+    "3, NVIDIA GeForce RTX 3060 Laptop GPU, 6144, 8.6, GPU-4444",
 ]
 with patch.object(a, "_nvidia_smi", return_value=smi_rows):
   nv_cards = a.nvidia_gpus()
@@ -459,7 +460,10 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx5070-laptop", 8, False),
           ("nvidia-rtx4090", 24, False),
           ("nvidia-rtx5090", 32, False),
+          ("nvidia-rtx3060-laptop", 6, False),
       ], str(nv_cards))
+check("a card with 6 GB of VRAM is the 6 GB class, not rounded up to 8",
+      nv_cards[3]["vram_class"] == 6 and a.gpu_memory_label({"ram_class": 64, "platform": "x86"}, nv_cards[3]) == "6 GB VRAM")
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
      patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
      patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
