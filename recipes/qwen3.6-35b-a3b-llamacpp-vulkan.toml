@@ -35,4 +35,7 @@ top_p = 0.8
 top_k = 20
 
 [server]
-args = ["--parallel", "1", "--cache-ram", "2048", "--keep", "512"]
+# A 2048-token physical batch lifts prefill from ~58 to ~90 tok/s at 32K (and ~75 to ~140 at 4K);
+# n-gram lookup decoding doubles decode on code-copying edits (27.6 to 51.7 tok/s) and is neutral on
+# prose. Both are exact: every draft token is verified, so output quality is unchanged.
+args = ["--parallel", "1", "--cache-ram", "2048", "--keep", "512", "-ub", "2048", "--spec-type", "ngram-simple"]
