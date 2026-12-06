@@ -28,6 +28,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -774,7 +775,7 @@ def pair_ssh_argv(tty=False):
 # IPv4 RoCE v2 GID at the same index, the link's own first: a Spark's QSFP port is two PCIe
 # links, each its own netdev and rail. Standard library only, so it runs unchanged on the peer.
 FABRIC_SIDE = r'''
-import ipaddress, json, os, subprocess
+import ipaddress, json, os, stat, subprocess
 def fabric_side(peer):
   route = subprocess.run(["ip", "-o", "-4", "route", "get", peer], capture_output=True, text=True).stdout.split()
   if "dev" not in route or "src" not in route:
@@ -817,11 +818,13 @@ def drop_cache(root, marker):
     for directory, _, names in os.walk(os.path.join(root, top)):
       for name in names:
         try:
-          fd = os.open(os.path.join(directory, name), os.O_RDONLY)
+          # Never through a link, and never blocking on a pipe a converter left.
+          fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
           continue
         try:
-          os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+          if stat.S_ISREG(os.fstat(fd).st_mode):
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
           os.close(fd)
 def ports():
@@ -1126,6 +1129,7 @@ def validate_runtime(rid, runtime, root=None):
   if runtime.get("shell") and runtime.get("shell") != "/bin/bash":
     errors.append(f"{where}.shell: only /bin/bash is supported")
   errors += validate_pair_runtime(where, runtime, run)
+  errors += validate_derive_runtime(where, runtime)
   return errors
 
 
@@ -1183,6 +1187,103 @@ def validate_pair_runtime(where, runtime, run):
     errors.append(f"{where}.command: the engine sets {', '.join(listen.values())} itself")
   elif not all(flag in runtime.get("reserved", []) for flag in listen.values()):
     errors.append(f"{where}.reserved: must reserve {', '.join(listen.values())}")
+  return errors
+
+
+# A runtime may name conversions that make, from a recipe's downloads, the file its server reads,
+# for a format nobody publishes for it (derive_file). Each is a fixed list of command lines whose
+# only free parts are the inputs it declares and its output, @name@ in an argument: a recipe picks
+# one and binds those inputs to its own files, and can't add a word to what runs.
+DERIVE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+DERIVE_INPUT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+DERIVE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+DERIVE_PLACEHOLDER_RE = re.compile(r"@([a-z][a-z0-9_]*)@")
+DERIVED_RE = re.compile(r"^[0-9a-f]{16}\.[0-9a-f]{12}\.derived$")
+
+
+def validate_derive_runtime(where, runtime):
+  derive = runtime.get("derive")
+  if derive is None:
+    return []
+  if not isinstance(derive, dict) or not derive:
+    return [f"{where}.derive: must be a table of named conversions"]
+  errors = []
+  if runtime.get("pair"):
+    errors.append(f"{where}.derive: a paired runtime prepares its inputs with pair.prepare")
+  for name, conversion in derive.items():
+    at = f"{where}.derive.{name}"
+    if not DERIVE_NAME_RE.match(name):
+      errors.append(f"{at}: the name must match {DERIVE_NAME_RE.pattern}")
+      continue
+    if not isinstance(conversion, dict) or set(conversion) != {"inputs", "steps"}:
+      errors.append(f"{at}: takes inputs and steps, and nothing else")
+      continue
+    inputs = conversion["inputs"]
+    if (not isinstance(inputs, dict) or not inputs
+        or any(not DERIVE_INPUT_RE.match(key) or key == "output" or kind not in ("file", "dir") for key, kind in inputs.items())):
+      errors.append(f"{at}.inputs: a table naming each input 'file' or 'dir' (output is the engine's)")
+      inputs = {}
+    steps = conversion["steps"]
+    if not isinstance(steps, list) or not steps or not all(isinstance(command, list) and command for command in steps):
+      errors.append(f"{at}.steps: a non-empty list of non-empty command lines")
+      continue
+    used = set()
+    for i, command in enumerate(steps):
+      for j, part in enumerate(command):
+        if not _safe_string(part, f"{at}.steps[{i}][{j}]", errors):
+          continue
+        for found in DERIVE_PLACEHOLDER_RE.findall(part):
+          if found != "output" and found not in inputs:
+            errors.append(f"{at}.steps[{i}][{j}]: @{found}@ is not one of its inputs")
+          used.add(found)
+    unused = sorted((set(inputs) | {"output"}) - used)
+    if unused:
+      errors.append(f"{at}.steps: never uses {', '.join(f'@{name}@' for name in unused)}")
+  return errors
+
+
+def validate_derive_recipe(where, derive, runtime, runtime_id, artifacts):
+  """A recipe's [derive]: which of its runtime's conversions, its inputs bound to the recipe's own
+  files, and the output's name, sha256 and size, which setup checks the result against."""
+  at = f"{where}.derive"
+  if not isinstance(derive, dict):
+    return [f"{at}: must be a table"]
+  errors = []
+  unknown = sorted(set(derive) - {"convert", "inputs", "output", "sha256", "size"})
+  if unknown:
+    errors.append(f"{at}: unknown {', '.join(unknown)}")
+  allowed = (runtime or {}).get("derive") or {}
+  if not isinstance(allowed, dict):
+    # The runtime's own check reports the bad type; this one only needs a table to read.
+    allowed = {}
+  conversion = allowed.get(derive.get("convert")) if isinstance(derive.get("convert"), str) else None
+  if not isinstance(conversion, dict):
+    errors.append(f"{at}.convert: must name one of runtime '{runtime_id}''s conversions ({', '.join(sorted(allowed)) or 'it has none'})")
+    conversion = {}
+  declared = conversion.get("inputs") if isinstance(conversion.get("inputs"), dict) else {}
+  inputs = derive.get("inputs")
+  if not isinstance(inputs, dict):
+    errors.append(f"{at}.inputs: must be a table")
+    inputs = {}
+  if conversion and set(inputs) != set(declared):
+    errors.append(f"{at}.inputs: must bind exactly {', '.join(sorted(declared))}")
+  files = [f"{artifact['dest']}/{pattern}" if artifact.get("dest") else pattern
+           for artifact in artifacts if isinstance(artifact, dict) and isinstance(artifact.get("files"), list)
+           for pattern in artifact["files"] if isinstance(pattern, str)]
+  dests = {artifact.get("dest") for artifact in artifacts if isinstance(artifact, dict) and isinstance(artifact.get("dest"), str)}
+  for name, path in inputs.items():
+    if not _safe_relpath(path, f"{at}.inputs.{name}", errors):
+      continue
+    if declared.get(name) == "file" and not any(fnmatch.fnmatchcase(path, pattern) for pattern in files):
+      errors.append(f"{at}.inputs.{name}: {path} is not one of the artifacts' files")
+    if declared.get(name) == "dir" and path not in dests:
+      errors.append(f"{at}.inputs.{name}: a directory input names an artifact's dest")
+  if not isinstance(derive.get("output"), str) or not DERIVE_OUTPUT_RE.match(derive["output"]):
+    errors.append(f"{at}.output: a file name matching {DERIVE_OUTPUT_RE.pattern}")
+  if not isinstance(derive.get("sha256"), str) or not SHA256_RE.match(derive["sha256"]):
+    errors.append(f"{at}.sha256: the converted file's sha256, 64 hex characters")
+  if not isinstance(derive.get("size"), int) or isinstance(derive.get("size"), bool) or derive["size"] <= 0:
+    errors.append(f"{at}.size: the converted file's size in bytes")
   return errors
 
 
@@ -1298,7 +1399,12 @@ def validate_recipe(rid, recipe, runtimes, root=None):
           if role in roles:
             errors.append(f"{at}.{role}: already named by artifacts[{roles[role]}]")
           roles[role] = index
-  if "model" not in roles:
+  derive = recipe.get("derive")
+  if derive is not None:
+    errors += validate_derive_recipe(where, derive, runtime, runtime_id, artifacts)
+    if "model" in roles:
+      errors.append(f"{where}.artifacts: the model is the derived file, so no artifact names one")
+  elif "model" not in roles:
     errors.append(f"{where}.artifacts: one artifact must name the model file")
   for role in ROLES[1:]:
     if role in roles and runtime and role not in inputs:
@@ -1847,7 +1953,9 @@ def hf_token():
 WEIGHT_LOCK_SCHEMA = 1
 WEIGHT_LOCK_RELPATH = os.path.join("recipes", "weights.lock.json")
 WEIGHT_MIRROR_CN = "https://ai.omarchy.cn"
-WEIGHT_EXCLUDED_LICENSES = ("minimax",)
+# Weights the mirror doesn't republish: MiniMax's license forbids it, and a file whose license is
+# "none stated" grants nobody the right.
+WEIGHT_EXCLUDED_LICENSES = ("minimax", "none stated")
 
 
 def _origin(url):
@@ -2038,6 +2146,7 @@ class Progress:
     self.done = 0
     self.image = (0, 0)
     self.extract = (0, 0)
+    self.derive = (0, 0)
     self.skipped = 0
     self.lock = threading.Lock()
     self.last = 0
@@ -2092,10 +2201,25 @@ class Progress:
         self.extract = (extract_done, extract_total)
     self.publish()
 
+  def expect_derive(self, total):
+    """Reserve a conversion's share from the start, so the bar runs on through it after the
+    download instead of starting over. Writing the file and reading it back to check it take
+    about as long as fetching a quarter of it each, so together they count as half its size."""
+    with self.lock:
+      self.derive = (0, total // 2)
+    self.publish(force=True)
+
+  def derived(self, done):
+    """Bytes written then read back so far (up to twice the file), which advance the bar at a
+    quarter weight without counting as speed."""
+    with self.lock:
+      self.derive = (min(int(done) // 4, self.derive[1]), self.derive[1])
+    self.publish()
+
   def _snapshot_locked(self, now):
     downloaded = self.done + self.image[0]
-    done = downloaded + self.extract[0]
-    total = self.total + self.image[1] + self.extract[1]
+    done = downloaded + self.extract[0] + self.derive[0]
+    total = self.total + self.image[1] + self.extract[1] + self.derive[1]
     self.samples.append((now, downloaded))
     while len(self.samples) > 2 and now - self.samples[1][0] > PROGRESS_WINDOW_SECONDS:
       self.samples.pop(0)
@@ -2348,8 +2472,13 @@ def prune_filesets(rid, keep):
   # A paired recipe's rank folders go with their file set, and only the current generation's stay.
   generation = rank_generation(manifest.get("runtime"))
   current = f"{keep}.{generation}." if generation else f"{keep}."
+  # Of the derived folders, only the current setup's: an older generation, or a partial one an
+  # interrupted conversion left, goes once the new setup is the one running.
+  derived = manifest.get("derived") if manifest.get("fileset") == keep else None
   for name in os.listdir(base):
-    if name != keep and not name.startswith(current):
+    if name == derived or (name != keep and name.startswith(current) and not name.endswith((".derived", ".derived.partial"))):
+      continue
+    if name != keep:
       shutil.rmtree(os.path.join(base, name), ignore_errors=True)
   # The peer's copies too, once the setup that replaced them is the current one.
   setup = manifest.get("pair")
@@ -2431,6 +2560,180 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None):
   return fileset
 
 
+# ---------------------------------------------------------------- derived files
+#
+# A recipe with a [derive] runs a file made on this machine from its downloads by one of its
+# runtime's conversions (validate_derive_runtime). It runs in the runtime's own image, so the
+# converter is the reviewed one, with no network, no GPU and no capabilities, reading the file set
+# read-only at /models and writing only its own folder at /derived. The folder sits beside the
+# file set as <fileset>.<generation>.derived, a generation per image, conversion and bindings, so
+# an update derives anew while the running setup keeps reading its own; the server mounts it
+# read-only. The result must match the recipe's sha256 and size or the setup fails, and the
+# downloads stay: they are what a missing file is made again from, without fetching anything.
+
+
+def derive_generation(recipe, runtime, fileset):
+  derive = recipe.get("derive")
+  if not derive:
+    return ""
+  conversion = (runtime.get("derive") or {}).get(derive.get("convert"))
+  # By digest: an image that only moved to another name converts the same.
+  made_by = [runtime["image"].rpartition("@")[2], conversion, derive, fileset]
+  return hashlib.sha256(json.dumps(made_by, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def derived_folder(recipe, runtime, fileset):
+  generation = derive_generation(recipe, runtime, fileset)
+  return f"{fileset}.{generation}.derived" if generation else ""
+
+
+def derive_name(rid):
+  """A conversion container's name, so remove and a later attempt can stop one left running.
+  Recipe ids can't hold an underscore, so this never names another recipe's server."""
+  return f"{UNIT_PREFIX}{rid}_derive"
+
+
+def derive_commands(recipe, runtime):
+  derive = recipe["derive"]
+  values = {"output": f"/derived/{derive['output']}", **{name: f"/models/{path}" for name, path in derive["inputs"].items()}}
+  return [[DERIVE_PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], part) for part in command]
+          for command in runtime["derive"][derive["convert"]]["steps"]]
+
+
+def derived_present(rid, recipe, runtime, fileset):
+  """Whether this setup's derived file is in place at its recorded size; its hash was checked
+  when it was made."""
+  folder = derived_folder(recipe, runtime, fileset)
+  if not folder:
+    return True
+  return _regular_size(os.path.join(data_dir(), "models", rid, folder, recipe["derive"]["output"])) == recipe["derive"]["size"]
+
+
+def _regular_size(path):
+  """A file's size, or -1 unless it's a regular file: a converter's output is never followed out
+  of its folder through a link."""
+  try:
+    info = os.lstat(path)
+  except OSError:
+    return -1
+  return info.st_size if stat.S_ISREG(info.st_mode) else -1
+
+
+def discard_conversion(rid):
+  """Stop a conversion left running and delete what any interrupted one left half made, so its
+  space counts as free again. Finished folders stay: one may be serving the running model."""
+  subprocess.run(["podman", "rm", "-f", derive_name(rid)], capture_output=True)
+  folder = os.path.join(data_dir(), "models", rid)
+  for name in os.listdir(folder) if os.path.isdir(folder) else []:
+    if name.endswith(".derived.partial"):
+      shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
+
+
+def _seed_linkable(record, seed_dir, device):
+  """Whether --seed holds this file at its size where adopting it is a hard link that takes no room:
+  on the data directory's filesystem, and one the kernel lets this user link (fs.protected_hardlinks
+  refuses a file it neither owns nor can write). Its hash is checked when it's adopted."""
+  if not seed_dir:
+    return False
+  candidate = os.path.join(seed_dir, record["dest"])
+  try:
+    info = os.stat(candidate)
+  except OSError:
+    return False
+  return (stat.S_ISREG(info.st_mode) and info.st_size == record["size"] and info.st_dev == device
+          and (info.st_uid == os.geteuid() or os.access(candidate, os.W_OK)))
+
+
+def conversion_need(rid, recipe, runtime, files, seed_dir=None):
+  """The disk a setup still converting needs before it starts: the downloads it lacks and the file
+  made from them, which sit side by side once it is done. Refuses a disk without that room, so a
+  setup never fetches 33 GiB only to fail converting them; 0 when nothing is left to convert."""
+  if derived_present(rid, recipe, runtime, fileset_id(files)):
+    return 0
+  discard_conversion(rid)
+  shutil.rmtree(os.path.join(data_dir(), "models", rid, derived_folder(recipe, runtime, fileset_id(files))), ignore_errors=True)
+  ensure_dir(data_dir())
+  device = os.stat(data_dir()).st_dev
+  need = sum(record["size"] for record in files
+             if not os.path.isfile(blob_path(record)) and not _seed_linkable(record, seed_dir, device)) + recipe["derive"]["size"]
+  free = shutil.disk_usage(data_dir()).free
+  if need + 2 * 2**30 > free:
+    raise LocalError(f"Need {gib(need):.1f} GiB free for the downloads and the file converted from them, {gib(free):.1f} GiB available in {data_dir()}",
+                     short=f"Not enough disk (needs {gib(need):.0f} GiB)")
+  return need
+
+
+def _folder_bytes(path):
+  total = 0
+  for directory, _, names in os.walk(path):
+    for name in names:
+      total += max(0, _regular_size(os.path.join(directory, name)))
+  return total
+
+
+def derive_file(rid, recipe, runtime, fileset, progress=None):
+  """Make the recipe's derived file, or find it made; returns its folder, "" for a recipe that
+  derives nothing. A folder missing its file or holding it at another size is made again, and a
+  conversion that was interrupted starts over: its partial folder is never trusted."""
+  folder = derived_folder(recipe, runtime, fileset)
+  if not folder:
+    return ""
+  derive = recipe["derive"]
+  target = os.path.join(data_dir(), "models", rid, folder)
+  if derived_present(rid, recipe, runtime, fileset):
+    return folder
+  discard_conversion(rid)
+  shutil.rmtree(target, ignore_errors=True)
+  staging = target + ".partial"
+  ensure_dir(staging)
+  need_disk(data_dir(), shutil.disk_usage(staging).free, derive["size"] + 2 * 2**30)
+  say(f"Converting the downloads into {derive['output']} on this machine, {gib(derive['size']):.1f} GiB")
+  models = fileset_dir(rid, fileset)
+  try:
+    for command in derive_commands(recipe, runtime):
+      process = subprocess.Popen(["podman", "run", "--rm", "--pull", "never", "--name", derive_name(rid), "--network", "none", *RANK_CONTAINER,
+                                  "-v", f"{models}:/models:ro", "-v", f"{staging}:/derived", runtime["image"], *command],
+                                 stdin=subprocess.DEVNULL)
+      while True:
+        try:
+          code = process.wait(timeout=1)
+          break
+        except subprocess.TimeoutExpired:
+          if progress:
+            progress.derived(_folder_bytes(staging))
+      if code != 0:
+        raise LocalError(f"Converting the downloads into {derive['output']} failed (exit {code})", short="Conversion failed")
+    path = os.path.join(staging, derive["output"])
+    size = _regular_size(path)
+    digest = hashlib.sha256()
+    if size == derive["size"]:
+      say("Checking the converted file")
+      with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        while chunk := handle.read(2**24):
+          digest.update(chunk)
+          if progress:
+            progress.derived(size + handle.tell())
+    if size != derive["size"] or digest.hexdigest() != derive["sha256"]:
+      found = f"{size} bytes, sha256 {digest.hexdigest()}" if size == derive["size"] else ("no regular file" if size < 0 else f"{size} bytes")
+      raise LocalError(f"The converted {derive['output']} isn't the file the recipe expects: {found}, where the recipe "
+                       f"records {derive['size']} bytes, sha256 {derive['sha256']}. Nothing was set up from it.",
+                       short="Converted file didn't match the recipe")
+    # Only the checked file is kept: page-cache eviction later opens whatever the folder holds.
+    for name in os.listdir(staging):
+      if name != derive["output"]:
+        extra = os.path.join(staging, name)
+        if os.path.isdir(extra) and not os.path.islink(extra):
+          shutil.rmtree(extra)
+        else:
+          os.unlink(extra)
+  except BaseException:
+    subprocess.run(["podman", "rm", "-f", derive_name(rid)], capture_output=True)
+    shutil.rmtree(staging, ignore_errors=True)
+    raise
+  os.replace(staging, target)
+  return folder
+
+
 # ---------------------------------------------------------------- unit generation
 
 
@@ -2451,7 +2754,8 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   values = {
     # A paired runtime may serve a folder its prepare step made (the checkpoint linked, beside
     # files the release lacks) instead of the file set itself.
-    "model": runtime.get("pair", {}).get("model") or f"/models/{roles['model']}",
+    "model": (f"/derived/{recipe['derive']['output']}" if recipe.get("derive")
+              else runtime.get("pair", {}).get("model") or f"/models/{roles['model']}"),
     "draft": f"/models/{roles['draft']}" if roles.get("draft") else None,
     "text_encoder": f"/models/{roles['text_encoder']}" if roles.get("text_encoder") else None,
     "vae": f"/models/{roles['vae']}" if roles.get("vae") else None,
@@ -2570,6 +2874,11 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
       f"PublishPort=127.0.0.1:{port}:{runtime['port']}",
       f"Volume={model_base}/{fileset}:/models:ro",
     ]
+    derived = derived_folder(recipe, runtime, fileset)
+    if derived:
+      if not DERIVED_RE.fullmatch(derived):
+        raise LocalError("Refusing an invalid derived folder")
+      lines.append(f"Volume={model_base}/{derived}:/derived:ro")
   lines.append(f"Secret={SECRET},type=env,target={KEY_ENV}")
   if "env" in key_mapping:
     lines.append(f"Secret={SECRET},type=env,target={key_mapping['env']}")
@@ -3334,7 +3643,8 @@ def evict_idle_weights(keep=()):
   wanted = set()
   for rid in keep:
     manifest = load_model(rid)
-    if manifest:
+    # A derived recipe's server reads only the file converted from its downloads.
+    if manifest and not manifest.get("derived"):
       wanted.update(blob_path(record) for record in manifest["files"])
   for directory, _, names in os.walk(os.path.join(data_dir(), "blobs")):
     for name in names:
@@ -3358,6 +3668,9 @@ def evict_idle_weights(keep=()):
   for rid in os.listdir(os.path.join(data_dir(), "models")) if os.path.isdir(os.path.join(data_dir(), "models")) else []:
     if rid not in running:
       scope["drop_cache"](os.path.join(data_dir(), "models", rid), ".rank")
+      # A converted file is a model's weights outside the blob store; a conversion caches all of it.
+      if rid not in keep:
+        scope["drop_cache"](os.path.join(data_dir(), "models", rid), ".derived")
 
 
 def start_needs_gib(variant):
@@ -4662,6 +4975,8 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   progress = Progress(rid=rid)
   image_plan = None
   has_missing = any(not os.path.isfile(blob_path(record)) for record in files)
+  if conversion_need(rid, recipe, runtime, files, args.seed):
+    progress.expect_derive(recipe["derive"]["size"])
   if has_missing:
     image_plan = expected_image_layers(runtime["image"])
     if image_plan:
@@ -4700,6 +5015,8 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
       # Until the manifest exists, removal knows the image from the record.
       update_installing(rid, image=runtime["image"])
     ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid)
+  # After the image, whose converter it runs.
+  derived = derive_file(rid, recipe, runtime, fileset, progress)
   key = ensure_key()
   if runtime.get("pair"):
     if not profile.get("pair"):
@@ -4718,6 +5035,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     "files": files,
     "roles": roles,
     "fileset": fileset,
+    **({"derived": derived} if derived else {}),
     "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     "measured_load_seconds": measured_load,
   }
@@ -4991,7 +5309,11 @@ def pending_update(manifest, catalog, profile):
     change = {
       # By digest: an image that only moved to another name is the same image.
       "image": runtime["image"].rpartition("@")[2] != manifest["image"].rpartition("@")[2],
-      "weights": recipe.get("artifacts") != manifest["recipe"].get("artifacts"),
+      "weights": (recipe.get("artifacts") != manifest["recipe"].get("artifacts")
+                  # What a derived file is made by and from, or what it must come out as.
+                  or recipe.get("derive") != manifest["recipe"].get("derive")
+                  or ((runtime.get("derive") or {}).get((recipe.get("derive") or {}).get("convert"))
+                      != (manifest["runtime"].get("derive") or {}).get((recipe.get("derive") or {}).get("convert")))),
       "settings": False,
     }
     if not change["weights"]:
@@ -5011,6 +5333,9 @@ def pending_update(manifest, catalog, profile):
   # How much it would fetch, once refresh has asked the registry and Hugging Face; null until then.
   sized = update_sizes().get(rid) or {}
   change["download_bytes"] = sized.get("bytes") if sized.get("for") == update_key(manifest, recipe, runtime) else None
+  # A new converter or new inputs make the derived file again, beside the one still serving.
+  if recipe.get("derive"):
+    change["convert_bytes"] = recipe["derive"]["size"] if change["image"] or change["weights"] else 0
   return change
 
 
@@ -5415,6 +5740,7 @@ def cmd_status(argv):
     say(f"  endpoint {model['endpoint']} · model id {rid}" + (f" · context {model['ctx']}" if model["ctx"] else f" · {model['kind']}"))
     if model.get("update"):
       size = f", {gib(model['update']['download_bytes']):.1f} GiB to download" if model["update"].get("download_bytes") else ""
+      size += f", {gib(model['update']['convert_bytes']):.1f} GiB to convert" if model["update"].get("convert_bytes") else ""
       say(f"  update available ({update_summary(model['update'])}{size}): omarchy models update {rid}")
     if model["unit"] == "failed":
       say(f"  last failure: {model['result']}")
@@ -5721,8 +6047,13 @@ def cmd_remove(argv):
     # Cancel first: the setup holds the lock this removal waits for.
     systemctl("stop", install_unit(rid))
     stop_setup_process(setting_up.get("pid"))
+    # A conversion outlives the setup that started it, so it is stopped by name.
+    subprocess.run(["podman", "rm", "-f", derive_name(rid)], capture_output=True)
   with Lock():
     manifest = load_model(rid)
+    if manifest and (manifest.get("recipe") or {}).get("derive"):
+      # An update's setup killed mid-conversion leaves no record but may leave its container writing.
+      subprocess.run(["podman", "rm", "-f", derive_name(rid)], capture_output=True)
     if manifest is None and setting_up is not None:
       # Cancelled while its model loaded: activation starts the unit before
       # the manifest exists, so stop it before its files go.
@@ -6040,6 +6371,11 @@ def cmd_validate(argv):
     for rid, recipe in catalog.recipes.items():
       try:
         live_files, _ = build_artifacts(recipe, cache, lock={})
+        # A pattern can match a name no revision has; only the expanded list shows a missing input.
+        dests = {record["dest"] for record in live_files}
+        for name, path in (recipe.get("derive") or {}).get("inputs", {}).items():
+          if path not in dests and not any(dest.startswith(path + "/") for dest in dests):
+            errors.append(f"recipes/{rid}: derive input {name} = {path} is none of the files its artifacts fetch")
         if lock:
           locked_files, _ = build_artifacts(recipe, {}, lock=lock, allow_hf=False)
           live_by_dest = {f["dest"]: f for f in live_files}

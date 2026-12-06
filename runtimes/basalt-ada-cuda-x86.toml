@@ -1,0 +1,47 @@
+# Basalt-Ada (KurrynDev13/Basalt-Ada at 8ac0be1, a single-maintainer fork of jesdga95/basalt, no patches), Basalt with
+# NVIDIA Ada Lovelace added, built by Omacom from images/basalt-ada-cuda-x86 with CUDA 13.4.3 for x86_64 discrete cards
+# (compute 8.9) and only the Qwen4 model family. Ada has no FP4 tensor cores, so the fork decodes the FP4 codes in
+# software; it drafts with each pack's block drafter and keeps experts that do not fit the card in RAM, computed by the
+# CPU. Blackwell stays on upstream's basalt-cuda-x86.
+# basalt-serve hands it the key from BASALT_API_KEY as a file on /tmp; the key covers every route but /health, the
+# static pages and the monitor page, and basalt-ready is healthy only once the model has loaded. The engine fetches
+# nothing: it reads the pack it is given, which a recipe converts with [derive.qwen4-gguf] below. The driver's libcuda arrives through CDI; the image carries only cudart and cuBLAS.
+image = "localhost/basalt-ada-cuda-x86@sha256:32fe3680efb1a1bd2ce25a6f34b6baf6678902012093007788a64b2db6b5c549"
+tier = "third-party"
+review = "reviews/basalt-ada-cuda-x86-32fe3680efb1.toml"
+port = 8080
+command = ["basalt-serve", "--host", "0.0.0.0", "--port", "8080"]
+health = { probe = ["basalt-ready"] }
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
+# Its CUDA kernels are built for compute 8.9 only. Ampere (8.6) is out: the fork's expert kernels convert FP8 scales with
+# an instruction 8.9 introduced, and its build refuses any other capability.
+gpus = ["nvidia-discrete"]
+compute_caps = ["8.9"]
+# The key, where it listens and who may call it, which model, engine and Python it runs, request logging, files it
+# writes or reads beyond the pack, image fetches by URL, and unloading or loading on its own, which would leave the unit
+# up with no model behind it.
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--cors-origin", "--session-headers", "--debug", "--request-lines", "--config", "--engine-bin", "--mock-engine", "--script", "--open", "--tokenizer", "--image-dir", "--image-url-host", "--image-remote-only", "--totals-file", "--totals-reset", "--lazy", "--idle-unload", "--idle-sleep", "--python", "BASALT_API_KEY"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--max-context" }
+alias = { arg = "--alias" }
+key = { env = "BASALT_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }
+
+# Packs are made on this machine from public downloads: nobody publishes Qwen4 in the layout this fork reads, since
+# upstream's own packs keep their drafter in a section the fork does not know. The fork's converter runs in this image
+# with no network, GPU or capabilities (docs/engine.md, Derived files); a recipe picks this conversion and binds its
+# inputs, and setup checks the result against the recipe's sha256, refusing any other bytes. Four runs on one machine,
+# two with NumPy held to AVX2, made the same bytes (see the review).
+[derive.qwen4-gguf]
+# Unsloth's GGUF (its first shard; the converter reads the rest beside it), its vision projector, and a DFlash 2 block
+# drafter's folder (safetensors and config.json). The small Q8_0 tensors the engine wants in BF16 are converted with
+# round-to-nearest-even (--compat-bf16), recorded in the pack's meta.
+inputs = { gguf = "file", mmproj = "file", dflash2 = "dir" }
+steps = [
+  ["/opt/basalt/.venv/bin/python", "/opt/basalt/tools/convert/convert.py", "--gguf", "@gguf@", "--mmproj", "@mmproj@", "--compat-bf16", "--out", "@output@"],
+  ["/opt/basalt/.venv/bin/python", "/opt/basalt/tools/convert/convert.py", "--into", "@output@", "--dflash2", "@dflash2@", "--undo-dir", "/tmp/undo"],
+]

@@ -19,6 +19,13 @@ external egress, a read-only root and model mount, all capabilities dropped,
 published on loopback. The host downloads weights and pulls images before launch.
 The server receives no agent workspace or host home mount.
 
+A recipe that derives its model (see Derived files) runs its runtime's conversion in the same
+pinned image before the server starts, under a stricter boundary: no network at all, no GPU,
+a read-only root, all capabilities dropped and `no-new-privileges`, never pulling an image, its
+downloads mounted read-only and one empty folder of the host's writable; inside, only Podman's
+own tmpfs mounts (`/tmp`, `/run`, `/var/tmp`, `/dev/shm`) are writable besides. What runs is the runtime's command lines; a recipe
+only binds their inputs to its own files.
+
 Runtimes whose ranks span two machines (a `[pair]` table, `run.network = "fabric"`)
 are the one exception to the internal network: both ranks share their host's network
 namespace to reach each other over the direct ConnectX-7 cable (a TCP rendezvous on
@@ -53,8 +60,8 @@ The real records are the examples and source of values:
 | Path | Rules |
 | --- | --- |
 | [catalog.toml](../catalog.toml) | The catalog schema, 1. |
-| [recipes/](../recipes/) | Name, runtime, pinned artifacts, measured hardware, context variants, sampling and optional server arguments. `kind` is `text` (the default: chat models for the agents), `image` (image generation, whose variants may omit `ctx`), `video` (clips), `music` (songs; `vocals = false` marks an instrumental-only model), or `voice` (speech-to-text, text-to-speech, VAD and turn detection), which run like image models. Vendor names the panel logo; architecture is `dense` or `moe`; `input` is `["text"]` (the default) or `["text", "image"]`, which the agent overlays declare so agents can send screenshots. `reasoning_efforts` lists the reasoning efforts a text model's chat template takes (of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), for one that refuses the rest with a 400: pi's overlay then maps each of its thinking levels to the nearest effort listed, the higher of two as near, and offers `xhigh` and `max` only when listed. `experimental = true` keeps a recipe for trying by name: `list` and the panel leave it out until it's set up (`list --experimental` shows it), `use <recipe>` says so, and `best.toml` can't recommend it. It needs the same pinned image, review and measurement as any other. `retired = true` marks a recipe no longer offered, kept so a setup of it keeps working: `list` and the panel leave it out the same way (`list --retired` shows it), and `best.toml` can't recommend it. A recipe is one or the other, not both. |
-| [runtimes/](../runtimes/) | Digest-pinned image, `gpus` (the vendors, `amd`, `intel` or `nvidia`, GPU classes such as `amd-strix-halo`, `nvidia-discrete` for discrete NVIDIA GPUs, or `["cpu"]` for CPU-only runtimes with no GPU devices, each reachable through its devices), optional `compute_caps` (e.g. `["8.6", "8.9", "12.0+"]`, gating CUDA images to the compute capabilities their kernels were built for), tier, port, command, standard input mappings, reserved options, nonempty `health.probe` argv and `api` (`openai`, the default, `sdcpp`, `acestep`, `sa3` or `voice`), which selects the post-start check; an `openai` runtime must map `alias`. A paired runtime adds `listen` (its bind flags), `@PORT@` in its probe and a `[pair]` table: `nodes = 2`, `master_port`, optional `prepare` and `worker` commands (without one, rank 1 runs the head's own invocation, for servers that compare the ranks' arguments), an optional served `model` under `/prepared`, an optional `state` path where each rank's folder is mounted writable for the server's caches (else read-only at `/prepared`), and `env`, `head_env` and `worker_env` (any names but the link's `NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA` and `NCCL_IB_GID_INDEX`, which the engine sets), whose values may hold `@RANK@`, `@WORLD@`, `@MASTER_ADDR@`, `@MASTER_PORT@`, `@CTX@`, `@RDMA_DEVICES@`, `@GID_INDEX@` and `@SOCKET_IFNAME@`. |
+| [recipes/](../recipes/) | Name, runtime, pinned artifacts, measured hardware, context variants, sampling and optional server arguments. `kind` is `text` (the default: chat models for the agents), `image` (image generation, whose variants may omit `ctx`), `video` (clips), `music` (songs; `vocals = false` marks an instrumental-only model), or `voice` (speech-to-text, text-to-speech, VAD and turn detection), which run like image models. Vendor names the panel logo; architecture is `dense` or `moe`; `input` is `["text"]` (the default) or `["text", "image"]`, which the agent overlays declare so agents can send screenshots. `reasoning_efforts` lists the reasoning efforts a text model's chat template takes (of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), for one that refuses the rest with a 400: pi's overlay then maps each of its thinking levels to the nearest effort listed, the higher of two as near, and offers `xhigh` and `max` only when listed. `experimental = true` keeps a recipe for trying by name: `list` and the panel leave it out until it's set up (`list --experimental` shows it), `use <recipe>` says so, and `best.toml` can't recommend it. It needs the same pinned image, review and measurement as any other. `retired = true` marks a recipe no longer offered, kept so a setup of it keeps working: `list` and the panel leave it out the same way (`list --retired` shows it), and `best.toml` can't recommend it. A recipe is one or the other, not both. A recipe may derive its model instead of downloading it, with a `[derive]` table: `convert` names one of its runtime's conversions, `inputs` binds each of that conversion's inputs to one of the recipe's files (a `"file"` input, by its path under `/models`) or to an artifact's `dest` (a `"dir"` input), and `output`, `sha256` and `size` say what the conversion must make. Its artifacts then name no `model`. |
+| [runtimes/](../runtimes/) | Digest-pinned image, `gpus` (the vendors, `amd`, `intel` or `nvidia`, GPU classes such as `amd-strix-halo`, `nvidia-discrete` for discrete NVIDIA GPUs, or `["cpu"]` for CPU-only runtimes with no GPU devices, each reachable through its devices), optional `compute_caps` (e.g. `["8.6", "8.9", "12.0+"]`, gating CUDA images to the compute capabilities their kernels were built for), tier, port, command, standard input mappings, reserved options, nonempty `health.probe` argv and `api` (`openai`, the default, `sdcpp`, `acestep`, `sa3` or `voice`), which selects the post-start check; an `openai` runtime must map `alias`. A paired runtime adds `listen` (its bind flags), `@PORT@` in its probe and a `[pair]` table: `nodes = 2`, `master_port`, optional `prepare` and `worker` commands (without one, rank 1 runs the head's own invocation, for servers that compare the ranks' arguments), an optional served `model` under `/prepared`, an optional `state` path where each rank's folder is mounted writable for the server's caches (else read-only at `/prepared`), and `env`, `head_env` and `worker_env` (any names but the link's `NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA` and `NCCL_IB_GID_INDEX`, which the engine sets), whose values may hold `@RANK@`, `@WORLD@`, `@MASTER_ADDR@`, `@MASTER_PORT@`, `@CTX@`, `@RDMA_DEVICES@`, `@GID_INDEX@` and `@SOCKET_IFNAME@`. A runtime that isn't paired may name the conversions its recipes can derive a model with, each a `[derive.<name>]` table of `inputs` (each `"file"` or `"dir"`) and `steps`, command lines whose only free parts are `@<input>@` and `@output@`, each used at least once. |
 | [reviews/](../reviews/) | Third-party image digest, publisher, reviewer, date, license URL/hash and checked properties. |
 | [measurements/](../measurements/) | Speed and memory per chip, the evidence `best.toml` recommends by, artifact identities, context, memory, load time and short, long and code-edit prompt timings; for an image model, seconds per image at a size and step count instead. |
 | [best.toml](../best.toml) | Unique classes requiring `gpu` (or `"cpu"` for CPU-universal fallbacks) and exactly one of `ram_class` (unified GPUs and CPU) or `vram_class` (discrete GPUs), with ordered lists of models measured on that GPU class, each holding only its kind: text recipes (`recipes`), image models (`images`), video models (`videos`), music models (`music`) and voice models (`voice`). A class needs at least one; a machine too small for any text model may list only the others. A machine with no list of a kind at its own class takes it from the nearest smaller class of the same GPU that has one, or from the `cpu` class when `best.toml` lists one for that kind. |
@@ -65,7 +72,7 @@ destinations and role paths must be relative without empty, `.` or `..` componen
 File globs expand against the pinned Hugging Face tree. LFS files verify by SHA256;
 small files verify by Git blob identity. Destinations cannot collide and roles (`model`,
 `draft`, `text_encoder`, `vae`) must name selected files, or `"."` for the whole directory an artifact with a
-`dest` lands in, for servers that load a checkpoint directory. Every role but `model` needs the
+`dest` lands in, for servers that load a checkpoint directory. One artifact names the `model`, unless the recipe derives it. Every role but `model` needs the
 runtime input of the same name. Variants require positive memory peaks, and a positive context
 except in image recipes, where `ctx` may be left out.
 A variant may add `args` after the recipe's server arguments, for settings sized to its memory such as streams
@@ -147,13 +154,47 @@ store. Each refresh measures again, as that depends on what is stored now, and k
 answer in `update-sizes.json` for when the registry can't be reached. Nothing updates on its own: an update restarts the model, which
 ends what its agents were doing and drops its prompt cache.
 
-`remove <recipe>` stops it, removes its unit and file sets, drops blobs unused by
+`remove <recipe>` stops it, stops a conversion a cancelled setup left running, removes its unit, file sets and derived files, drops blobs unused by
 other recipes and removes its image only if no surviving current manifest uses
 it. The manifest remains until removal completes so interrupted removal can be
 retried. A removal marker keeps the panel in `removing` through stop hooks and is
 cleared even when interrupted. Load/stop observations and seconds per GiB removed
 predict subsequent progress bars. Image pulls report aggregate progress on one
 line per update.
+
+## Derived files
+
+Some runtimes read a format nobody publishes for the model: Basalt-Ada's packs carry the DFlash 2
+drafter where upstream Basalt's published packs keep it somewhere else. A recipe for one names the
+public files the pack is made from, and `use` makes it on the machine, after the downloads verify
+and the image is pulled, before the unit is written:
+
+1. Before fetching anything, it stops a conversion left running, deletes the partial folders an
+   interrupted one left, and checks the disk has room for the downloads it still lacks and the
+   file made from them at once, plus 2 GiB, since both stay.
+2. It runs each of the conversion's `steps` in the runtime's image (see Trust boundary), named
+   `omarchy-agent-local-model-<recipe>_derive` (no recipe id holds an underscore), with the file set at `/models` and
+   `models/<recipe>/<fileset>.<generation>.derived.partial` at `/derived`. The generation hashes
+   the image's digest, the conversion, the recipe's `[derive]` and the file set.
+3. It checks the output, a regular file and never a link, against the recipe's size and sha256, and renames the folder to
+   `<fileset>.<generation>.derived`. A mismatch fails the setup, naming both, and keeps nothing.
+4. The unit mounts that folder read-only at `/derived`, and the server's model is
+   `/derived/<output>`.
+
+A conversion fills its share of the setup's progress bar like a download, in phase
+`downloading`: the bytes it has written, then the bytes read back to check it, each at a quarter
+weight since both run about four times faster than a download, without counting toward the speed. A conversion
+must be deterministic, the same inputs making the same bytes on any CPU, for one recorded
+sha256 to stand for every machine; a runtime's review says how that was established.
+
+The downloads stay beside the derived file. They are what it is made again from: a setup whose
+derived file is missing, or not at its recorded size, converts again without fetching anything,
+and so does an update. A new image, conversion or binding is a new generation, so `update` derives
+into a new folder while the running setup keeps reading its own, and the old one goes when the new
+setup has started, with any partial folder an interrupted conversion left. That partial folder is
+never trusted: an interrupted conversion starts over. A stopped model's derived file is dropped
+from the page cache like its blobs, and a running one's downloads are too, since its server
+never reads them. `update` and `status` count a derived file made again as `convert_bytes`.
 
 ## Paired machines
 
@@ -229,7 +270,7 @@ with a notification whose action opens `link setup` in a terminal. Each model co
 - Connection: `port`, `endpoint` (including `/v1`).
 - State: `unit`, `sub_state`, `result`, `error`, `fits`, `fit_reason`.
 - Updates: `update`, null when the model is as the catalog would set it up, else which of
-  `image`, `weights` and `settings` would change and its `download_bytes`, null until sized, and
+  `image`, `weights` and `settings` would change, its `download_bytes`, null until sized, for a recipe that derives its model, `convert_bytes`, the size of the file it would make again (0 for none), and
   `updating`, true while an update runs or waits its turn. While it does, `update_progress` carries
   its download as an installing row's `install` does (`phase` `waiting` or `downloading`,
   `done_bytes`, `total_bytes`, `rate_bytes_s`); its reload shows in `unit` as any restart does.

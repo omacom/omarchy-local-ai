@@ -2183,6 +2183,19 @@
         "size": 5120870504
       }
     ],
+    "RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7": [
+      {
+        "git_oid": "b2daeb1fd1a7ba4cd3949be7a999338747fe97ee",
+        "path": "config.json",
+        "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f",
+        "size": 2072
+      },
+      {
+        "path": "model.safetensors",
+        "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d",
+        "size": 790326352
+      }
+    ],
     "Serveurperso/ACE-Step-1.5-GGUF@666ac70204440867d8c01ba4b119cc79c95b370a": [
       {
         "path": "Qwen3-Embedding-0.6B-Q8_0.gguf",

@@ -1,0 +1,80 @@
+name = "Qwen4 35B-A3B"
+runtime = "basalt-ada-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+# What it fetches; setup also needs room for the 31.8 GiB pack it makes from that, and keeps both.
+download_gib = 32
+# Screenshots and photos through the checkpoint's vision tower, which the pack carries.
+input = ["text", "image"]
+# Qwen's chat encoder takes xhigh, high and low (and off); pi's medium maps to high.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/qwen4-35b-a3b-basalt-ada-cuda-x86-rtx4090.toml"
+
+# Unsloth's UD-IQ4_XS quantization of Qwen's checkpoint (two shards) and its BF16 vision projector. Ada has no FP4
+# tensor cores, and IQ4_XS is the 4-bit format the fork's CUDA kernels decode at full speed on it.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = ["UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-0000?-of-00002.gguf", "mmproj-BF16.gguf"]
+dest = "gguf"
+
+# RadixArk's DFlash 2 block drafter for Qwen4, in blocks of 8 tokens (7 drafted a pass), the fork's default on one
+# card. Its repository states no license, only Qwen4 as its base model; on the maintainer's decision that it follows that
+# base model, it is recorded as Apache-2.0 (see the runtime's review).
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
+revision = "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+license = "apache-2.0"
+files = ["model.safetensors", "config.json"]
+dest = "dflash2"
+
+# The pack is made on this machine by the fork's converter (runtimes/basalt-ada-cuda-x86.toml): about a minute and 2 GB
+# of RAM on a Ryzen 9 7950X. Four runs in this image, two with NumPy held to AVX2, made these exact bytes; a machine
+# that makes other bytes fails setup rather than serving them.
+[derive]
+convert = "qwen4-gguf"
+inputs = { gguf = "gguf/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", mmproj = "gguf/mmproj-BF16.gguf", dflash2 = "dflash2" }
+output = "Qwen4-35B-A3B-UD-IQ4_XS.basalt"
+sha256 = "2f4ea9432bec010f5e3d8fbc0ec3278ae689ca55a1c71b13b644166ac248a169"
+size = 34107893732
+
+# Basalt places what the card has free and keeps the experts that do not fit in RAM, computed by the CPU, so the smaller
+# the card the more RAM it holds. Every variant asks for the 31 GiB the smallest card needs, which also keeps them in
+# this order, largest card first: the engine tries variants of one context by their RAM. Measured on an RTX 4090 desktop
+# (24 GB, also driving the display, 23.0 GiB free) with a Ryzen 9 7950X: 19.9 GiB VRAM and 22.8 GiB of RAM at the
+# unit's peak, decoding 309 tok/s on a short prompt, 278 after a 31.7K-token prompt read at 10.2K tok/s, and 522 on a
+# code edit.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 31
+peak_gpu_gib = 20
+
+# For 16 GB cards: the same card with only 14.4 GiB left free by another process peaked at 13.8 GiB VRAM and 29.6 GiB of
+# RAM, and decoded 236, 219 and 412 tok/s on the same three prompts.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 31
+peak_gpu_gib = 14
+
+# For 12 GB cards: with 10.8 GiB free it peaked at 10.2 GiB VRAM and 30.6 GiB of RAM, and decoded 181, 198 and 280 tok/s.
+# These two are this card and its 16-core CPU standing in for a smaller one; a real 4080 or 4070 has less bandwidth and
+# decodes slower.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 31
+peak_gpu_gib = 11
+
+# Qwen's recommended sampling for thinking mode.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# int8 KV, and image input, which Basalt leaves off unless asked for: dynamic reads an image inside the engine on
+# borrowed expert-cache slots, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic"]

@@ -1288,6 +1288,317 @@ for name in ("c" * 16, "c" * 16 + ".rank0", "d" * 16, "d" * 16 + ".rank0"):
   (base / name).mkdir(parents=True)
 a.prune_filesets("keep", "c" * 16)
 check("pruning keeps a file set's rank inputs and drops the others'", sorted(p.name for p in base.iterdir()) == ["c" * 16, "c" * 16 + ".rank0"])
+
+# A derived file: a runtime's fixed conversion, picked by a recipe that binds its inputs to its own
+# files and records what the result must hash to.
+derive_rt = dict(runtime, derive={"pack": {
+  "inputs": {"gguf": "file", "mmproj": "file", "dflash2": "dir"},
+  "steps": [["convert", "--gguf", "@gguf@", "--mmproj", "@mmproj@", "--out", "@output@"],
+            ["convert", "--into", "@output@", "--dflash2", "@dflash2@"]]}})
+pack_bytes = b"converted weights" * 64 + b"+drafter"
+derive_recipe = {**copy.deepcopy(recipe), "artifacts": [
+  {"repo": "test/gguf", "revision": "b" * 40, "license": "apache-2.0", "dest": "gguf",
+   "files": ["w/model-00001-of-00002.gguf", "w/model-00002-of-00002.gguf", "mmproj.gguf"]},
+  {"repo": "test/drafter", "revision": "c" * 40, "license": "none stated", "dest": "dflash2", "files": ["model.safetensors", "config.json"]}],
+  "derive": {"convert": "pack", "inputs": {"gguf": "gguf/w/model-00001-of-00002.gguf", "mmproj": "gguf/mmproj.gguf", "dflash2": "dflash2"},
+             "output": "model.basalt", "sha256": hashlib.sha256(pack_bytes).hexdigest(), "size": len(pack_bytes)}}
+check("a derived recipe and its runtime's conversion validate",
+      not a.validate_runtime("server", derive_rt) and not a.validate_recipe("model", derive_recipe, {"server": derive_rt}),
+      repr(a.validate_runtime("server", derive_rt) + a.validate_recipe("model", derive_recipe, {"server": derive_rt})))
+for name, mutate, fragment in (
+  ("a placeholder that is not an input", lambda c: c["steps"][0].append("@other@"), "not one of its inputs"),
+  ("an input no step uses", lambda c: c["inputs"].update(extra="file"), "never uses @extra@"),
+  ("a step that never writes its output", lambda c: c.update(steps=[["convert", "@gguf@", "@mmproj@", "@dflash2@"]]), "never uses @output@"),
+  ("an input of another kind", lambda c: c["inputs"].update(gguf="socket"), "'file' or 'dir'"),
+  ("an input named output", lambda c: c["inputs"].update(output="file"), "'file' or 'dir'"),
+  ("anything but inputs and steps", lambda c: c.update(env={"X": "1"}), "nothing else"),
+):
+  changed = copy.deepcopy(derive_rt)
+  mutate(changed["derive"]["pack"])
+  check(f"a runtime's conversion rejects {name}", any(fragment in e for e in a.validate_runtime("server", changed)), repr(a.validate_runtime("server", changed)))
+check("a paired runtime can't also derive", any("pair.prepare" in e for e in a.validate_runtime("server", dict(derive_rt, pair={"nodes": 2}))))
+for name, mutate, fragment in (
+  ("a conversion its runtime lacks", lambda r: r["derive"].update(convert="other"), "must name one of"),
+  ("an unbound input", lambda r: r["derive"]["inputs"].pop("mmproj"), "must bind exactly"),
+  ("an input outside its files", lambda r: r["derive"]["inputs"].update(gguf="gguf/elsewhere.gguf"), "not one of the artifacts' files"),
+  ("a glob for a file input", lambda r: r["derive"]["inputs"].update(gguf="gguf/w/*.gguf"), "glob"),
+  ("a directory input that is no artifact's dest", lambda r: r["derive"]["inputs"].update(dflash2="gguf/w"), "an artifact's dest"),
+  ("an escaping input", lambda r: r["derive"]["inputs"].update(gguf="../gguf/w/model-00001-of-00002.gguf"), "relative path"),
+  ("an output with a path", lambda r: r["derive"].update(output="../model.basalt"), ".derive.output"),
+  ("no sha256", lambda r: r["derive"].pop("sha256"), ".derive.sha256"),
+  ("a size of nothing", lambda r: r["derive"].update(size=0), ".derive.size"),
+  ("an unknown field", lambda r: r["derive"].update(args=["--fast"]), "unknown args"),
+  ("an artifact naming the model too", lambda r: r["artifacts"][0].update(model="mmproj.gguf"), "no artifact names one"),
+):
+  changed = copy.deepcopy(derive_recipe)
+  mutate(changed)
+  check(f"a recipe's derive rejects {name}", any(fragment in e for e in a.validate_recipe("model", changed, {"server": derive_rt})), repr(a.validate_recipe("model", changed, {"server": derive_rt})))
+
+bad_runtime = dict(derive_rt, derive=["pack"])
+try:
+  bad = a.validate_recipe("model", derive_recipe, {"server": bad_runtime})
+  check("a runtime whose derive isn't a table fails its recipes' check without crashing it", any("derive.convert" in e for e in bad), repr(bad))
+except Exception as error:
+  check("a runtime whose derive isn't a table fails its recipes' check without crashing it", False, repr(error))
+
+derive_set = "f" * 16
+Path(a.fileset_dir("derived", derive_set)).mkdir(parents=True, exist_ok=True)
+folder = a.derived_folder(derive_recipe, derive_rt, derive_set)
+check("a derived folder is named for its file set and generation", a.DERIVED_RE.fullmatch(folder) and folder.startswith(derive_set + "."))
+check("a recipe without derive has no derived folder", a.derived_folder(recipe, derive_rt, derive_set) == "")
+check("the generation follows the image's digest, not its name",
+      a.derived_folder(derive_recipe, dict(derive_rt, image="localhost/server@sha256:" + "a" * 64), derive_set) == folder
+      and a.derived_folder(derive_recipe, dict(derive_rt, image="localhost/server@sha256:" + "9" * 64), derive_set) != folder)
+check("the generation follows the conversion and its bindings",
+      a.derived_folder(derive_recipe, dict(derive_rt, derive={"pack": dict(derive_rt["derive"]["pack"], steps=[["convert", "@gguf@", "@mmproj@", "@dflash2@", "@output@"]])}), derive_set) != folder
+      and a.derived_folder({**derive_recipe, "derive": dict(derive_recipe["derive"], sha256="0" * 64)}, derive_rt, derive_set) != folder)
+
+conversions = []
+def fake_conversion(contents):
+  """Podman running a step: what it would write into the folder mounted at /derived."""
+  pieces = iter(contents)
+  def popen(argv, **kwargs):
+    conversions.append(argv)
+    staging = next(v.split(":")[0] for v in argv if v.endswith(":/derived"))
+    output = next(part for part in argv if part.startswith("/derived/")).removeprefix("/derived/")
+    with open(os.path.join(staging, output), "ab") as handle:
+      handle.write(next(pieces))
+    # The first wait times out once, as a step still running does, so the bar reads the folder.
+    waits = iter([a.subprocess.TimeoutExpired(argv, 1), 0])
+    def wait(timeout=None):
+      outcome = next(waits)
+      if isinstance(outcome, Exception):
+        raise outcome
+      return outcome
+    return SimpleNamespace(wait=wait)
+  return popen
+derive_progress = a.Progress()
+derive_progress.expect_derive(len(pack_bytes))
+check("a conversion reserves half its file's size on the bar", derive_progress.snapshot()[:2] == (0, len(pack_bytes) // 2), repr(derive_progress.snapshot()))
+derive_seen = []
+derive_progress.derived = lambda done, record=derive_progress.derived: (derive_seen.append(done), record(done))
+with patch.object(a.subprocess, "Popen", side_effect=fake_conversion([pack_bytes[:-8], pack_bytes[-8:]])), patch.object(a.subprocess, "run") as podman:
+  made = a.derive_file("derived", derive_recipe, derive_rt, derive_set, derive_progress)
+target = Path(a.data_dir(), "models", "derived", folder)
+check("a conversion makes the recipe's file in its own folder", made == folder and (target / "model.basalt").read_bytes() == pack_bytes and not Path(str(target) + ".partial").exists())
+step = conversions[0]
+check("each step runs in the runtime's image with no network or capabilities",
+      len(conversions) == 2 and step[:6] == ["podman", "run", "--rm", "--pull", "never", "--name"] and step[6] == a.derive_name("derived")
+      and step[step.index("--network") + 1] == "none" and "--read-only" in step and step[step.index("--cap-drop") + 1] == "all"
+      and derive_rt["image"] in step and "--device" not in step, repr(step))
+check("a conversion reads the file set read-only and writes only its folder",
+      [v for i, v in enumerate(step) if i and step[i - 1] == "-v"] == [f"{a.fileset_dir('derived', derive_set)}:/models:ro", f"{target}.partial:/derived"], repr(step))
+check("a conversion's inputs and output take their recipe's paths",
+      step[step.index(derive_rt["image"]) + 1:] == ["convert", "--gguf", "/models/gguf/w/model-00001-of-00002.gguf", "--mmproj", "/models/gguf/mmproj.gguf", "--out", "/derived/model.basalt"]
+      and conversions[1][-4:] == ["--into", "/derived/model.basalt", "--dflash2", "/models/dflash2"], repr(conversions))
+check("a running conversion's bar follows the bytes in its folder", len(pack_bytes) - 8 in derive_seen and len(pack_bytes) in derive_seen, repr(derive_seen))
+check("a conversion and its check fill their share of the progress", derive_progress.snapshot()[:2] == (len(pack_bytes) // 2, len(pack_bytes) // 2), repr(derive_progress.snapshot()))
+check("a conversion's container name is one no recipe id can take", not a.ID_RE.fullmatch(a.derive_name("derived").removeprefix(a.UNIT_PREFIX)))
+check("a stale conversion container is cleared before one starts", podman.call_args_list[0].args[0] == ["podman", "rm", "-f", a.derive_name("derived")])
+conversions.clear()
+with patch.object(a.subprocess, "Popen") as again:
+  check("a file already made is used as it is", a.derive_file("derived", derive_recipe, derive_rt, derive_set) == folder and not again.called)
+
+# A file that went missing or changed size is made again, from the downloads still on disk.
+(target / "model.basalt").write_bytes(b"truncated")
+with patch.object(a.subprocess, "Popen", side_effect=fake_conversion([pack_bytes[:-8], pack_bytes[-8:]])), patch.object(a.subprocess, "run"):
+  a.derive_file("derived", derive_recipe, derive_rt, derive_set)
+check("a derived file of the wrong size is made again", (target / "model.basalt").read_bytes() == pack_bytes and len(conversions) == 2)
+
+# Bytes that aren't what the recipe records fail the setup and leave nothing behind.
+shutil = __import__("shutil")
+shutil.rmtree(target)
+with patch.object(a.subprocess, "Popen", side_effect=fake_conversion([pack_bytes[:-8], b"-drafte!"])), patch.object(a.subprocess, "run") as podman:
+  raises("a conversion that doesn't match the recipe's sha256 fails the setup", lambda: a.derive_file("derived", derive_recipe, derive_rt, derive_set), "isn't the file the recipe expects")
+check("a mismatched file is never kept", not target.exists() and not Path(str(target) + ".partial").exists())
+with patch.object(a.subprocess, "Popen", side_effect=fake_conversion([b"short", b""])), patch.object(a.subprocess, "run"):
+  raises("a conversion of the wrong size fails the setup", lambda: a.derive_file("derived", derive_recipe, derive_rt, derive_set), f"records {len(pack_bytes)} bytes")
+with patch.object(a.subprocess, "Popen", return_value=SimpleNamespace(wait=lambda timeout=None: 3)), patch.object(a.subprocess, "run"):
+  raises("a failing step fails the setup", lambda: a.derive_file("derived", derive_recipe, derive_rt, derive_set), "failed (exit 3)")
+# Whatever else a converter leaves beside its output is deleted, links and pipes included, never followed.
+def littered(argv, **kwargs):
+  staging = next(v.split(":")[0] for v in argv if v.endswith(":/derived"))
+  if Path(staging, "model.basalt").exists():
+    return SimpleNamespace(wait=lambda timeout=None: 0)
+  Path(staging, "model.basalt").write_bytes(pack_bytes)
+  Path(staging, "scratch").mkdir(exist_ok=True)
+  Path(staging, "scratch", "undo.bin").write_bytes(b"undo")
+  os.mkfifo(os.path.join(staging, "pipe"))
+  Path(staging, "elsewhere").symlink_to(a.data_dir())
+  return SimpleNamespace(wait=lambda timeout=None: 0)
+shutil.rmtree(target, ignore_errors=True)
+with patch.object(a.subprocess, "Popen", side_effect=littered), patch.object(a.subprocess, "run"):
+  a.derive_file("derived", {**derive_recipe, "derive": dict(derive_recipe["derive"])}, derive_rt, derive_set)
+check("a derived folder keeps only the checked file", sorted(p.name for p in target.iterdir()) == ["model.basalt"] and Path(a.data_dir()).is_dir(),
+      repr(sorted(p.name for p in target.iterdir())))
+shutil.rmtree(target)
+
+# Page-cache eviction passes over a pipe or a link a killed conversion left, rather than blocking on it.
+killed = Path(a.data_dir(), "models", "killed", "f" * 16 + ".000000000000.derived.partial")
+killed.mkdir(parents=True)
+os.mkfifo(killed / "pipe")
+(killed / "link").symlink_to(a.data_dir())
+fabric = {}
+exec(a.FABRIC_SIDE, fabric)
+import signal
+signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError("drop_cache blocked")))
+signal.alarm(5)
+try:
+  fabric["drop_cache"](str(killed.parent), ".derived")
+  check("page-cache eviction passes over a pipe and a link a conversion left", True)
+except TimeoutError:
+  check("page-cache eviction passes over a pipe and a link a conversion left", False)
+finally:
+  signal.alarm(0)
+shutil.rmtree(killed.parent)
+
+# An output that is a link is never followed out of its folder, even to a file of the right bytes.
+outside = Path(a.data_dir(), "outside.basalt")
+outside.write_bytes(pack_bytes)
+def linked(argv, **kwargs):
+  staging = next(v.split(":")[0] for v in argv if v.endswith(":/derived"))
+  link = Path(staging, "model.basalt")
+  if not link.is_symlink():
+    link.symlink_to(outside)
+  return SimpleNamespace(wait=lambda timeout=None: 0)
+with patch.object(a.subprocess, "Popen", side_effect=linked), patch.object(a.subprocess, "run"):
+  raises("an output that links elsewhere fails the setup", lambda: a.derive_file("derived", derive_recipe, derive_rt, derive_set), "no regular file")
+check("a linked output is never kept", not target.exists() and not Path(str(target) + ".partial").exists() and outside.read_bytes() == pack_bytes)
+outside.unlink()
+
+# An interrupted conversion stops its container and starts over next time: its partial folder is never trusted.
+def interrupted(argv, **kwargs):
+  staging = next(v.split(":")[0] for v in argv if v.endswith(":/derived"))
+  Path(staging, "model.basalt.partial").write_bytes(b"half")
+  return SimpleNamespace(wait=MagicMock(side_effect=KeyboardInterrupt))
+with patch.object(a.subprocess, "Popen", side_effect=interrupted), patch.object(a.subprocess, "run") as podman:
+  try:
+    a.derive_file("derived", derive_recipe, derive_rt, derive_set)
+  except KeyboardInterrupt:
+    pass
+check("an interrupted conversion stops its container and leaves no partial folder",
+      ["podman", "rm", "-f", a.derive_name("derived")] in [call.args[0] for call in podman.call_args_list[1:]] and not Path(str(target) + ".partial").exists())
+Path(str(target) + ".partial").mkdir()
+Path(str(target) + ".partial", "model.basalt").write_bytes(pack_bytes[:-8])
+conversions.clear()
+with patch.object(a.subprocess, "Popen", side_effect=fake_conversion([pack_bytes[:-8], pack_bytes[-8:]])), patch.object(a.subprocess, "run"):
+  a.derive_file("derived", derive_recipe, derive_rt, derive_set)
+check("a conversion left half done starts over and completes", (target / "model.basalt").read_bytes() == pack_bytes and len(conversions) == 2)
+
+# Setup refuses a disk without room for the downloads and the file made from them, before fetching.
+derive_files = [{"dest": "gguf/w/model-00001-of-00002.gguf", "size": 30 * 2**30, "sha256": "1" * 64},
+                {"dest": "dflash2/model.safetensors", "size": 2**30, "sha256": "2" * 64}]
+big_recipe = {**derive_recipe, "derive": dict(derive_recipe["derive"], size=32 * 2**30)}
+with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=60 * 2**30)), patch.object(a.subprocess, "run"):
+  raises("a setup that converts needs room for its downloads and the converted file at once", lambda: a.conversion_need("derived", big_recipe, derive_rt, derive_files), "Need 63.0 GiB free")
+with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=70 * 2**30)), patch.object(a.subprocess, "run"):
+  check("the room a conversion needs counts what is missing and the file", a.conversion_need("derived", big_recipe, derive_rt, derive_files) == 63 * 2**30)
+# A --seed file on the same filesystem is adopted as a hard link, so it takes no room; one of another size does.
+seed_dir = Path(a.data_dir(), "seed")
+Path(seed_dir, "gguf/w").mkdir(parents=True, exist_ok=True)
+with open(seed_dir / "gguf/w/model-00001-of-00002.gguf", "wb") as handle:
+  handle.truncate(30 * 2**30)
+Path(seed_dir, "dflash2").mkdir(exist_ok=True)
+(seed_dir / "dflash2/model.safetensors").write_bytes(b"not the drafter")
+with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=70 * 2**30)), patch.object(a.subprocess, "run"):
+  check("a seeded file that can be hard-linked takes no room in the conversion's need",
+        a.conversion_need("derived", big_recipe, derive_rt, derive_files, str(seed_dir)) == 33 * 2**30)
+# A seed the kernel won't let this user link is copied, so it needs room like a download.
+with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=70 * 2**30)), patch.object(a.subprocess, "run"), \
+     patch.object(a.os, "geteuid", return_value=os.geteuid() + 1), patch.object(a.os, "access", return_value=False):
+  check("a seeded file this user can't hard-link needs room", a.conversion_need("derived", big_recipe, derive_rt, derive_files, str(seed_dir)) == 63 * 2**30)
+shutil.rmtree(seed_dir)
+# On a first setup the data directory doesn't exist yet; a seed on its filesystem still takes no room.
+fresh_data = Path(a.data_dir()).parent / "fresh-data"
+fresh_seed = Path(a.data_dir()).parent / "fresh-seed"
+Path(fresh_seed, "gguf/w").mkdir(parents=True)
+with open(fresh_seed / "gguf/w/model-00001-of-00002.gguf", "wb") as handle:
+  handle.truncate(30 * 2**30)
+with patch.object(a, "data_dir", return_value=str(fresh_data)), patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=70 * 2**30)), \
+     patch.object(a.subprocess, "run"):
+  check("a first setup counts a linkable seed as taking no room", a.conversion_need("derived", big_recipe, derive_rt, derive_files, str(fresh_seed)) == 33 * 2**30)
+shutil.rmtree(fresh_data, ignore_errors=True)
+shutil.rmtree(fresh_seed)
+
+# A conversion stopped by SIGTERM, a reboot or the OOM killer leaves its partial folder; the next
+# setup counts its space as free, deleting it and stopping any container left before it measures.
+big_folder = a.derived_folder(big_recipe, derive_rt, a.fileset_id(derive_files))
+leftover = Path(a.data_dir(), "models", "derived", big_folder + ".partial")
+leftover.mkdir(parents=True)
+(leftover / "model.basalt").write_bytes(b"half")
+stale = Path(a.data_dir(), "models", "derived", big_folder)
+stale.mkdir()
+(stale / "model.basalt").write_bytes(b"wrong size")
+measured = []
+with patch.object(a.shutil, "disk_usage", side_effect=lambda path: measured.append(leftover.exists() or stale.exists()) or SimpleNamespace(free=70 * 2**30)), \
+     patch.object(a.subprocess, "run") as podman:
+  a.conversion_need("derived", big_recipe, derive_rt, derive_files)
+check("a setup clears what a killed conversion left before measuring the disk",
+      measured == [False] and podman.call_args_list[0].args[0] == ["podman", "rm", "-f", a.derive_name("derived")], repr(measured))
+check("nothing to convert needs no room", a.conversion_need("derived", recipe, runtime, derive_files) == 0)
+
+# The server reads the derived file from its folder, mounted read-only beside the file set.
+derive_unit = a.render_container("derived", derive_recipe, derive_rt, variant, {}, gpu, derive_set)
+check("a derived recipe's unit mounts its folder read-only at /derived",
+      f"models/derived/{folder}:/derived:ro" in derive_unit and f"models/derived/{derive_set}:/models:ro" in derive_unit, derive_unit)
+check("a derived recipe's server loads the derived file", '"--model" "/derived/model.basalt"' in derive_unit)
+
+# An update derives anew when what makes the file changes, and only the current folder stays after.
+derive_manifest = {"recipe_id": "derived", "recipe": derive_recipe, "runtime": derive_rt, "image": derive_rt["image"], "gpu": gpu["family"],
+                   "variant": variant, "roles": {}, "fileset": derive_set, "derived": folder}
+def derive_change(new_recipe, new_runtime):
+  catalog = SimpleNamespace(recipes={"derived": new_recipe}, runtimes={"server": new_runtime})
+  with patch.object(a, "choose_gpu", return_value=gpu), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "update_sizes", return_value={}):
+    return a.pending_update(derive_manifest, catalog, profile)
+check("an unchanged derived setup has no update", derive_change(derive_recipe, derive_rt) is None)
+check("a new expected hash is an update of the weights", (derive_change({**derive_recipe, "derive": dict(derive_recipe["derive"], sha256="0" * 64)}, derive_rt) or {}).get("weights"))
+check("a changed conversion is an update of the weights",
+      (derive_change(derive_recipe, dict(derive_rt, derive={"pack": dict(derive_rt["derive"]["pack"], steps=derive_rt["derive"]["pack"]["steps"] + [["check", "@output@"]])})) or {}).get("weights"))
+check("a new converter image is an update", (derive_change(derive_recipe, dict(derive_rt, image="registry.example/test/server@sha256:" + "9" * 64)) or {}).get("image"))
+check("an update that derives again counts the file it makes",
+      (derive_change(derive_recipe, dict(derive_rt, image="registry.example/test/server@sha256:" + "9" * 64)) or {}).get("convert_bytes") == len(pack_bytes))
+check("an update that derives nothing again counts nothing to convert",
+      (derive_change({**derive_recipe, "reasoning_efforts": ["high"]}, derive_rt) or {}).get("convert_bytes") == 0)
+models_dir = Path(a.data_dir(), "models", "derived")
+for name in (f"{derive_set}.{'0' * 12}.derived", f"{derive_set}.{'1' * 12}.derived.partial", "e" * 16):
+  (models_dir / name).mkdir(exist_ok=True)
+with patch.object(a, "load_model", return_value=derive_manifest):
+  a.prune_filesets("derived", derive_set)
+check("pruning keeps the file set and its current derived folder only", sorted(p.name for p in models_dir.iterdir()) == sorted([derive_set, folder]), repr(sorted(p.name for p in models_dir.iterdir())))
+
+# A running derived model's server reads its converted file only, so the downloads it was made from
+# leave the page cache the conversion filled; another running model's weights stay.
+source_record = {"dest": "gguf/w/model-00001-of-00002.gguf", "size": 4, "sha256": "3" * 64}
+other_record = {"dest": "other.gguf", "size": 4, "sha256": "4" * 64}
+for record in (source_record, other_record):
+  Path(a.blob_path(record)).parent.mkdir(parents=True, exist_ok=True)
+  Path(a.blob_path(record)).write_bytes(b"blob")
+manifests = {"derived": {**derive_manifest, "files": [source_record]}, "other": {"files": [other_record]}}
+dropped = []
+def fadvise(fd, offset, length, advice):
+  dropped.append(os.readlink(f"/proc/self/fd/{fd}"))
+with patch.object(a, "running_models", return_value={"derived", "other"}), patch.object(a, "load_model", side_effect=manifests.get), \
+     patch.object(a.os, "posix_fadvise", side_effect=fadvise):
+  a.evict_idle_weights(keep=["derived"])
+check("a running derived model's downloads leave the page cache and another model's weights stay",
+      a.blob_path(source_record) in dropped and a.blob_path(other_record) not in dropped, repr(dropped))
+for record in (source_record, other_record):
+  os.unlink(a.blob_path(record))
+
+# Remove stops a conversion a cancelled setup left running, then deletes the derived file with the rest.
+a.begin_installing("derived", derive_recipe)
+with patch.object(a, "systemctl"), patch.object(a, "stop_setup_process"), patch.object(a, "stop_unit"), patch.object(a, "write_status"), \
+     patch.object(a, "refresh_list_cache"), patch.object(a, "write_unit_files"), patch.object(a, "pair_remove"), patch.object(a.subprocess, "run") as podman:
+  check("remove of a setup that was converting succeeds", a.cmd_remove(["derived"]) == 0)
+check("remove stops the conversion container by name", ["podman", "rm", "-f", a.derive_name("derived")] in [call.args[0] for call in podman.call_args_list])
+check("remove deletes the derived file", not models_dir.exists())
+# An update's setup killed mid-conversion leaves no installing record, so remove stops the container by the manifest.
+with patch.object(a, "load_model", return_value=derive_manifest), patch.object(a, "systemctl"), patch.object(a, "stop_unit"), patch.object(a, "write_status"), \
+     patch.object(a, "refresh_list_cache"), patch.object(a, "write_unit_files"), patch.object(a, "pair_remove"), patch.object(a, "_remove_files", return_value=(0, 0)), \
+     patch.object(a.subprocess, "run") as podman:
+  a.cmd_remove(["derived"])
+check("remove stops a conversion an installed derived model's update left running",
+      ["podman", "rm", "-f", a.derive_name("derived")] in [call.args[0] for call in podman.call_args_list])
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]):
   check("no pair without a record of one", "pair" not in a.machine_profile())
   Path(a.pair_path()).parent.mkdir(parents=True, exist_ok=True)

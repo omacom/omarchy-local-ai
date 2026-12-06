@@ -1,0 +1,55 @@
+recipe = "qwen4-35b-a3b-basalt-ada-cuda-x86"
+measured_at = "2026-12-06"
+image = "localhost/basalt-ada-cuda-x86@sha256:32fe3680efb1a1bd2ce25a6f34b6baf6678902012093007788a64b2db6b5c549"
+ctx = 262144
+load_seconds = 14.0
+fileset = "38280fa2444742f6"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 14.7
+min_available_during_bench_gib = 41.7
+total_gib = 62.4
+peak_gpu_gib = 19.9
+
+[short]
+prompt_tokens = 52
+completion_tokens = 139
+ttft_s = 0.08
+prefill_tok_s = 617.7
+decode_tok_s = 308.7
+total_s = 0.53
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 3.09
+prefill_tok_s = 10249.6
+decode_tok_s = 278.4
+total_s = 4.93
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 0.33
+prefill_tok_s = 6959.8
+decode_tok_s = 521.9
+total_s = 1.31
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
+revision = "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"

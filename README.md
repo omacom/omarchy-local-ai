@@ -23,7 +23,7 @@ The engine reads the catalog beside `agent_local.py`, following the installed en
 
 - `catalog.toml` — the catalog schema.
 - `best.toml` — ordered recommendations per hardware class: text recipes for the agents, and image, video, music and voice models beside them.
-- `recipes/<id>.toml` — kind (`text`, `image`, `video`, `music` or `voice`), runtime, pinned Hugging Face artifacts, measured context variants, memory peaks and sampling defaults.
+- `recipes/<id>.toml` — kind (`text`, `image`, `video`, `music` or `voice`), runtime, pinned Hugging Face artifacts (or the public files a model is converted from on the machine, and what the conversion must produce), measured context variants, memory peaks and sampling defaults.
 - `runtimes/<id>.toml` — image pinned by digest, the GPUs it works on (`gpus`), input mappings, health probe, post-start check (`api`) and allowlisted run options.
 - `reviews/` — license and behavior reviews for third-party image digests.
 - `measurements/` — speed and memory per chip, which `best.toml` recommends by.
@@ -32,14 +32,14 @@ The engine reads the catalog beside `agent_local.py`, following the installed en
 
 ## Add a recipe
 
-1. Add a recipe and any runtime/review it requires, or add a measured chip to an existing recipe. Every machine whose GPU the runtime lists in `gpus` and that has the memory for a variant is offered the recipe; `best.toml` decides which machines it is recommended to, and needs a measurement for each GPU class it recommends it on. A bigger machine of the same GPU inherits a smaller class's recommendations unless its own class lists something else.
+1. Add a recipe and any runtime/review it requires, or add a measured chip to an existing recipe. A runtime that reads a format nobody publishes may declare conversions (`[derive.<name>]`), and its recipes then name the public files and the file made from them, with its sha256 and size, in a `[derive]` table (docs/engine.md, Derived files). Every machine whose GPU the runtime lists in `gpus` and that has the memory for a variant is offered the recipe; `best.toml` decides which machines it is recommended to, and needs a measurement for each GPU class it recommends it on. A bigger machine of the same GPU inherits a smaller class's recommendations unless its own class lists something else.
 2. Run `./omarchy-local-ai validate .`, then `./omarchy-local-ai use <id>` on the target hardware.
 3. Run `./tools/bench <id> --output measurements/<id>-<gpu>.toml` and reference the measurement in the recipe.
 4. Submit the recipe, review and measurement together. CI validates the catalog online and runs engine tests. Merging catalog changes grants software publication authority within the engine's security boundary.
 
 ## Build a runtime image
 
-A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `gufo`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small` and `basalt-cuda-x86`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:
+A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `gufo`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small`, `basalt-cuda-x86` and `basalt-ada-cuda-x86`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:
 
 1. Change the pinned `COMMIT` and its `BUILD` tag, or the base digest, in `images/llamacpp/Containerfile`, in a pull request. CI builds every image a pull request changes, to check it.
 2. Merging it publishes the image: `.github/workflows/images.yml` pushes `ghcr.io/omacom/omarchy-local-ai/llamacpp:<version>-<run>` and puts the digest to pin in the run's summary. Run the workflow by hand, naming the image, to rebuild without a change, for the distribution's newer packages.

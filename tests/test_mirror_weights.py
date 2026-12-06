@@ -88,6 +88,11 @@ class TestMirrorWeights(unittest.TestCase):
       self.assertEqual(len(mm_urls), 1)
       self.assertTrue(mm_urls[0].startswith("https://huggingface.co/"))
 
+      # Nor is a file whose license is none stated: nothing grants the mirror the right.
+      unlicensed = a.weight_urls({**rec_ok, "license": "none stated"})
+      self.assertEqual(len(unlicensed), 1)
+      self.assertTrue(unlicensed[0].startswith("https://huggingface.co/"))
+
   def test_download_mirror_failover_no_token_leak_and_range_validation(self):
     payload = b"hello-weight-payload-" * 200
     sha = hashlib.sha256(payload).hexdigest()
