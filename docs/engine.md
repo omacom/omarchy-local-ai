@@ -126,6 +126,12 @@ flag for a retry. Autostart cannot be enabled before that first checked start.
 models. Image models are set up, started and stopped like any other, but never become `last`,
 the agents' default or an overlay, pi provider or tailnet share.
 
+Each model unit sets `TimeoutStopSec=30s`. Without it the unit takes the user manager's default,
+which Omarchy lowers to 2s: less than a server needs to release its memory, so a stop would time
+out and be recorded as a failure. The stop is `podman rm`, which waits Podman's own stop timeout, 10s
+by default, between SIGTERM and SIGKILL, and 30s holds that and the container's removal. `refresh`
+and `start` add the timeout to units an older engine wrote, and leave alone one a unit already sets.
+
 A model that failed to start, or stopped on its own, keeps its reason as its `error` until its
 next start. `dismiss <recipe>` forgets it sooner, and resets the failed unit: the panel runs it
 once the model's logs have been opened, so an error that has been read leaves the model's line.
