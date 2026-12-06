@@ -52,6 +52,7 @@ jobs:
           declare -A runner=(
             [llamacpp]=ubuntu-latest [llamacpp-inkling2]=ubuntu-latest [gufo]=ubuntu-latest [gufo-ds41]=ubuntu-latest [sdcpp]=ubuntu-latest [acestep]=ubuntu-latest [stable-audio-3-vulkan]=ubuntu-latest
             [stable-audio-3]="ubuntu-latest ubuntu-24.04-arm"
+            [exl3-tabby]=ubuntu-latest
             [sdcpp-cuda-x86]=ubuntu-latest [acestep-cuda-x86]=ubuntu-latest [llamacpp-cuda-x86]=ubuntu-latest [basalt-cuda-x86]=ubuntu-latest
             [sdcpp-cuda]=ubuntu-24.04-arm [acestep-cuda]=ubuntu-24.04-arm [stable-audio-3-cuda]=ubuntu-24.04-arm [llamacpp-cuda]=ubuntu-24.04-arm [tensorfold]=ubuntu-24.04-arm
             [tensorfold-dsv41]=ubuntu-24.04-arm [tensorfold-glm53]=ubuntu-24.04-arm [tensorfold-nemotron-bolt]=ubuntu-24.04-arm [llamacpp-hy4]=ubuntu-24.04-arm [inkling2-exl3]=ubuntu-24.04-arm [tensorfold-inkling2]=ubuntu-24.04-arm [tensorfold-inkling2-small]=ubuntu-24.04-arm
@@ -59,6 +60,7 @@ jobs:
           declare -A check=(
             [llamacpp]="llama-server --version" [llamacpp-inkling2]="llama-server --version" [gufo]="gufo --version && command -v serve caddy" [gufo-ds41]="gufo --version && gufo diagnose --section extensions --json | grep -q deepseek41 && command -v serve caddy" [sdcpp]="command -v sd-server" [acestep]="command -v ace-server" [stable-audio-3-vulkan]="command -v sa3-server && sa3-server --help >/dev/null 2>&1"
             [stable-audio-3]="command -v sa3-server && sa3-server --help >/dev/null && python3 -c 'import ai_edge_litert, numpy, sentencepiece' && command -v lame"
+            [exl3-tabby]="command -v serve && cd /opt/tabby && python3 main.py --help >/dev/null && python3 -c 'import torch, exllamav3, exllamav3_ext'"
             [sdcpp-cuda-x86]="command -v sd-server && ! ldd /usr/bin/sd-server | grep 'not found' | grep -qv 'libcuda\.so\.1'" [acestep-cuda-x86]="command -v ace-server && ! ldd /usr/bin/ace-server | grep 'not found' | grep -qv 'libcuda\.so\.1'"
             [llamacpp-cuda-x86]="llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\.so\.1'"
             [basalt-cuda-x86]="basalt --version && command -v basalt-serve basalt-ready && /opt/basalt/.venv/bin/python -c 'import numpy, jinja2, regex, yaml, PIL, pypdf, psutil' && ! ldd /opt/basalt/bin/basalt /opt/basalt/bin/basalt-vision | grep 'not found' | grep -qv 'libcuda\.so\.1'"

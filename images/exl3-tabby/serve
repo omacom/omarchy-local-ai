@@ -1,0 +1,60 @@
+#!/bin/bash
+# TabbyAPI for omarchy-local-ai. The key moves from TABBY_API_KEY into api_tokens.yml on /tmp beside an admin key
+# nobody is given, so loading, unloading and downloading models stay closed; /v1/models lists the recipe id, as a
+# "dummy" name ahead of the loaded model's folder; and the settings that guard the key and the network come last, where
+# they win.
+set -euo pipefail
+
+model= alias= ctx= cache_size= args=()
+while (($#)); do
+  case $1 in
+    --model) model=$2; shift 2 ;;
+    --alias) alias=$2; shift 2 ;;
+    --max-seq-len) ctx=$2; args+=("$1" "$2"); shift 2 ;;
+    --max-seq-len=*) ctx=${1#*=}; args+=("$1"); shift ;;
+    --cache-size|--cache-size=*) cache_size=set; args+=("$1"); shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+# TabbyAPI sizes the K/V cache for 65,536 tokens whatever the context unless told; size it for the context instead.
+[[ -n $ctx && -z $cache_size ]] && args+=(--cache-size "$ctx")
+[[ -n ${TABBY_API_KEY:-} ]] || { echo "serve: TABBY_API_KEY is empty" >&2; exit 2; }
+# TabbyAPI's parser takes abbreviations (--log-req means --log-requests) and bare subcommands such as download, either
+# of which would step around the runtime's reserved flags: take only its options spelled out in full, each with a value.
+python3 - "${args[@]}" <<'PY'
+import sys
+sys.path.insert(0, "/opt/tabby")
+from common.args import init_argparser
+options = {s: a.nargs for a in init_argparser()._actions for s in a.option_strings if s.startswith("--") and a.nargs != 0}
+args, i = sys.argv[1:], 0
+while i < len(args):
+  flag, has_value = args[i].split("=", 1)[0], "=" in args[i]
+  if flag not in options:
+    sys.exit(f"serve: {args[i]!r} is not one of TabbyAPI's options spelled out in full")
+  i += 1
+  # One value, or one or more for a list option: a word past them would reach argparse as a subcommand.
+  values = int(has_value)
+  while i < len(args) and not args[i].startswith("-") and (values == 0 or (options[flag] == "+" and not has_value)):
+    i += 1
+    values += 1
+  if not values:
+    sys.exit(f"serve: {flag} needs a value")
+PY
+[[ -d $model && $alias =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "serve: needs --model DIR and --alias NAME" >&2; exit 2; }
+
+work=/tmp/tabby
+mkdir -p "$work/home"
+# The root is read-only: Triton's compiled kernels and every other cache go to the /tmp tmpfs, rebuilt each start.
+export HOME=$work/home XDG_CACHE_HOME=$work/home/.cache TRITON_CACHE_DIR=$work/home/.triton
+umask 077
+# JSON is YAML, and json.dumps quotes whatever the key holds.
+ADMIN_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))') python3 -c \
+  'import json, os, sys; open(sys.argv[1], "w").write(json.dumps({"api_key": os.environ["TABBY_API_KEY"], "admin_key": os.environ["ADMIN_KEY"]}))' \
+  "$work/api_tokens.yml"
+unset TABBY_API_KEY OMARCHY_LOCAL_KEY
+
+cd "$work"
+exec python3 /opt/tabby/main.py "${args[@]}" \
+  --model-dir "$(dirname "$model")" --model-name "$(basename "$model")" --inline-model-loading false \
+  --use-dummy-models true --dummy-model-names "$alias" \
+  --disable-auth false --log-auth-keys false --log-prompt false --disable-fetch-requests true --web-ui false

@@ -1,0 +1,51 @@
+recipe = "qwen4-35b-a3b-exl3-tabby"
+measured_at = "2026-12-06"
+image = "localhost/exl3-tabby@sha256:35b62f6b2513701eb9d60a879bc899dcab217b484b61454d92593446de016ec6"
+ctx = 262144
+load_seconds = 39.0
+fileset = "d34da5cf7c00119b"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 5.7
+min_available_during_bench_gib = 49.1
+total_gib = 62.4
+peak_gpu_gib = 10.7
+
+[short]
+prompt_tokens = 52
+completion_tokens = 102
+ttft_s = 3.62
+prefill_tok_s = 14.3
+decode_tok_s = 136.2
+total_s = 4.37
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 14.39
+prefill_tok_s = 2203.8
+decode_tok_s = 141.0
+total_s = 18.02
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 6.45
+prefill_tok_s = 359.4
+decode_tok_s = 140.2
+total_s = 10.09
+
+[[artifacts]]
+repo = "turboderp/Qwen4-35B-A3B-exl3"
+revision = "c52321e74440d691334aa09a916e19e027138423"

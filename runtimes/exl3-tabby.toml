@@ -1,0 +1,27 @@
+# TabbyAPI (theroyallab/tabbyAPI at 5a9afb1, no patches), the OpenAI-compatible server for exllamav3 v1.7.0, built by
+# Omacom from images/exl3-tabby for x86_64 discrete cards. EXL3 models are 2 to 8 bits a weight, and exllamav3 can keep
+# a share of a mixture of experts' routed experts in RAM, computed by the CPU, which is what fits a 35B model onto a
+# 12 GB card. Streaming, reasoning, tool calls, images and MTP drafting are TabbyAPI's own.
+# serve moves the key from TABBY_API_KEY into api_tokens.yml on /tmp beside an admin key nobody is given, so the
+# routes that load, unload or download models stay shut, and lists the recipe id in /v1/models; /health answers only
+# once the model has loaded, because TabbyAPI loads it before it listens. Fetching images by URL and the web UI are off.
+image = "localhost/exl3-tabby@sha256:a57478e6fc3d8c56a122a9b43d7bad50783768aea4e55aee86cce7938c23f154"
+tier = "third-party"
+review = "reviews/exl3-tabby-a57478e6fc3d.toml"
+port = 5000
+command = ["serve", "--host", "0.0.0.0", "--port", "5000"]
+health = { probe = ["curl", "-fsS", "--max-time", "4", "-o", "/dev/null", "http://127.0.0.1:5000/health"] }
+# exllamav3 hands work to the CPU's share of the experts through a 67 MiB segment in /dev/shm.
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp", shm_size_gib = 1 }
+# Upstream's wheel carries kernels for compute 7.5, 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, with 12.0's PTX for what comes after.
+gpus = ["nvidia-discrete"]
+compute_caps = ["8.6", "8.9", "12.0+"]
+# The key and the routes it guards, where it listens and who may call it, which model and drafter it loads and from
+# where, request and prompt logging, files it writes beyond /tmp, fetches by URL, telemetry, and the web UI.
+reserved = ["--config", "--host", "--port", "--disable-auth", "--allowed-origins", "--disable-fetch-requests", "--send-tracebacks", "--api-servers", "--enable-metrics", "--web-ui", "--log-prompt", "--log-generation-params", "--log-requests", "--log-auth-keys", "--log-chat-completion-requests", "--model-dir", "--model-name", "--inline-model-loading", "--use-dummy-models", "--dummy-model-names", "--use-as-default", "--draft-model-dir", "--draft-model-name", "--lora-dir", "--loras", "--embedding-model-dir", "--embedding-model-name", "--embeddings-device", "--disk-cache-dir", "--seqlog", "--seqlog-server-url", "--seqlog-api-key", "--unsafe-launch", "--realtime-process-priority", "TABBY_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--max-seq-len" }
+alias = { arg = "--alias" }
+key = { env = "TABBY_API_KEY" }

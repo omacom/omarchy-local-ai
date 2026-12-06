@@ -1,0 +1,66 @@
+# TabbyAPI, the OpenAI-compatible server for exllamav3, on exllamav3 v1.7.0 (the first release that loads Qwen4), as
+# runtimes/exl3-tabby.toml runs it, published as ghcr.io/omacom/omarchy-local-ai/exl3-tabby for x86_64 discrete cards.
+# Both at pinned commits without patches, on PyTorch cu132 and Ubuntu 24.04's Python 3.12; exllamav3 is upstream's own
+# release wheel, with kernels for compute 7.5, 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0, and PTX for 12.0.
+#
+#   podman build --format docker -t exl3-tabby images/exl3-tabby
+
+# ubuntu:24.04 for amd64
+ARG UBUNTU=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+# TabbyAPI's commit, which tags the published image.
+ARG COMMIT=5a9afb1620734c22aeb46af86cdd6642ea7fa970
+ARG EXLLAMAV3=v1.7.0
+
+FROM ${UBUNTU} AS tabby
+ARG COMMIT
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && git init --quiet /opt/tabby \
+ && git -C /opt/tabby fetch --quiet --depth 1 https://github.com/theroyallab/tabbyAPI "$COMMIT" \
+ && git -C /opt/tabby checkout --quiet FETCH_HEAD \
+ && rm -rf /opt/tabby/.git /opt/tabby/docker /opt/tabby/.github
+
+# Upstream's wheel for torch 2.12 cu132 and Python 3.12, checked by the SHA-256 its release lists.
+FROM ${UBUNTU} AS build
+ARG EXLLAMAV3
+ARG EXL3_WHEEL_SHA256=4ff039e6f66191bd4035b9afe932d4ff1d9f35f93521d07c8407849cb19c56b9
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+COPY requirements.lock /tmp/requirements.lock
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: \
+      --extra-index-url https://download.pytorch.org/whl/cu132 -r /tmp/requirements.lock \
+ && wheel="exllamav3-${EXLLAMAV3#v}+cu132.torch2.12.0-cp312-cp312-linux_x86_64.whl" \
+ && curl -fsSLo "/tmp/$wheel" "https://github.com/turboderp-org/exllamav3/releases/download/${EXLLAMAV3}/$(echo "$wheel" | sed 's/+/%2B/')" \
+ && echo "${EXL3_WHEEL_SHA256}  /tmp/$wheel" | sha256sum -c - \
+ && /opt/venv/bin/pip install --no-cache-dir --no-deps "/tmp/$wheel" \
+ && rm "/tmp/$wheel"
+
+RUN /opt/venv/bin/pip uninstall -y pip \
+ && rm -rf /opt/venv/lib/python*/site-packages/torch/include \
+           /opt/venv/lib/python*/site-packages/torch/share \
+           /opt/venv/lib/python*/site-packages/torch/test \
+           /opt/venv/lib/python*/site-packages/nvidia/*/include \
+ && find /opt/venv -type d -name __pycache__ -exec rm -rf {} + \
+ && find /opt/venv -name '*.a' -delete
+
+FROM ${UBUNTU}
+ENV DEBIAN_FRONTEND=noninteractive
+# gcc and the Python headers: Triton compiles its small launcher stubs at first use.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev libstdc++6 libgomp1 python3 python3-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/venv /opt/venv
+COPY --from=tabby /opt/tabby /opt/tabby
+COPY serve /usr/bin/serve
+ENV PATH=/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PYTHONDONTWRITEBYTECODE=1
+RUN python3 -c "import os, shutil, sysconfig, torch, triton, exllamav3, fastapi, uvicorn, llguidance; from exllamav3.version import __version__ as v; assert shutil.which('gcc') and os.path.exists(os.path.join(sysconfig.get_path('include'), 'Python.h')); print('torch', torch.__version__, 'triton', triton.__version__, 'exllamav3', v, 'archs', torch.cuda.get_arch_list())" \
+ && cd /opt/tabby && python3 main.py --help >/dev/null
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai" \
+      org.opencontainers.image.description="TabbyAPI on exllamav3 for EXL3 models, for omarchy-local-ai" \
+      org.opencontainers.image.licenses="AGPL-3.0-only AND MIT"
+ENTRYPOINT []
+CMD ["serve"]

@@ -1,0 +1,45 @@
+name = "Qwen4 35B-A3B"
+runtime = "exl3-tabby"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower.
+input = ["text", "image"]
+# Qwen's chat template takes xhigh, high and low (and off).
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/qwen4-35b-a3b-exl3-tabby-rtx4090.toml"
+
+# turboderp's own EXL3 quantization of Qwen's BF16 checkpoint, made by exllamav3's quantizer and so read by any
+# exllamav3 that knows Qwen4: 2.17 bits a weight on average, the head at 3, and the n-gram table at 8, which stays on
+# disk and is read a few rows a token. The repository's Python files are left out: neither exllamav3 nor TabbyAPI runs
+# a model's own code.
+[[artifacts]]
+repo = "turboderp/Qwen4-35B-A3B-exl3"
+revision = "c52321e74440d691334aa09a916e19e027138423"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "*.jinja"]
+dest = "model"
+model = "."
+
+# For 12 GB cards. The routed experts that do not fit, 96 of each layer's 256, stay in RAM and the CPU computes them,
+# the vision tower waits in RAM until a picture arrives, the token embeddings are read from disk, and the K/V cache is
+# 4-bit. Measured on an RTX 4090 desktop (Ryzen 9 7950X, DDR5) with 11.7 GiB held by another process, leaving 11.2 GiB
+# free beside the desktop that card also drives: 10.7 GiB VRAM peak and about 10 GiB of the unit's own RAM, decoding
+# 136 tok/s on a short prompt, 141 after a 31.7K-token prompt read at 2,204 tok/s, and 140 on a code edit. Short and
+# mid-length prompts are slow to start: 3.6 s to the first token on a 52-token one, 6.5 s on the 2.3K-token edit. In a
+# separate run the full window held: a 209K-token prompt read at 2,050 tok/s, decoding at 128 after it. A third of the
+# experts run on the CPU, so a smaller CPU or slower RAM, as much as a card with less bandwidth, decodes slower; the
+# CPU's share has an AVX2 path for CPUs without AVX-512. The MTP drafter does not fit beside it.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 11
+peak_gpu_gib = 11
+
+# Qwen's recommended thinking-mode defaults, from the checkpoint's generation_config.json; Qwen4's tool-call format; and
+# the placement above, with prompts read 512 tokens a chunk to keep the working buffers small.
+[server]
+args = ["--use-generation-config", "true", "--tool-format", "qwen3_coder", "--vision", "true", "--vision-offload", "true",
+        "--embed-stream-from-disk", "true", "--cache-mode", "4,4", "--cpu-moe-split-experts", "96", "--chunk-size", "512",
+        "--draft-mode", "disabled"]
