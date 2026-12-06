@@ -579,6 +579,46 @@ check("a runtime's gpus must be vendors or GPU classes its devices reach",
       and any("can't be reached" in e for e in a.validate_runtime("server", dict(runtime, gpus=["amd"], run={"devices": []}))))
 check("GPU peak exceeding capacity does not fit", not a.fits(dict(variant, peak_gpu_gib=49), profile, gpu)[0])
 check("RAM fit preserves desktop reserve", not a.fits(dict(variant, peak_ram_gib=57), profile, gpu)[0])
+check("shortfall GiB formatting never rounds up to or past the required threshold",
+      a.fmt_short_gib(7.96, 8) == "7.96"
+      and a.fmt_short_gib(7.98, 8) == "7.98"
+      and a.fmt_short_gib(7.999, 8) == "7.99"
+      and a.fmt_short_gib(7.4, 8) == "7.4"
+      and a.fmt_short_gib(8.5, 8) == "8.5"
+      and a.fmt_short_gib(15.96, 16) == "15.96")
+near_8gb_gpu = {"vendor": "nvidia", "family": "nvidia-rtx5070-laptop", "memory_gib": 7.96, "max_memory_gib": 7.96, "unified": False}
+check("fits shortfall reason does not round 7.96 GiB up to 8.0",
+      a.fits({"peak_ram_gib": 4, "peak_gpu_gib": 8}, profile, near_8gb_gpu) == (False, "needs 8 GiB GPU-addressable memory, this GPU has 7.96")
+      and a.fits({"peak_ram_gib": 8, "peak_gpu_gib": 4}, dict(profile, ram_gib=15.96), dict(gpu, memory_gib=16, max_memory_gib=16))
+          == (False, f"needs 8 GiB RAM plus {a.RESERVE_GIB} GiB for the desktop, this machine has 15.96"))
+check("gpu_short_error does not round a near-threshold GPU limit up to the model's need",
+      "7.96 GiB" in str(a.gpu_short_error({"peak_ram_gib": 4, "peak_gpu_gib": 8}, near_8gb_gpu)))
+with patch.object(a, "gpu_memory_pending", return_value=True):
+  check("gpu_short_error pending-reboot message does not round 7.96 GiB up to 8.0",
+        "7.96 GiB" in str(a.gpu_short_error({"peak_ram_gib": 8, "peak_gpu_gib": 8}, dict(near_8gb_gpu, unified=True))))
+with patch.object(a, "meminfo", return_value={"MemTotal": 16 * 2**30}), \
+     patch.object(a, "_read", return_value="0"), \
+     patch.object(a, "pending_pages_limit", return_value=0), \
+     patch.object(a.shutil, "which", return_value=None):
+  raises("raise_gpu_memory shortfall does not round 7.96 GiB up to 8.0",
+         lambda: a.raise_gpu_memory({"peak_ram_gib": 8, "peak_gpu_gib": 8}, {"vendor": "amd", "family": "amd-strix-point", "memory_gib": 7.96, "max_memory_gib": 10.0, "unified": True}),
+         "map 7.96.")
+with patch.object(a, "meminfo", return_value={"MemTotal": int(31.94 * 2**30)}), \
+     patch.object(a, "_read", return_value=str(int(24 * 2**30 // a.os.sysconf("SC_PAGE_SIZE")))):
+  raises("raise_gpu_memory already-mapped message avoids printing identical rounded numbers",
+         lambda: a.raise_gpu_memory({"peak_ram_gib": 24, "peak_gpu_gib": 24}, {"vendor": "amd", "family": "amd-strix-point", "memory_gib": 23.92, "max_memory_gib": 24.0, "unified": True}),
+         "map 23.94 GiB, but it addresses 23.92")
+with patch.object(a, "free_memory", return_value=(20.0, 7.96)), patch.object(a, "top_memory_users", return_value="app (1 GiB)"), patch.object(a.time, "sleep"):
+  raises("check_headroom GPU shortfall does not round 7.96 GiB up to 8.0",
+         lambda: a.check_headroom({"peak_ram_gib": 4, "peak_gpu_gib": 8}, dict(gpu, memory_gib=8.0)),
+         "and 7.96 GiB GPU are free.")
+with patch.object(a, "free_memory", return_value=(12.96, 20.0)), \
+     patch.object(a, "_uma_vram_free_gib", return_value=5.0), \
+     patch.object(a, "top_memory_users", return_value="app (1 GiB)"), \
+     patch.object(a.time, "sleep"):
+  raises("check_headroom UMA host-RAM shortfall does not round 7.96 GiB up to 8.0",
+         lambda: a.check_headroom({"peak_ram_gib": 10, "peak_gpu_gib": 2}, dict(gpu, vendor="amd", unified=True, vram_gib=5.0, memory_gib=24.0)),
+         "needs 8 GiB host RAM outside UMA VRAM; 7.96 GiB host RAM is free.")
 with patch.object(a, "free_memory", return_value=(1, 1)), patch.object(a, "top_memory_users", return_value="browser (12 GiB), editor (4 GiB)"), patch.object(a.time, "sleep"):
   raises("headroom failure lists largest memory users", lambda: a.check_headroom(variant, gpu), "browser (12 GiB), editor (4 GiB)")
 
@@ -1420,7 +1460,22 @@ check("a failed first paired start still shows rank 1's log", "rank1 failed" in 
 os.unlink(a.installing_path("crashy"))
 
 # The default root must work without an Omarchy checkout or a catalog override.
-check("installed catalog loads and validates from the engine directory", not a.load_catalog().errors() and a.load_catalog().root == os.environ["ENGINE_ROOT"])
+installed_catalog = a.load_catalog()
+check("installed catalog loads and validates from the engine directory", not installed_catalog.errors() and installed_catalog.root == os.environ["ENGINE_ROOT"])
+nv8 = {"vendor": "nvidia", "family": "nvidia-rtx5070-laptop", "memory_gib": 7.96, "max_memory_gib": 7.96, "vram_gib": 7.96, "vram_class": 8, "unified": False, "compute_cap": "12.0"}
+amd8 = {"vendor": "amd", "family": "amd-gfx1012", "memory_gib": 7.98, "max_memory_gib": 7.98, "vram_gib": 7.98, "vram_class": 8, "unified": False}
+apu32 = {"vendor": "amd", "family": "amd-strix-point", "memory_gib": 16.0, "max_memory_gib": 23.0, "vram_gib": 0.5, "unified": True}
+apu16 = {"vendor": "amd", "family": "amd-strix-point", "memory_gib": 7.5, "max_memory_gib": 7.5, "vram_gib": 0.5, "unified": True}
+nv8_fit = a.compatibility(installed_catalog, "ace-step-1.5-turbo-acestep-cuda-x86", {"platform": "x86", "ram_gib": 32, "ram_class": 32, "gpus": [nv8]}, nv8)
+amd8_fit = a.compatibility(installed_catalog, "ace-step-1.5-turbo-acestep", {"platform": "x86", "ram_gib": 32, "ram_class": 32, "gpus": [amd8]}, amd8)
+apu32_fit = a.compatibility(installed_catalog, "ace-step-1.5-turbo-acestep", {"platform": "x86", "ram_gib": 31, "ram_class": 32, "gpus": [apu32]}, apu32)
+apu16_fit = a.compatibility(installed_catalog, "ace-step-1.5-turbo-acestep", {"platform": "x86", "ram_gib": 15.5, "ram_class": 16, "gpus": [apu16]}, apu16)
+check("ACE-Step CUDA and Vulkan recipes fit 8 GB discrete NVIDIA and AMD cards that report < 8.0 GiB VRAM",
+      nv8_fit[0] is not None and nv8_fit[0]["peak_gpu_gib"] == 7
+      and amd8_fit[0] is not None and amd8_fit[0]["peak_gpu_gib"] == 7 and a.discrete_variant(amd8_fit[0]))
+check("ACE-Step Vulkan keeps its unified variant on APUs and reports memory shortfall rather than discrete-only on 16 GB APUs",
+      apu32_fit[0] is not None and apu32_fit[0]["peak_ram_gib"] == 8 and apu32_fit[0]["peak_gpu_gib"] == 8 and not a.discrete_variant(apu32_fit[0])
+      and apu16_fit == (None, "needs 8 GiB GPU-addressable memory, this GPU has 7.5"))
 root = Path(os.environ["HOME"])
 repo = root / "catalog-fixture"
 repo.mkdir()

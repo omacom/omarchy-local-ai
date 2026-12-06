@@ -29,4 +29,4 @@ model = "."
 # Measured: 6.9 GiB of GPU memory at its peak, making a 180 s song in 15.4 s; none between songs.
 [[variant]]
 peak_ram_gib = 4
-peak_gpu_gib = 8
+peak_gpu_gib = 7
