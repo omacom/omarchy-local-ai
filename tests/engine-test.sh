@@ -1079,6 +1079,11 @@ if generator:
   check("Quadlet keeps internal network and container restrictions", option("--network", "omarchy-agent-local") and "--read-only" in argv and option("--cap-drop", "all") and option("--security-opt", "no-new-privileges"), exec_line)
   check("Quadlet publishes only the loopback endpoint", option("--publish", f"127.0.0.1:{a.port_for('model')}:8080"), exec_line)
   check("hostile server argument survives Quadlet as one argument", hostile in argv, repr(argv))
+  # What the unit's stop timeout has to hold: podman rm, at podman's own stop timeout, 10s by default.
+  stop_execs = [line for line in result.stdout.splitlines() if line.startswith("ExecStop=")]
+  check("Quadlet carries the stop timeout to the service, which stops through podman rm at podman's own stop timeout",
+        f"TimeoutStopSec={a.STOP_TIMEOUT_SECONDS}s" in result.stdout.splitlines() and len(stop_execs) == 1 and " rm " in stop_execs[0]
+        and not re.search(r"\s(-t|--time)\b", stop_execs[0]) and "--stop-timeout" not in exec_line, result.stdout)
 else:
   skip("Quadlet parser unavailable: Podman generator is not installed")
 
@@ -1151,6 +1156,39 @@ with patch.object(a, "systemctl") as reloaded:
   second = a.repair_unit_hooks()
 check("an older unit's After=graphical-session.target ordering is stripped once",
       first == ["paired"] and second == [] and a._read(a.quadlet_path("paired")) == pair_text.strip() and reloaded.call_count == 1, repr((first, second)))
+# A unit without a stop timeout takes the user manager's, 2s on Omarchy: too short for a server to
+# let go of its memory, so the stop ends as a timeout. Each unit sets its own, past the 10s podman
+# gives the server before killing it. Units older engines wrote get it once; one that sets its own
+# keeps it.
+stop_line = f"TimeoutStopSec={a.STOP_TIMEOUT_SECONDS}s\n"
+for unit_kind, rendered in (("paired", pair_text), ("single", a.render_container("demo", recipe, runtime, variant, {"model": "model"}, gpu, "b" * 16))):
+  service_section = rendered.split("\n[Service]\n", 1)[1]
+  check(f"a {unit_kind} model's unit sets a 30s stop timeout in its [Service] section, past podman's own 10s",
+        stop_line == "TimeoutStopSec=30s\n" and stop_line in service_section and "\n[" not in service_section
+        and rendered.count("TimeoutStopSec") == 1 and "StopTimeout" not in rendered, rendered)
+a.write_atomic(a.quadlet_path("paired"), pair_text.replace(stop_line, "", 1))
+with patch.object(a, "systemctl") as reloaded:
+  first = a.repair_unit_hooks()
+  second = a.repair_unit_hooks()
+check("an older unit without a stop timeout is given one once, and the rest left as it was",
+      first == ["paired"] and second == [] and a._read(a.quadlet_path("paired")) == pair_text.strip()
+      and [call.args for call in reloaded.call_args_list] == [("daemon-reload",)], repr((first, second, reloaded.call_args_list)))
+for own_timeout in ("TimeoutStopSec=45s\n", "TimeoutStopSec = 2min\n", "TimeoutStopSec=infinity\n"):
+  customized = pair_text.replace(stop_line, own_timeout, 1)
+  a.write_atomic(a.quadlet_path("paired"), customized)
+  with patch.object(a, "systemctl") as reloaded:
+    first = a.repair_unit_hooks()
+  check(f"a unit's own {own_timeout.strip()} is kept, and nothing reloaded",
+        first == [] and a._read(a.quadlet_path("paired")) == customized.strip() and not reloaded.called, repr(first))
+# A unit whose [Service] no longer opens with the start timeout still gets its stop timeout.
+bare = pair_text.replace(stop_line, "", 1).replace("TimeoutStartSec=20m\n", "", 1)
+a.write_atomic(a.quadlet_path("paired"), bare)
+with patch.object(a, "systemctl"):
+  first = a.repair_unit_hooks()
+  second = a.repair_unit_hooks()
+check("a unit without a start timeout is given its stop timeout under [Service] once",
+      first == ["paired"] and second == [] and bare != pair_text.replace(stop_line, "", 1)
+      and a._read(a.quadlet_path("paired")) == bare.replace("\n[Service]\n", "\n[Service]\n" + stop_line, 1).strip(), repr((first, second)))
 # Under the lock: refresh leaves the units alone while another command holds it, as an update may be
 # replacing one, and repairs them once it's free.
 a.write_atomic(a.quadlet_path("paired"), pair_text.replace(f"{engine} ", "/usr/bin/env omarchy-models "))
