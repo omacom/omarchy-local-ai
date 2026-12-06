@@ -3208,6 +3208,13 @@
         "size": 4280405600
       }
     ],
+    "unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5": [
+      {
+        "path": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+        "sha256": "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293",
+        "size": 5966095584
+      }
+    ],
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF@5bc3e238d916f48a861bac2f8a1990a0e9b7e98d": [
       {
         "path": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
