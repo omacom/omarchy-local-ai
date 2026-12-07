@@ -597,6 +597,55 @@ check("device_lines binds the selected discrete NVIDIA card by UUID and keeps al
       and a.device_lines(cdi_rt, nv_cards[1]) == ["AddDevice=nvidia.com/gpu=GPU-2222"]
       and a.device_lines(cdi_rt, {"vendor": "nvidia", "family": "nvidia-gb10", "unified": True}) == ["AddDevice=nvidia.com/gpu=all"])
 
+# Apple Silicon (Asahi DRM + optional H14 /dev/accel/accel0) detection, runtime devices and DT fallback.
+asahi_drm = Path(os.environ["HOME"]) / "apple-drm"
+asahi_dt = Path(os.environ["HOME"]) / "apple-dt"
+asahi_accel = Path(os.environ["HOME"]) / "accel0"
+(asahi_drm / "drivers" / "asahi").mkdir(parents=True)
+(asahi_drm / "drivers" / "other").mkdir(parents=True)
+(asahi_drm / "devices" / "agx" / "driver").parent.mkdir(parents=True)
+(asahi_drm / "devices" / "agx" / "driver").symlink_to(asahi_drm / "drivers" / "asahi")
+(asahi_drm / "devices" / "disp" / "driver").parent.mkdir(parents=True)
+(asahi_drm / "devices" / "disp" / "driver").symlink_to(asahi_drm / "drivers" / "other")
+(asahi_drm / "renderD128").mkdir()
+(asahi_drm / "renderD128" / "device").symlink_to(asahi_drm / "devices" / "agx")
+(asahi_drm / "renderD129").mkdir()
+(asahi_drm / "renderD129" / "device").symlink_to(asahi_drm / "devices" / "disp")
+asahi_dt.mkdir(parents=True)
+(asahi_dt / "compatible").write_bytes(b"apple,j414s\x00apple,t6021\x00apple,arm-platform\x00")
+(asahi_dt / "model").write_bytes(b"Apple MacBook Pro (14-inch, M2 Max)\x00")
+asahi_accel.write_text("")
+m2_gpus = a.apple_gpus(96, drm_root=str(asahi_drm), dt_root=str(asahi_dt), dev_accel=str(asahi_accel))
+check("apple_gpus detects Asahi DRM + H14 /dev/accel on M2 Max and ignores non-asahi drivers",
+      [(g["vendor"], g["family"], g["render_node"], g["memory_gib"], g.get("accel_node")) for g in m2_gpus]
+      == [("apple", "apple-m2-max", "/dev/dri/renderD128", 72.0, str(asahi_accel))],
+      repr(m2_gpus))
+(asahi_dt / "compatible").write_bytes(b"apple,j613\x00apple,t8132\x00apple,arm-platform\x00")
+m4_gpus = a.apple_gpus(16, drm_root=str(asahi_drm), dt_root=str(asahi_dt), dev_accel=str(asahi_dt / "missing-accel"))
+check("apple_gpus detects M4 and omits absent /dev/accel cleanly",
+      [(g["family"], g["memory_gib"], g.get("accel_node")) for g in m4_gpus]
+      == [("apple-m4", 12.0, None)],
+      repr(m4_gpus))
+apple_rt = {"image": "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:" + "a" * 64,
+            "tier": "omarchy", "port": 8080,
+            "health": {"probe": ["curl", "-fsS", "http://127.0.0.1:8080/health"]},
+            "command": ["ds4-server", "--host", "0.0.0.0", "--port", "8080"],
+            "run": {"devices": ["render", "accel"], "tmpfs": "/tmp"},
+            "gpus": ["apple"],
+            "inputs": {"model": {"arg": "--model"}, "alias": {"arg": "--alias"}, "key": {"env": "DS4_API_KEY"}}}
+check("apple runtime schema accepts render + accel and rejects accel on Intel/AMD",
+      not a.validate_runtime("ds4-vulkan-arm64", apple_rt)
+      and a.validate_runtime("bad-intel-accel", dict(apple_rt, gpus=["intel"]))
+      and a.runtime_supports(apple_rt, m2_gpus[0])
+      and a.runtime_supports(apple_rt, m4_gpus[0]),
+      repr(a.validate_runtime("ds4-vulkan-arm64", apple_rt)))
+check("device_lines includes accel node only when present on the host",
+      a.device_lines(apple_rt, m2_gpus[0]) == ["AddDevice=/dev/dri/renderD128", f"AddDevice={asahi_accel}"]
+      and a.device_lines(apple_rt, m4_gpus[0]) == ["AddDevice=/dev/dri/renderD128"])
+check("bench system_name falls back to device-tree model when DMI strings are empty",
+      bench.system_name(dmi_root=str(asahi_dt / "no-dmi"), dt_model=str(asahi_dt / "model"))
+      == "Apple MacBook Pro (14-inch, M2 Max)")
+
 # Discrete vram_class matching, measurement lookup and validation.
 vram_entry = {"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dgpu-model"]}
 vram_recipe = dict(recipe, runtime="cuda", hardware=[{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}])

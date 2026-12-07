@@ -42,10 +42,13 @@ def nvidia_driver(version_text):
   return match.group(1) if match else ""
 
 
-def system_name():
-  vendor = _read("/sys/class/dmi/id/sys_vendor").strip()
-  product = _read("/sys/class/dmi/id/product_name").strip()
-  return " ".join(part for part in (vendor, product) if part)
+def system_name(dmi_root="/sys/class/dmi/id", dt_model="/proc/device-tree/model"):
+  vendor = _read(os.path.join(dmi_root, "sys_vendor")).strip()
+  product = _read(os.path.join(dmi_root, "product_name")).strip()
+  name = " ".join(part for part in (vendor, product) if part)
+  if name:
+    return name
+  return _read(dt_model).replace("\x00", "").strip()
 
 
 def _toml_value(value):

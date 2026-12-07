@@ -138,10 +138,29 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "nvidia", "apple")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
+# Asahi / Apple Silicon UMA lets AGX Vulkan address 75% of unified memory.
+APPLE_MEMORY_SHARE = 0.75
+APPLE_SOC_FAMILIES = {
+  "apple,t8103": "apple-m1",
+  "apple,t6000": "apple-m1-pro",
+  "apple,t6001": "apple-m1-max",
+  "apple,t6002": "apple-m1-ultra",
+  "apple,t8112": "apple-m2",
+  "apple,t6020": "apple-m2-pro",
+  "apple,t6021": "apple-m2-max",
+  "apple,t6022": "apple-m2-ultra",
+  "apple,t8122": "apple-m3",
+  "apple,t6030": "apple-m3-pro",
+  "apple,t6031": "apple-m3-max",
+  "apple,t6032": "apple-m3-ultra",
+  "apple,t8132": "apple-m4",
+  "apple,t6040": "apple-m4-pro",
+  "apple,t6041": "apple-m4-max",
+}
 # NVIDIA platforms whose GPU shares the system's memory. The N1x is the GB10's GPU in a
 # laptop: it keeps its own family name so a measurement records which machine it came from,
 # but it runs what a GB10 with the same memory runs.
@@ -184,7 +203,7 @@ CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # they share the host's network namespace to reach each other over the ConnectX-7 link, and
 # their API is bound to loopback by the engine.
 RUN_OPTIONS = {
-  "devices": ("render", "kfd", "cdi-nvidia", "infiniband"),
+  "devices": ("render", "kfd", "cdi-nvidia", "infiniband", "accel"),
   "group_add": ("keep-groups",),
   "memlock": ("unlimited",),
   "network": ("fabric",),
@@ -485,6 +504,44 @@ def intel_gpus(ram_gib, drm_root="/sys/class/drm"):
   return gpus
 
 
+def _apple_family(dt_root="/proc/device-tree"):
+  raw = _read(os.path.join(dt_root, "compatible"))
+  for token in raw.replace("\x00", "\n").splitlines():
+    tok = token.strip()
+    if tok in APPLE_SOC_FAMILIES:
+      return APPLE_SOC_FAMILIES[tok]
+  return "apple-agx"
+
+
+def apple_gpus(ram_gib, drm_root="/sys/class/drm", dt_root="/proc/device-tree", dev_accel="/dev/accel/accel0"):
+  gpus = []
+  try:
+    renders = sorted(name for name in os.listdir(drm_root) if name.startswith("renderD"))
+  except OSError:
+    return gpus
+  family = _apple_family(dt_root)
+  memory = round(ram_gib * APPLE_MEMORY_SHARE, 2)
+  accel = dev_accel if dev_accel and os.path.exists(dev_accel) else ""
+  for render in renders:
+    driver = os.path.realpath(os.path.join(drm_root, render, "device", "driver"))
+    if os.path.basename(driver) != "asahi":
+      continue
+    gpu = {
+      "vendor": "apple",
+      "family": family,
+      "render_node": f"/dev/dri/{render}",
+      "vram_gib": 0,
+      "gtt_gib": 0,
+      "unified": True,
+      "memory_gib": memory,
+      "sysfs": "",
+    }
+    if accel:
+      gpu["accel_node"] = accel
+    gpus.append(gpu)
+  return gpus
+
+
 def vram_class(vram_gib):
   for size in VRAM_CLASSES:
     if vram_gib <= size + 0.5:
@@ -610,6 +667,8 @@ def gpu_memory_ceiling_gib(gpu, ram_gib):
     return round(max(gpu["memory_gib"], _uma_vram_gib(gpu) + max(0, ram_gib - RESERVE_GIB)), 2)
   if gpu["vendor"] == "intel" and gpu.get("unified"):
     return round(max(gpu["memory_gib"], min(ram_gib * INTEL_MEMORY_SHARE, ram_gib - RESERVE_GIB)), 2)
+  if gpu["vendor"] == "apple" and gpu.get("unified"):
+    return round(max(gpu["memory_gib"], min(ram_gib * APPLE_MEMORY_SHARE, ram_gib - RESERVE_GIB)), 2)
   return gpu["memory_gib"]
 
 
@@ -685,6 +744,9 @@ def machine_profile():
   for gpu in gpus:
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
   for gpu in intel_gpus(ram):
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpus.append(gpu)
+  for gpu in apple_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
     gpus.append(gpu)
   if platform in NVIDIA_UNIFIED_FAMILIES:
@@ -1020,7 +1082,10 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if ((vendor == "nvidia") != ("cdi-nvidia" in devices)
+          or (vendor != "nvidia" and "render" not in devices)
+          or (vendor != "amd" and "kfd" in devices)
+          or (vendor != "apple" and "accel" in devices)):
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]
@@ -2614,6 +2679,9 @@ def device_lines(runtime, gpu):
       lines.append(f"AddDevice=nvidia.com/gpu={target}")
     elif device == "infiniband":
       lines.append("AddDevice=/dev/infiniband")
+    elif device == "accel":
+      if gpu.get("accel_node"):
+        lines.append(f"AddDevice={gpu['accel_node']}")
   return lines
 
 

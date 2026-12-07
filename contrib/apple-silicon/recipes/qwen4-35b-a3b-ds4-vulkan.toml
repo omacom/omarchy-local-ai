@@ -1,0 +1,42 @@
+# Template for Apple Silicon AGX Vulkan + optional Linux H14 ANE (`ds4-vulkan-arm64`).
+# Do NOT move into ../../recipes/ until `hardware[].measured` points to a real
+# `measurements/*.toml` captured with tools/bench on Apple Silicon Linux.
+name = "Qwen4 35B-A3B"
+runtime = "ds4-vulkan-arm64"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 24
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "apple-m2-max"
+measured = "measurements/qwen4-35b-a3b-ds4-vulkan-apple-m2-max.toml"
+
+[[artifacts]]
+repo = "audreyt/Qwen4-35B-A3B-GGUF"
+revision = "0000000000000000000000000000000000000000"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-Q4_K_M.gguf"]
+model = "Qwen4-35B-A3B-Q4_K_M.gguf"
+
+# Resident unified-memory variant for 64–96+ GiB Apple Silicon systems (e.g. M2 Max).
+[[variant]]
+ctx = 65536
+peak_ram_gib = 28
+peak_gpu_gib = 26
+
+# SSD-streaming variant for 16 GiB systems (e.g. M4 Air with ~11.55 GiB Vulkan heap).
+[[variant]]
+ctx = 32768
+peak_ram_gib = 10
+peak_gpu_gib = 9
+args = ["--ssd-streaming"]
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--backend", "vulkan"]

@@ -1,0 +1,21 @@
+# audreyt/ds4 (with antirez/ds4#1377 AGX Vulkan backend, Qwen4-35B-A3B Steer/DFlash2/PLE/GDN/MoE
+# Vulkan shaders, Bearer/alias/offline flags, and optional Linux H14 ANE probe), built for
+# Omarchy on Apple Silicon (M1..M4) from images/ds4-vulkan-arm64.
+image = "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:76c1e3ffdf7f560031d631fc775fb3bf65d1b6123a588f846fff6c0989a32e3a"
+tier = "third-party"
+review = "reviews/ds4-vulkan-arm64-76c1e3ffdf7f.toml"
+port = 8080
+command = ["ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline"]
+# /ready stays unauthenticated (503 while loading/stopping, 200 once ready), while all API routes
+# enforce Authorization: Bearer $DS4_API_KEY in constant time.
+health = { probe = ["/bin/sh", "-c", "curl -fsS -o /dev/null http://127.0.0.1:8080/ready"] }
+# Render node carries AGX Vulkan; /dev/accel/accel0 is attached automatically when present (M2 Max).
+run = { devices = ["render", "accel"], group_add = "keep-groups", tmpfs = "/tmp" }
+gpus = ["apple"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "DS4_API_KEY"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--ctx" }
+alias = { arg = "--alias" }
+key = { env = "DS4_API_KEY" }

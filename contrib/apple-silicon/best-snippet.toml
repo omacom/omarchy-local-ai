@@ -1,0 +1,12 @@
+# Append to ../../best.toml only AFTER moving recipes/qwen4-35b-a3b-ds4-vulkan.toml
+# with real measured hardware files into ../../recipes/.
+
+[[class]]
+gpu = "apple-m2-max"
+ram_class = 96
+recipes = ["qwen4-35b-a3b-ds4-vulkan"]
+
+[[class]]
+gpu = "apple-m4"
+ram_class = 16
+recipes = ["qwen4-35b-a3b-ds4-vulkan"]

@@ -1,0 +1,55 @@
+# Native Vulkan (AGX / Mesa Honeykrisp) + Linux H14 ANE build of audreyt/ds4 for
+# Omarchy on Apple Silicon (M1..M4), built for runtimes/ds4-vulkan-arm64.toml.
+#
+# Local build against an unpushed checkout:
+#   docker build --platform linux/arm64 \
+#     --build-context ds4src=/path/to/ds4 \
+#     -t ds4-vulkan-arm64:local images/ds4-vulkan-arm64
+
+ARG DEBIAN=docker.io/library/debian@sha256:06889db0e48042b40d026b4505858812e4cb29f5cf7822189bb5be6522b4bee0
+ARG DS4_REPO=https://github.com/audreyt/ds4
+ARG DS4_REF=feat/qwen4-vulkan-omarchy
+
+FROM ${DEBIAN} AS gitfetch
+ARG DS4_REPO
+ARG DS4_REF
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && git clone --depth 1 --branch "${DS4_REF}" "${DS4_REPO}" /ds4-src
+
+FROM scratch AS ds4src
+COPY --from=gitfetch /ds4-src/ /
+
+FROM ${DEBIAN} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates glslc spirv-tools \
+      libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=ds4src / /src/
+RUN cd /src \
+ && make clean >/dev/null 2>&1 || true \
+ && make -j"$(nproc)" VULKAN=1 ds4-server ds4-bench ds4-eval tests/test_ane_h14 \
+ && strip --strip-unneeded ds4-server ds4-bench ds4-eval tests/test_ane_h14
+
+FROM ${DEBIAN} AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl libvulkan1 mesa-vulkan-drivers \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /models /tmp \
+ && chmod 1777 /tmp
+COPY --from=build /src/ds4-server /usr/local/bin/ds4-server
+COPY --from=build /src/ds4-bench /usr/local/bin/ds4-bench
+COPY --from=build /src/ds4-eval /usr/local/bin/ds4-eval
+COPY --from=build /src/tests/test_ane_h14 /usr/local/bin/test_ane_h14
+COPY --from=build /src/LICENSE /usr/share/licenses/ds4/LICENSE
+ENV HOME=/tmp
+ENV XDG_CACHE_HOME=/tmp/.cache
+ENV HF_HUB_OFFLINE=1
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="ds4 (audreyt/ds4) built with VULKAN=1 for Apple Silicon (AGX + H14 ANE) on Omarchy"
+LABEL org.opencontainers.image.licenses="MIT"
+EXPOSE 8080
+CMD ["ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline"]
