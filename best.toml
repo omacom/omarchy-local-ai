@@ -153,6 +153,15 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
+# On an RTX A4000 (16 GB VRAM, Ampere, desktop on the iGPU leaving ~15.7 GiB free), FLUX.2 Klein 4B
+# (10.6 GiB, 5.3 s an image), Z-Image Turbo fully on the card (13.2 GiB, 7.5 s an image) and
+# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. No text model is measured here yet.
+[[class]]
+gpu = "nvidia-rtx-a4000"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
 # Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
 # Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
 # default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
