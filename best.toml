@@ -112,6 +112,14 @@ recipes = ["inkling-2-mini-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
+# On an RX 7900 XT (20 GB VRAM, 32 GB RAM, driving the desktop), Inkling 2 Mini's IQ3_S build sits in
+# the card's own VRAM at 160K context with a q8_0 KV cache (16.9 GiB peak, 114 tok/s short decode,
+# 1528 tok/s prefill and 94 tok/s decode at 38.6K tokens). Only text is measured here.
+[[class]]
+gpu = "amd-gfx1100"
+vram_class = 24
+recipes = ["inkling-2-mini-llamacpp"]
+
 # On an Arc B580 (12 GB VRAM), image and music models sit in the card's own VRAM through the same
 # Vulkan images: FLUX.2 Klein 4B (8.4 GiB, 9.2 s an image), Z-Image Turbo (9.9 GiB, 27.5 s) and
 # ACE-Step 1.5 Turbo (6.7 GiB, a 180 s song in 35 s). No text model fits 12 GB yet: Inkling 2 Mini's

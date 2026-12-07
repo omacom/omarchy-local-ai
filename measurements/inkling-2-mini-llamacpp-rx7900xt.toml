@@ -1,0 +1,54 @@
+recipe = "inkling-2-mini-llamacpp"
+measured_at = "2026-12-07"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-inkling2@sha256:30fa9a62980e2125993624e4e93fbb01b354b3c2062a2e52c97cc715c360a38f"
+ctx = 163840
+load_seconds = 6.0
+fileset = "8ad752d62c5fdc23"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-gfx1100"
+ram_class = 32
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 7 7700X 8-Core Processor"
+
+[memory]
+observed_at_load_gib = 1.4
+min_available_during_bench_gib = 19.4
+total_gib = 30.2
+peak_gpu_gib = 16.9
+
+[short]
+prompt_tokens = 46
+completion_tokens = 512
+ttft_s = 0.29
+prefill_tok_s = 157.5
+decode_tok_s = 114.3
+total_s = 4.76
+
+[long]
+prompt_tokens = 38587
+completion_tokens = 512
+ttft_s = 25.25
+prefill_tok_s = 1528.3
+decode_tok_s = 94.0
+total_s = 30.68
+
+[edit]
+prompt_tokens = 2891
+completion_tokens = 512
+ttft_s = 2.03
+prefill_tok_s = 1426.2
+decode_tok_s = 118.0
+total_s = 6.36
+
+[[artifacts]]
+repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
+revision = "f0da1097633dd7c2f5733e4077cff861be122245"
+
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"
