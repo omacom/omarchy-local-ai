@@ -1,0 +1,55 @@
+recipe = "inkling-2-mini-iq3s-llamacpp-cuda-x86"
+measured_at = "2026-12-07"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+ctx = 65536
+load_seconds = 4.0
+fileset = "8ad752d62c5fdc23"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx-a4000"
+ram_class = 128
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 9 7950X3D 16-Core Processor"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 0.9
+min_available_during_bench_gib = 111.6
+total_gib = 124.9
+peak_gpu_gib = 14.9
+
+[short]
+prompt_tokens = 46
+completion_tokens = 512
+ttft_s = 0.22
+prefill_tok_s = 211.4
+decode_tok_s = 73.0
+total_s = 7.22
+
+[long]
+prompt_tokens = 38587
+completion_tokens = 512
+ttft_s = 48.45
+prefill_tok_s = 796.4
+decode_tok_s = 61.4
+total_s = 56.77
+
+[edit]
+prompt_tokens = 2891
+completion_tokens = 512
+ttft_s = 2.96
+prefill_tok_s = 976.1
+decode_tok_s = 68.2
+total_s = 10.46
+
+[[artifacts]]
+repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
+revision = "f0da1097633dd7c2f5733e4077cff861be122245"
+
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"

@@ -155,10 +155,13 @@ music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
 # On an RTX A4000 (16 GB VRAM, Ampere, desktop on the iGPU leaving ~15.7 GiB free), FLUX.2 Klein 4B
 # (10.6 GiB, 5.3 s an image), Z-Image Turbo fully on the card (13.2 GiB, 7.5 s an image) and
-# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. No text model is measured here yet.
+# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. Inkling 2 Mini's IQ3_S build sits
+# fully in VRAM on the stock CUDA image at 64K context with a q8_0 KV cache (14.9 GiB peak, 73 tok/s
+# short decode, 61 tok/s at 38.6K tokens, read at 796 tok/s: 48 s to the first token).
 [[class]]
 gpu = "nvidia-rtx-a4000"
 vram_class = 16
+recipes = ["inkling-2-mini-iq3s-llamacpp-cuda-x86"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
