@@ -322,6 +322,15 @@ vram_class = 16
 recipes = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
 voice_brains = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
 
+# On an RTX A4000 (16 GB VRAM, Ampere, desktop on the iGPU leaving ~15.7 GiB free), FLUX.2 Klein 4B
+# (10.6 GiB, 5.3 s an image), Z-Image Turbo fully on the card (13.2 GiB, 7.5 s an image) and
+# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. No text model is measured here yet.
+[[class]]
+gpu = "nvidia-rtx-a4000"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
 # On an RTX 5060 Ti (16 GB VRAM, also driving the desktop), FLUX.2 Klein 4B (10.7 GiB, 4.4 s an image)
 # and ACE-Step 1.5 Turbo (6.6 GiB, a 180 s song in 26 s) via CUDA. Z-Image Turbo peaks at 13.4 GiB, more
 # than such a card has free beside a desktop, so it runs with its weights offloaded to RAM (7.0 GiB, 8.0 s
