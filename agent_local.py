@@ -2760,6 +2760,9 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
   # A paired unit mounts its own.
   if run.get("tmpfs") == "/tmp" and not pair:
     lines.append("Tmpfs=/tmp")
+  if gpu and gpu.get("vendor") == "apple" and gpu.get("memory_gib") and "HK_SYSMEM" not in env:
+    env = dict(env)
+    env["HK_SYSMEM"] = str(min(int(gpu["memory_gib"] * (1024 ** 3)), 64424509440))
   for name, value in sorted(env.items()):
     lines.append(f"Environment={_quote(f'{name}={value}')}")
   lines += ["ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true"]

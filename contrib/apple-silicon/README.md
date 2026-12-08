@@ -8,3 +8,5 @@ Once on-device measurements are captured on Omarchy Apple Silicon (`M2 Max` / `M
 2. Copy `recipes/qwen4-35b-a3b-ds4-vulkan.toml` into `../../recipes/`.
 3. Merge `best-snippet.toml` into `../../best.toml`.
 4. Run `./omarchy-local-ai validate . && ./tests/engine-test.sh`.
+
+> Note on Honeykrisp (`HK_SYSMEM`): Mesa's Asahi Vulkan driver defaults `MEMORY_HEAP_DEVICE_LOCAL` to ~50% of system RAM and parses `HK_SYSMEM` via `strtoull` as raw integer bytes (never `"60G"`). `render_container()` automatically injects `HK_SYSMEM` up to `75%` of RAM, clamped at `64424509440` (60 GiB) to stay safely below Linux AGX's ~63-64 GiB per-process VA cap.

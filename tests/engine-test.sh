@@ -1154,6 +1154,17 @@ env_rt = copy.deepcopy(rt)
 env_rt["inputs"]["model"] = {"env": "MODEL_PATH"}
 env_text = a.render_container("model", changed, env_rt, variant, roles, gpu, "a" * 16)
 check("environment values are quoted and escaped", 'Environment="MODEL_PATH=/models/50%% $$HOME \\"quoted space\\" \\\\tail"' in env_text)
+apple_m2_gpu = {"vendor": "apple", "family": "apple-m2-max", "render_node": "/dev/dri/renderD128", "accel_node": "/dev/accel/accel0", "unified": True, "memory_gib": 72.0}
+apple_m4_gpu = {"vendor": "apple", "family": "apple-m4", "render_node": "/dev/dri/renderD128", "unified": True, "memory_gib": 17.25}
+apple_test_rt = dict(rt, gpus=["apple"], run={"devices": ["render", "accel"], "tmpfs": "/tmp"})
+m2_unit = a.render_container("model", changed, apple_test_rt, variant, roles, apple_m2_gpu, "a" * 16)
+m4_unit = a.render_container("model", changed, apple_test_rt, variant, roles, apple_m4_gpu, "a" * 16)
+check("apple units emit raw-byte HK_SYSMEM capped at 60 GiB for AGX VA safety",
+      'Environment="HK_SYSMEM=64424509440"\n' in m2_unit
+      and 'AddDevice=/dev/accel/accel0\n' in m2_unit
+      and f'Environment="HK_SYSMEM={int(17.25 * (1024 ** 3))}"\n' in m4_unit
+      and 'AddDevice=/dev/accel/accel0' not in m4_unit,
+      m2_unit + "\n---\n" + m4_unit)
 positional_rt = copy.deepcopy(runtime)
 positional_rt["command"] = ["server", "serve"]
 positional_rt["inputs"]["model"] = {"positional": True}
