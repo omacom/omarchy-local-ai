@@ -1,10 +1,10 @@
 recipe = "qwen4-35b-a3b-ds4-vulkan"
 measured_at = "2026-12-08"
-image = "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:2d598d850305ef15f8b6bc3a541209c9b1e6b090eec958e0a177995f19df2dfd"
+image = "localhost/ds4-vulkan-arm64@sha256:ed35ea37824ed7f525598f6dcf2721d662c989bc1b3a6e15a080b7b784ef92c3"
 ctx = 65536
 load_seconds = 5.6
 fileset = "6299ed5e2b2aaeec"
-method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed (pro M2 Max host ds4-server with Borealis vulkan-aurora ICD + DS4_QWEN4_NO_ATTN_MM=1 + HK_SYSMEM=64424509440 + mmproj-BF16.gguf + DS4_ANE=1)"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed (Apple M2 Max host ds4-server with Borealis vulkan-aurora ICD + DS4_QWEN4_NO_ATTN_MM=1 + HK_SYSMEM=64424509440 + mmproj-BF16.gguf + DS4_ANE=1)"
 
 [machine]
 platform = "aarch64-apple"
