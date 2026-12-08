@@ -621,8 +621,11 @@ check("apple_gpus detects Asahi DRM + H14 /dev/accel on M2 Max and ignores non-a
       == [("apple", "apple-m2-max", "/dev/dri/renderD128", 72.0, str(asahi_accel))],
       repr(m2_gpus))
 (asahi_dt / "compatible").write_bytes(b"apple,j613\x00apple,t8132\x00apple,arm-platform\x00")
+(asahi_drm / "drivers" / "asahi_m4").mkdir(parents=True)
+(asahi_drm / "devices" / "agx" / "driver").unlink()
+(asahi_drm / "devices" / "agx" / "driver").symlink_to(asahi_drm / "drivers" / "asahi_m4")
 m4_gpus = a.apple_gpus(16, drm_root=str(asahi_drm), dt_root=str(asahi_dt), dev_accel=str(asahi_dt / "missing-accel"))
-check("apple_gpus detects M4 and omits absent /dev/accel cleanly",
+check("apple_gpus detects M4 (asahi_m4 driver) and omits absent /dev/accel cleanly",
       [(g["family"], g["memory_gib"], g.get("accel_node")) for g in m4_gpus]
       == [("apple-m4", 12.0, None)],
       repr(m4_gpus))

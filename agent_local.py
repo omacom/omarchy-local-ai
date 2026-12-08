@@ -524,7 +524,7 @@ def apple_gpus(ram_gib, drm_root="/sys/class/drm", dt_root="/proc/device-tree", 
   accel = dev_accel if dev_accel and os.path.exists(dev_accel) else ""
   for render in renders:
     driver = os.path.realpath(os.path.join(drm_root, render, "device", "driver"))
-    if os.path.basename(driver) != "asahi":
+    if os.path.basename(driver) not in ("asahi", "asahi_m4"):
       continue
     gpu = {
       "vendor": "apple",
