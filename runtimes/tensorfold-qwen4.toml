@@ -10,7 +10,10 @@ review = "reviews/tensorfold-qwen4-000000000000.toml"
 port = 8888
 command = ["serve-qwen4", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]
 health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
-run = { devices = ["cdi-nvidia"], memlock = "unlimited" }
+# The read-only root leaves the tmpfs /tmp as the only writable path: serve-qwen4 assembles the served
+# directory there (weights by symlink, the tokenizer-compat files at the root) and the driver keeps its
+# compiled-kernel cache there.
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", tmpfs = "/tmp" }
 # Its CUDA kernels are built for the GB10's sm_121 (the N1x shares its class).
 gpus = ["nvidia-gb10"]
 reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--vision-urls", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "TENSORFOLD_MEMORY_RESERVE_GIB", "HF_HUB_OFFLINE", "HF_TOKEN"]

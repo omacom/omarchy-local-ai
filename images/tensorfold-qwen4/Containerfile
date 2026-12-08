@@ -117,7 +117,10 @@ RUN test -n "${TF_REF}" || { echo "TF_REF build arg is required" >&2; exit 1; } 
  && echo "TensorFold ${TF_REPO} ${TF_REF} -> ${commit}"
 
 # drowzeys' four patches, from keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark at 439809d, checked by SHA-256.
-COPY 0001-*.patch 0002-*.patch 0003-*.patch 0004-*.patch /opt/tf-patches/
+# Every .patch beside the Containerfile is copied, and the build below applies exactly the files SHA256SUMS
+# names, at that count and no other, so a fifth patch dropped in here fails the build rather than going in
+# without a hash check.
+COPY *.patch /opt/tf-patches/
 RUN cd /opt/tf-patches \
  && printf '%s\n' \
       'df41776515f8e56d6e2bd465828047b46ca33fea0dded0931874b8a0e3dbda2d  0001-flashnext-cuda-a-build-time-checkpoint-shape-with-Qw.patch' \
@@ -127,12 +130,16 @@ RUN cd /opt/tf-patches \
       > SHA256SUMS \
  && sha256sum -c SHA256SUMS
 WORKDIR /src/tensorfold
-RUN shopt -s nullglob \
- && patches=(/opt/tf-patches/0*.patch) \
- && for p in "${patches[@]}"; do \
-      echo "apply ${p##*/}"; git apply --check "${p}" && git apply "${p}" || exit 1; \
+RUN mapfile -t listed < <(awk 'NF { print $2 }' /opt/tf-patches/SHA256SUMS) \
+ && on_disk=(/opt/tf-patches/*.patch) \
+ && { (( ${#listed[@]} == 4 && ${#on_disk[@]} == ${#listed[@]} )) \
+      || { echo "want 4 patches: SHA256SUMS lists ${#listed[@]}, /opt/tf-patches holds ${#on_disk[@]}" >&2; exit 1; }; } \
+ && for name in "${listed[@]}"; do \
+      p="/opt/tf-patches/${name}"; \
+      test -f "${p}" || { echo "SHA256SUMS names ${name}, which is not here" >&2; exit 1; }; \
+      echo "apply ${name}"; git apply --check "${p}" && git apply "${p}" || exit 1; \
     done \
- && echo "${#patches[@]} engine patch(es) applied" \
+ && echo "${#listed[@]} engine patch(es) applied" \
  && git status --short | sed -n '1,50p'
 
 ARG ZIG_VERSION=0.17.0
@@ -168,8 +175,8 @@ RUN shopt -s nullglob \
       echo "zig=${ZIG_VERSION} cpu=${ZIG_CPU} sm=${SM} flashnext-shape=a3b optimize=fast strip=${STRIP}"; \
       echo "arch=$(uname -m)"; \
       echo "nvcc=$(nvcc --version | grep -o 'V[0-9][0-9.]*' | head -1)"; echo "xgrammar=${XGRAMMAR_TAG} ${XGRAMMAR_COMMIT}"; \
-      echo "patches=${#patches[@]} (keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark 439809daba9d35e59a5f90e7071336007293f994)"; \
-      for p in "${patches[@]}"; do sha256sum "${p}"; done; \
+      echo "patches=${#listed[@]} (keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark 439809daba9d35e59a5f90e7071336007293f994)"; \
+      for name in "${listed[@]}"; do sha256sum "/opt/tf-patches/${name}"; done; \
     } > "${PREFIX}/BUILD-INFO" \
  && cat "${PREFIX}/BUILD-INFO"
 
@@ -206,7 +213,7 @@ LABEL tf.engine="zig" \
 # omarchy-local-ai: the root file system is read only and the server's caches go to the tmpfs /tmp. Flash Next's
 # prompt passes take 3,072 rows when no other stream is decoding, as the stock tensorfold image sets.
 # TENSORFOLD_MEMORY_RESERVE_GIB is the engine's own default here (12.2): on a 64 GB GB10 that reserve is what
-# leaves the desktop its headroom beside the 25 GiB of weights and two 6.7 GiB streams.
+# leaves the desktop its headroom beside the 25 GiB of weights and the one 6.7 GiB stream the recipe serves.
 ENV HOME=/tmp \
     XDG_CACHE_HOME=/tmp/cache \
     LD_LIBRARY_PATH=/opt/cuda/lib \
