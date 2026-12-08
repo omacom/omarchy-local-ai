@@ -746,9 +746,10 @@ def machine_profile():
   for gpu in intel_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
     gpus.append(gpu)
-  for gpu in apple_gpus(ram):
-    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
-    gpus.append(gpu)
+  if platform == "aarch64-apple":
+    for gpu in apple_gpus(ram):
+      gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+      gpus.append(gpu)
   if platform in NVIDIA_UNIFIED_FAMILIES:
     gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": ""})
   else:
