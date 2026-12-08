@@ -1,9 +1,9 @@
 # audreyt/ds4 (with antirez/ds4#1377 AGX Vulkan backend, Qwen4-35B-A3B Steer/DFlash2/PLE/GDN/MoE
-# Vulkan shaders, Bearer/alias/offline flags, and optional Linux H14 ANE probe), built for
-# Omarchy on Apple Silicon (M1..M4) from images/ds4-vulkan-arm64.
-image = "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:76c1e3ffdf7f560031d631fc775fb3bf65d1b6123a588f846fff6c0989a32e3a"
+# Vulkan shaders, Bearer/alias/offline flags, and optional Linux H14 ANE probe), bundled with
+# Omarchy's Borealis (vulkan-aurora) AGX ICD + DS4_QWEN4_NO_ATTN_MM=1 for Apple Silicon (M1..M4).
+image = "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:2d598d850305ef15f8b6bc3a541209c9b1e6b090eec958e0a177995f19df2dfd"
 tier = "third-party"
-review = "reviews/ds4-vulkan-arm64-76c1e3ffdf7f.toml"
+review = "reviews/ds4-vulkan-arm64-2d598d850305.toml"
 port = 8080
 command = ["ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline"]
 # /ready stays unauthenticated (503 while loading/stopping, 200 once ready), while all API routes

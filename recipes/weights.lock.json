@@ -2446,6 +2446,18 @@
         "size": 6722759
       }
     ],
+    "audreyt/Qwen4-35B-A3B-DS4-GGUF@92c5a28e5797e3482f8306e9d5d40768d7a05ec1": [
+      {
+        "path": "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf",
+        "sha256": "2910e7a4b82ebeb7503a9e0696bf039d74fea4e4039b6a59ef60e3c5429a7b60",
+        "size": 33249570816
+      },
+      {
+        "path": "mmproj-BF16.gguf",
+        "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+        "size": 902822144
+      }
+    ],
     "csukuangfj/kokoro-multi-lang-v1_0@f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b": [
       {
         "path": "model.onnx",

@@ -178,6 +178,15 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
+# On Apple M2 Max (64 GB+ unified memory, Omarchy Linux), Qwen4 35B-A3B runs via audreyt/ds4 on
+# Borealis AGX Vulkan (+ DS4_QWEN4_NO_ATTN_MM=1 and HK_SYSMEM capped at 60 GiB) with BF16 vision at
+# 64K context (~23.9 GiB at load in 5.6 s; 48.2 tok/s short, 44.7 tok/s decode and 711.8 tok/s
+# prefill at 31.7K tokens, 46.7 tok/s code edit).
+[[class]]
+gpu = "apple-m2-max"
+ram_class = 64
+recipes = ["qwen4-35b-a3b-ds4-vulkan"]
+
 # Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
 # Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
 # default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.

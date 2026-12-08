@@ -1,0 +1,45 @@
+# Resident unified-memory + SSD-streaming Qwen4-35B-A3B on Apple Silicon (M1..M4) via
+# audreyt/ds4 Vulkan (Borealis AGX ICD + DS4_QWEN4_NO_ATTN_MM=1 + optional H14 ANE).
+name = "Qwen4 35B-A3B"
+runtime = "ds4-vulkan-arm64"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 32
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "apple-m2-max"
+measured = "measurements/qwen4-35b-a3b-ds4-vulkan-apple-m2-max.toml"
+
+[[artifacts]]
+repo = "audreyt/Qwen4-35B-A3B-DS4-GGUF"
+revision = "92c5a28e5797e3482f8306e9d5d40768d7a05ec1"
+license = "apache-2.0"
+files = [
+  "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf"
+
+# Resident unified-memory variant for 64–96+ GiB Apple Silicon systems (measured on 96 GB M2 Max:
+# 23.9 GiB at load with BF16 vision projector and 64K context under HK_SYSMEM=64424509440).
+[[variant]]
+ctx = 65536
+peak_ram_gib = 26
+peak_gpu_gib = 25
+
+# SSD-streaming variant for 16–32 GiB Apple Silicon systems (keeps routed experts on NVMe).
+[[variant]]
+ctx = 32768
+peak_ram_gib = 10
+peak_gpu_gib = 9
+args = ["--ssd-streaming"]
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--backend", "vulkan", "--vision", "/models/mmproj-BF16.gguf"]
