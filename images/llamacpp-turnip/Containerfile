@@ -33,7 +33,11 @@ RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_
  && DESTDIR=/out cmake --install /build --strip \
  && find /out/usr/bin -type f ! -name llama-server ! -name 'libggml-*.so' -delete \
  && rm -rf /out/usr/lib/cmake /out/usr/lib/pkgconfig /out/usr/lib64/cmake /out/usr/lib64/pkgconfig \
- && find /out/usr/lib /out/usr/lib64 -maxdepth 1 -type f -name 'libllama-*-impl.so*' ! -name 'libllama-server-impl.so*' -delete 2>/dev/null || true
+ && for dir in /out/usr/lib /out/usr/lib64; do \
+      if [ -d "$dir" ]; then \
+        find "$dir" -maxdepth 1 -type f -name 'libllama-*-impl.so*' ! -name 'libllama-server-impl.so*' -delete; \
+      fi; \
+    done
 # The licenses of llama.cpp, ggml and the third-party code built in.
 RUN mkdir -p /licenses \
  && cd /src \
