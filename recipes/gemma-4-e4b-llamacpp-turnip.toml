@@ -1,0 +1,35 @@
+name = "Gemma 4 E4B"
+runtime = "llamacpp-turnip"
+vendor = "google"
+architecture = "dense"
+input = ["text"]
+
+[[hardware]]
+gpu = "qualcomm-adreno-740"
+measured = "measurements/gemma-4-e4b-llamacpp-turnip-adreno-740.toml"
+
+# Unsloth's Q4_K_M build of Gemma 4 E4B Instruct (4.64 GiB weights, Apache-2.0). Fits inside a
+# 16 GB Qualcomm device's 15.14 GiB RAM with omarchy-local-ai's 8 GiB desktop reserve intact.
+[[artifacts]]
+repo = "unsloth/gemma-4-E4B-it-GGUF"
+revision = "bfc15c382204943c3a8fff0c750b94ae2364d7a3"
+license = "apache-2.0"
+files = ["gemma-4-E4B-it-Q4_K_M.gguf"]
+model = "gemma-4-E4B-it-Q4_K_M.gguf"
+
+# For 16 GB Qualcomm unified-memory devices: measured on an AYN Odin 2 Portal (SM8550, 15.14 GiB
+# LPDDR5X, 11.36 GiB Turnip Vulkan heap) with q8_0 KV cache at 32K context: 6.4 GiB model
+# footprint (9.08 GiB total used beside the desktop, 6.43 GiB available).
+[[variant]]
+ctx = 32768
+peak_ram_gib = 7
+peak_gpu_gib = 7
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[server]
+args = ["--parallel", "1", "--ubatch-size", "512", "--flash-attn", "on", "--jinja",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]

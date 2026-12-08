@@ -1,0 +1,32 @@
+recipe = "gemma-4-e4b-llamacpp-turnip"
+measured_at = "2026-12-08"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip@sha256:5b1a38b341bfabe6286fe4a23df31fcdefef4e4da967f335f0bae57504e62d6c"
+ctx = 32768
+load_seconds = 12.4
+fileset = "da922712cd37e601"
+method = "WIP Portal smoke measurement on locally built llamacpp-turnip (re-run full tools/bench against published ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip digest once PR #232 merges)"
+
+[machine]
+platform = "aarch64"
+gpu = "qualcomm-adreno-740"
+ram_class = 32
+system = "AYN Odin 2 Portal (Qualcomm SM8550)"
+kernel = "7.4.0-rc4-npu-ll-portal-clean+"
+cpu = "Cortex-X3 + Cortex-A715 + Cortex-A710 + Cortex-A510"
+
+[memory]
+observed_at_load_gib = 8.96
+min_available_during_bench_gib = 6.43
+total_gib = 15.14
+
+[short]
+prompt_tokens = 46
+completion_tokens = 160
+ttft_s = 3.3
+prefill_tok_s = 13.77
+decode_tok_s = 6.91
+total_s = 26.5
+
+[[artifacts]]
+repo = "unsloth/gemma-4-E4B-it-GGUF"
+revision = "bfc15c382204943c3a8fff0c750b94ae2364d7a3"
