@@ -649,6 +649,26 @@ check("device_lines includes accel node only when present on the host",
 check("bench system_name falls back to device-tree model when DMI strings are empty",
       bench.system_name(dmi_root=str(asahi_dt / "no-dmi"), dt_model=str(asahi_dt / "model"))
       == "Apple MacBook Pro (14-inch, M2 Max)")
+real_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+qw4_apple_recipe = real_cat.recipes["qwen4-35b-a3b-ds4-vulkan"]
+def _apple_prof(ram_gib, family="apple-m2-max"):
+  gpu = {"vendor": "apple", "family": family, "render_node": "/dev/dri/renderD128", "unified": True, "memory_gib": round(ram_gib * a.APPLE_MEMORY_SHARE, 2)}
+  gpu["max_memory_gib"] = a.gpu_memory_ceiling_gib(gpu, ram_gib)
+  return {"platform": "aarch64-apple", "ram_gib": ram_gib, "gpus": [gpu]}, gpu
+p16, g16 = _apple_prof(15.1, "apple-m4")
+v16, _ = a.pick_variant(qw4_apple_recipe, p16, g16)
+p24, g24 = _apple_prof(23.1, "apple-m4")
+v24, _ = a.pick_variant(qw4_apple_recipe, p24, g24)
+p36, g36 = _apple_prof(35.1, "apple-m2-max")
+v36, _ = a.pick_variant(qw4_apple_recipe, p36, g36)
+p8, g8 = _apple_prof(7.5, "apple-m1")
+v8, r8 = a.pick_variant(qw4_apple_recipe, p8, g8)
+check("qwen4-35b-a3b-ds4-vulkan variant selection covers 16/24/36 GB Apple Silicon Macs and refuses 8 GB",
+      v16 is not None and v16["ctx"] == 32768 and v16["peak_ram_gib"] == 7 and v16.get("args") == ["--ssd-streaming", "--ssd-streaming-cache-experts", "1GB"]
+      and v24 is not None and v24["ctx"] == 32768 and v24["peak_ram_gib"] == 15 and v24.get("args") == ["--ssd-streaming"]
+      and v36 is not None and v36["ctx"] == 65536 and v36["peak_ram_gib"] == 26 and not v36.get("args")
+      and v8 is None and "GPU-addressable memory" in r8,
+      repr({"v16": v16, "v24": v24, "v36": v36, "v8": (v8, r8)}))
 
 # Discrete vram_class matching, measurement lookup and validation.
 vram_entry = {"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dgpu-model"]}

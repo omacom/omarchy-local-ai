@@ -22,19 +22,35 @@ files = [
 ]
 model = "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf"
 
-# Resident unified-memory variant for 64–96+ GiB Apple Silicon systems (measured on 96 GB M2 Max:
-# 23.9 GiB at load with BF16 vision projector and 64K context under HK_SYSMEM=64424509440).
+# Resident unified-memory variant for 36–96+ GiB Apple Silicon systems (measured on 96 GB M2 Max:
+# 23.9 GiB at load in 5.6 s with BF16 vision projector and 64K context under HK_SYSMEM=64424509440;
+# fits 36 GB+ Macs within the 8 GiB desktop reserve and 75% AGX ceiling).
 [[variant]]
 ctx = 65536
 peak_ram_gib = 26
 peak_gpu_gib = 25
 
-# SSD-streaming variant for 16–32 GiB Apple Silicon systems (keeps routed experts on NVMe).
+# SSD-streaming 32K variant with default 8 GiB expert cache for 24–32 GiB Macs.
+# Measured on Apple M2 Max (Borealis ICD, ctx=32768, --vision mmproj-BF16.gguf, 3 s load):
+# 5.21 GiB avail drop (5.32 GiB shmem) at load, peaked at 14.77 GiB avail drop (13.77 GiB shmem)
+# across a 15,919-token prompt (261.6 tok/s prefill, 10.4 tok/s decode) and a 1024x768 PNG image
+# (263.0 tok/s prefill). With 8 GiB desktop reserve (15 + 8 = 23), fits 24 GB (~23.1 GiB usable).
 [[variant]]
 ctx = 32768
-peak_ram_gib = 10
-peak_gpu_gib = 9
+peak_ram_gib = 15
+peak_gpu_gib = 14
 args = ["--ssd-streaming"]
+
+# Compact SSD-streaming 32K variant with 1 GiB expert cache for 16 GiB Macs.
+# Measured on Apple M2 Max with --ssd-streaming-cache-experts 1GB (ctx=32768, mmproj-BF16.gguf,
+# 3 s load): 5.44 GiB avail drop (5.32 GiB shmem) at load, peaked at 6.98 GiB avail drop (6.64 GiB
+# shmem) across the same 15,919-token prompt (261.6 tok/s prefill, 4.5 tok/s decode) and 1024x768
+# PNG image (241.4 tok/s prefill). With 8 GiB desktop reserve (7 + 8 = 15), fits 16 GB Macs.
+[[variant]]
+ctx = 32768
+peak_ram_gib = 7
+peak_gpu_gib = 7
+args = ["--ssd-streaming", "--ssd-streaming-cache-experts", "1GB"]
 
 [sampling]
 temperature = 1.0
