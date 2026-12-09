@@ -279,6 +279,48 @@ check("integrated graphics on xe with no name of its own is named by its device 
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
 
+# An Apple laptop: the AGX driver's render node is a unified GPU of all of RAM, named by
+# the SoC's device-tree compatible; other drivers' render nodes are not Apple's GPU.
+apple_drm = Path(os.environ["HOME"]) / "apple-drm"
+apple_dt = Path(os.environ["HOME"]) / "apple-dt"
+apple_dt.mkdir(parents=True)
+for driver in ("aurora", "asahi", "nvidia"):
+  (apple_drm / "drivers" / driver).mkdir(parents=True)
+for driver, render in (("aurora", "renderD128"), ("nvidia", "renderD129"), ("asahi", "renderD130")):
+  (apple_drm / "devices" / render).mkdir(parents=True)
+  (apple_drm / "devices" / render / "driver").symlink_to(apple_drm / "drivers" / driver)
+  (apple_drm / render).mkdir()
+  (apple_drm / render / "device").symlink_to(apple_drm / "devices" / render)
+(apple_dt / "compatible").write_bytes(b"apple,j316c\0apple,t6001\0apple,arm-platform\0")
+with patch.object(a, "apple_family", return_value="apple-m1-max"):
+  apples = a.apple_gpus(62, str(apple_drm))
+check("the AGX driver's render nodes are unified Apple GPUs of all of RAM, whatever their name",
+      [(g["vendor"], g["family"], g["render_node"], g["unified"], g["memory_gib"]) for g in apples] == [
+        ("apple", "apple-m1-max", "/dev/dri/renderD128", True, 62),
+        ("apple", "apple-m1-max", "/dev/dri/renderD130", True, 62)], str(apples))
+check("an Apple GPU addresses what the machine has (its ceiling is RAM, like the GB10)",
+      a.gpu_memory_ceiling_gib(apples[0], 62) == 62)
+check("a known SoC names its family from the device tree", a.apple_family(str(apple_dt)) == "apple-m1-max")
+(apple_dt / "compatible").write_bytes(b"apple,j999\0apple,t9999\0apple,arm-platform\0")
+check("a SoC the table does not know still names itself", a.apple_family(str(apple_dt)) == "apple-t9999")
+(apple_dt / "compatible").write_bytes(b"qemu,arm-virt\0")
+check("no Apple compatible still names a family for a runtime to match", a.apple_family(str(apple_dt)) == "apple")
+with patch.object(a, "platform_name", return_value="aarch64-apple"), patch.object(a, "amd_gpus", return_value=[]), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), \
+     patch.object(a, "apple_gpus", side_effect=lambda ram: apples), \
+     patch.object(a, "meminfo", return_value={"MemTotal": 62 * 2**30}), patch.object(a, "cached_pair", return_value=None):
+  apple_profile = a.machine_profile()
+check("an Apple machine lists its GPU and stops reading 'no supported GPU'",
+      [(g["vendor"], g["family"]) for g in apple_profile["gpus"]] == [("apple", "apple-m1-max"), ("apple", "apple-m1-max")]
+      and a.choose_gpu(apple_profile, "apple-m1-max")["render_node"] == "/dev/dri/renderD128", str(apple_profile["gpus"]))
+check("a runtime opts into Apple by vendor, like any other", a.runtime_supports(dict(runtime, gpus=["apple"]), apples[0])
+      and not a.runtime_supports(dict(runtime, gpus=["amd"]), apples[0]))
+(apple_drm / "devices" / "renderD128" / "driver").unlink()
+(apple_drm / "devices" / "renderD128" / "driver").symlink_to(apple_drm / "drivers" / "nvidia")
+with patch.object(a, "apple_family", return_value="apple-m1-max"):
+  mixed = a.apple_gpus(62, str(apple_drm))
+check("an eGPU enclosure's NVIDIA render node is not an Apple GPU", [(g["render_node"]) for g in mixed] == ["/dev/dri/renderD130"])
+
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
 kfd = Path(os.environ["HOME"]) / "amd-kfd"
