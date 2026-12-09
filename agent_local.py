@@ -4591,8 +4591,9 @@ def cmd_use(argv):
     # so a setup waiting for another's lock can be cancelled too. A second use
     # of the same recipe leaves a live owner in place; a detached unit takes
     # over the record its caller wrote.
-    owner = (load_installing(rid) or {}).get("pid")
-    if not (isinstance(owner, int) and owner != os.getpid() and os.path.exists(f"/proc/{owner}")):
+    record = load_installing(rid) or {}
+    owner = record.get("pid")
+    if owner != os.getpid() and not (isinstance(owner, int) and _pid_alive(owner, record.get("boot_id"), record.get("pid_start"))):
       update_installing(rid, pid=os.getpid())
   try:
     with Lock():
@@ -4625,7 +4626,7 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
     return 0
   systemctl("reset-failed", unit)
   if load_model(rid) is None and installing_idle(rid):
-    begin_installing(rid, recipe, measured_load)
+    begin_installing(rid, recipe, measured_load, detached=True)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Set up local model {rid}"]
   # The unit takes these from systemd-run's own environment by name, so the
@@ -5146,12 +5147,28 @@ def updating_path(rid):
 def updating(rid):
   """Whether an update of this model is under way: its marker names the process doing it, or
   was left by the caller of a detached update whose unit is doing it."""
-  pid = _read(updating_path(rid)).strip()
-  if not pid:
+  raw = _read(updating_path(rid)).strip()
+  if not raw:
     return False
-  if pid.isdigit() and os.path.exists(f"/proc/{pid}"):
-    return True
-  return systemctl("is-active", "--quiet", install_unit(rid)).returncode == 0
+  parts = raw.split()
+  now_boot = boot_id()
+  if parts[0] == "detached":
+    recorded_boot = parts[3] if len(parts) > 3 else None
+    if recorded_boot and now_boot and recorded_boot != now_boot:
+      return False
+    if len(parts) > 1 and parts[1].isdigit():
+      start = parts[2] if len(parts) > 2 and parts[2].isdigit() else None
+      if _pid_alive(int(parts[1]), recorded_boot, start):
+        return True
+    return install_unit_active(rid)
+  if parts[0].isdigit():
+    start = parts[1] if len(parts) > 1 and parts[1].isdigit() else None
+    recorded_boot = parts[2] if len(parts) > 2 else None
+    if recorded_boot and now_boot and recorded_boot != now_boot:
+      return False
+    if _pid_alive(int(parts[0]), recorded_boot, start):
+      return True
+  return install_unit_active(rid)
 
 
 def status_record(catalog, profile):
@@ -5173,12 +5190,15 @@ def status_record(catalog, profile):
       row["update_progress"] = install_row(rid, record)["install"]
   for rid in installing_models():
     record = load_installing(rid)
-    if record is not None and rid not in models:
-      row = install_row(rid, record)
-      cat = catalog.recipes.get(rid) or {}
-      if recipe_kind(cat) == "music" and "vocals" in cat:
-        row["vocals"] = bool(cat["vocals"])
-      models[rid] = row
+    if record is None or rid in models:
+      continue
+    if record.get("phase") != "failed" and not installing_alive(rid, record):
+      continue
+    row = install_row(rid, record)
+    cat = catalog.recipes.get(rid) or {}
+    if recipe_kind(cat) == "music" and "vocals" in cat:
+      row["vocals"] = bool(cat["vocals"])
+    models[rid] = row
   vram_fields = {}
   try:
     primary_gpu = choose_gpu(profile)
@@ -5217,9 +5237,8 @@ def write_status(catalog, profile, transitions=None, pending=None, publish=True)
 
   Collecting and replacing happen under one lock, so a writer that started
   earlier can't land its older snapshot over a newer one."""
-  ensure_dir(state_dir())
-  with open(os.path.join(state_dir(), "status.lock"), "w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
+  with _INSTALLING_LOCK, _status_lock():
+    _prune_stale_installing_locked()
     record = status_record(catalog, profile)
     now = int(time.time() * 1000)
     for rid, manifest in (pending or {}).items():
@@ -5467,10 +5486,12 @@ def cmd_update(argv):
     # Shown as updating from now on, while it waits for another setup too, with
     # its progress from the first moment: waiting, then the download, which
     # use publishes, then the reload, which activate reports as the model's own.
-    marker = f"{os.getpid()}\n"
+    marker = f"{os.getpid()} {process_start_time(os.getpid()) or '-'} {boot_id()}\n"
     write_atomic(updating_path(rid), marker)
     if installing_idle(rid):
       begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
+    else:
+      update_installing(rid, pid=os.getpid())
     write_status(catalog, profile)
     try:
       # One locked step with use's own: whether it runs and which model is the default are read
@@ -5508,9 +5529,9 @@ def detach_update(rid, catalog, profile):
     return
   systemctl("reset-failed", unit)
   # The panel shows it from now on; the unit's own process takes the marker over.
-  write_atomic(updating_path(rid), "detached\n")
+  write_atomic(updating_path(rid), f"detached {os.getpid()} {process_start_time(os.getpid()) or '-'} {boot_id()}\n")
   if installing_idle(rid):
-    begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
+    begin_installing(rid, (load_model(rid) or {}).get("recipe") or {}, detached=True)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Update local model {rid}"]
   env = dict(os.environ)
@@ -5732,7 +5753,7 @@ def cmd_remove(argv):
   if setting_up is not None:
     # Cancel first: the setup holds the lock this removal waits for.
     systemctl("stop", install_unit(rid))
-    stop_setup_process(setting_up.get("pid"))
+    stop_setup_process(setting_up.get("pid"), setting_up.get("boot_id"), setting_up.get("pid_start"))
   with Lock():
     manifest = load_model(rid)
     if manifest is None and setting_up is not None:
@@ -5802,10 +5823,12 @@ def removing_path(rid):
   return os.path.join(state_dir(), "removing", rid)
 
 
-def stop_setup_process(pid):
+def stop_setup_process(pid, recorded_boot=None, recorded_start=None):
   """A setup run from a terminal, which has no unit to stop: ends it if the
   pid still belongs to this engine's use command."""
   if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+    return
+  if not _pid_alive(pid, recorded_boot, recorded_start):
     return
   cmdline = _read(f"/proc/{pid}/cmdline").split("\0")
   if "use" not in cmdline or not any(part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline):
@@ -5815,7 +5838,8 @@ def stop_setup_process(pid):
   except OSError:
     return
   for _ in range(100):
-    if not os.path.exists(f"/proc/{pid}"):
+    now_start = process_start_time(pid)
+    if now_start is None or (recorded_start is not None and str(now_start) != str(recorded_start)):
       return
     time.sleep(0.1)
 
@@ -5825,9 +5849,52 @@ def stop_setup_process(pid):
 # A setup has no manifest until its model first starts, so the panel learns of it
 # from its installing record: what is being fetched, how far along and how fast,
 # or why it failed. The record goes once the manifest exists; a failed one stays
-# until `remove` dismisses it.
+# until `remove` dismisses it. A non-failed record whose setup process and unit
+# are gone (e.g. after a reboot or crash) is pruned on the next status write,
+# leaving partial weight files on disk so a new setup resumes cleanly.
 
 INSTALL_PHASES = ("waiting", "downloading", "failed")
+
+
+def boot_id():
+  """This boot's kernel UUID: a record from an earlier boot cannot belong to a live process."""
+  return _read("/proc/sys/kernel/random/boot_id")
+
+
+def process_start_time(pid):
+  """Start time (field 22 of /proc/<pid>/stat) of a live process, or None if gone or zombie."""
+  if not isinstance(pid, int) or pid <= 1:
+    return None
+  stat = _read(f"/proc/{pid}/stat")
+  end = stat.rfind(")")
+  if end < 0:
+    return None
+  fields = stat[end + 1:].split()
+  if len(fields) <= 19 or fields[0] in ("Z", "X") or not fields[19].isdigit():
+    return None
+  return fields[19]
+
+
+def _pid_alive(pid, recorded_boot=None, recorded_start=None):
+  """Whether `pid` still refers to the same live process that wrote a state record.
+  Boot ID and process start time prevent false positives from PID reuse across
+  reboots or crashes; legacy records without them fall back to checking cmdline."""
+  if not isinstance(pid, int) or pid <= 1:
+    return False
+  now_boot = boot_id()
+  if recorded_boot and now_boot and recorded_boot != now_boot:
+    return False
+  start = process_start_time(pid)
+  if start is None:
+    return False
+  if recorded_start is not None:
+    return str(start) == str(recorded_start)
+  if pid == os.getpid():
+    return True
+  cmdline = _read(f"/proc/{pid}/cmdline").split("\0")
+  return ("use" in cmdline or "update" in cmdline) and any(
+    part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline
+  )
 
 
 def installing_path(rid):
@@ -5837,6 +5904,28 @@ def installing_path(rid):
 def install_unit(rid):
   """The transient unit a detached setup runs in."""
   return f"omarchy-agent-local-use-{rid}.service"
+
+
+def install_unit_active(rid):
+  try:
+    return systemctl("is-active", "--quiet", install_unit(rid)).returncode == 0
+  except OSError:
+    return False
+
+
+def installing_alive(rid, record):
+  """Whether a non-failed installing record belongs to a setup still running on this boot."""
+  if not isinstance(record, dict):
+    return False
+  recorded_boot = record.get("boot_id")
+  now_boot = boot_id()
+  if recorded_boot and now_boot and recorded_boot != now_boot:
+    return False
+  if _pid_alive(record.get("pid"), recorded_boot, record.get("pid_start")):
+    return True
+  if _pid_alive(record.get("launcher_pid"), recorded_boot, record.get("launcher_start")):
+    return True
+  return install_unit_active(rid)
 
 
 def load_installing(rid):
@@ -5860,39 +5949,97 @@ def installing_models():
 _INSTALLING_LOCK = threading.Lock()
 
 
-def begin_installing(rid, recipe, load_seconds=None):
+@contextlib.contextmanager
+def _status_lock():
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "status.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
+
+
+def _prune_stale_installing_locked():
+  """Drop installing records and update markers left behind by a setup that died
+  (reboot, SIGKILL, crash), freeing any orphaned pull temp dir while leaving
+  partial weight files (.part) and verified blobs intact for resume."""
+  for rid in installing_models():
+    record = load_installing(rid)
+    if record is None or record.get("phase") == "failed":
+      continue
+    if not installing_alive(rid, record):
+      _remove_pull_tmp(record)
+      if os.path.exists(installing_path(rid)):
+        os.unlink(installing_path(rid))
+  updating_dir = os.path.join(state_dir(), "updating")
+  try:
+    names = sorted(os.listdir(updating_dir))
+  except OSError:
+    names = []
+  for rid in names:
+    if ID_RE.match(rid) and not updating(rid):
+      try:
+        os.unlink(updating_path(rid))
+      except OSError:
+        pass
+
+
+def begin_installing(rid, recipe, load_seconds=None, detached=False):
   """`load_seconds` is how long the catalog measured its start: the panel gives the
   download and the load that follows their shares of one bar from it."""
   kind = recipe_kind(recipe)
+  pid = os.getpid()
+  start = process_start_time(pid)
+  owner = {"launcher_pid": pid, "launcher_start": start} if detached else {"pid": pid, "pid_start": start}
   record = {"name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
             **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
             "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
-            "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds}
-  with _INSTALLING_LOCK:
+            "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds,
+            "boot_id": boot_id(), **owner}
+  with _INSTALLING_LOCK, _status_lock():
+    old = load_installing(rid)
+    if old is not None and (old.get("phase") == "failed" or not installing_alive(rid, old)):
+      _remove_pull_tmp(old)
     write_atomic(installing_path(rid), json.dumps(record) + "\n")
-    publish_installing(rid, record)
+    _publish_installing_locked(rid, record)
   return record
 
 
 def update_installing(rid, **fields):
-  with _INSTALLING_LOCK:
+  with _INSTALLING_LOCK, _status_lock():
     record = load_installing(rid)
     if record is None:
       return
+    if "pid" in fields:
+      pid = fields["pid"]
+      if "pid_start" not in fields:
+        fields["pid_start"] = process_start_time(pid)
+      if "boot_id" not in fields:
+        fields["boot_id"] = boot_id()
+      record.pop("launcher_pid", None)
+      record.pop("launcher_start", None)
     record.update(fields)
     write_atomic(installing_path(rid), json.dumps(record) + "\n")
-    publish_installing(rid, record)
+    _publish_installing_locked(rid, record)
 
 
 def owns_installing(rid):
-  return (load_installing(rid) or {}).get("pid") == os.getpid()
+  record = load_installing(rid) or {}
+  if record.get("pid") != os.getpid():
+    return False
+  recorded_boot = record.get("boot_id")
+  now_boot = boot_id()
+  if recorded_boot and now_boot and recorded_boot != now_boot:
+    return False
+  recorded_start = record.get("pid_start")
+  if recorded_start is not None:
+    return str(recorded_start) == str(process_start_time(os.getpid()))
+  return True
 
 
 def installing_idle(rid):
-  """No setup of this recipe is under way: none listed, or only one that failed,
-  which a new attempt replaces rather than inheriting its error and start."""
+  """No setup of this recipe is under way: none listed, failed, or left behind
+  by a setup whose process and unit are gone (e.g. after a reboot)."""
   record = load_installing(rid)
-  return record is None or record.get("phase") == "failed"
+  return record is None or record.get("phase") == "failed" or not installing_alive(rid, record)
 
 
 def fail_installing(rid, reason):
@@ -5900,7 +6047,7 @@ def fail_installing(rid, reason):
 
 
 def clear_installing(rid):
-  with _INSTALLING_LOCK:
+  with _INSTALLING_LOCK, _status_lock():
     if os.path.exists(installing_path(rid)):
       os.unlink(installing_path(rid))
 
@@ -5934,27 +6081,29 @@ def install_row(rid, record):
   }
 
 
+def _publish_installing_locked(rid, record):
+  path = os.path.join(state_dir(), "status.json")
+  try:
+    with open(path) as handle:
+      status = json.load(handle)
+  except (OSError, ValueError):
+    status = None
+  if not isinstance(status, dict) or not isinstance(status.get("models"), dict):
+    status = {"models": {}, "last": None, "ram_total_gib": round(gib(meminfo().get("MemTotal", 0)), 1), "best": None}
+  # An installed model keeps its own row: an update's progress rides on it.
+  row = status["models"].get(rid)
+  if row and row.get("unit", "installing") != "installing":
+    row["update_progress"] = install_row(rid, record)["install"]
+  else:
+    status["models"][rid] = install_row(rid, record)
+  write_atomic(path, json.dumps(status, indent=2) + "\n")
+
+
 def publish_installing(rid, record):
   """Rewrite only this setup's row: progress lands twice a second, and the full
   status a write_status collects asks systemd about every model."""
-  ensure_dir(state_dir())
-  path = os.path.join(state_dir(), "status.json")
-  with open(os.path.join(state_dir(), "status.lock"), "w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    try:
-      with open(path) as handle:
-        status = json.load(handle)
-    except (OSError, ValueError):
-      status = None
-    if not isinstance(status, dict) or not isinstance(status.get("models"), dict):
-      status = {"models": {}, "last": None, "ram_total_gib": round(gib(meminfo().get("MemTotal", 0)), 1), "best": None}
-    # An installed model keeps its own row: an update's progress rides on it.
-    row = status["models"].get(rid)
-    if row and row.get("unit", "installing") != "installing":
-      row["update_progress"] = install_row(rid, record)["install"]
-    else:
-      status["models"][rid] = install_row(rid, record)
-    write_atomic(path, json.dumps(status, indent=2) + "\n")
+  with _status_lock():
+    _publish_installing_locked(rid, record)
 
 
 def removal_rate():
