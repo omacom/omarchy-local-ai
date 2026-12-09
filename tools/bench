@@ -90,12 +90,15 @@ def toml_dumps(data, prefix=""):
 
 BENCH_SHORT = "Write a bash function that prints the 20 largest files under a directory, human-readable sizes, handling spaces in names. Just the code."
 BENCH_LONG_QUESTION = "Above are shell scripts from a Linux desktop project. Pick the one with the most fragile error handling, name it, and rewrite its worst function to be robust. Show the code."
+BENCH_FULL_CORPUS_CTX = 65536
+BENCH_REPLY_TOKENS = 512
+BENCH_CHAT_HEADROOM = 512
 # An agent's everyday edit: the reply is mostly a copy of the file, which is
 # where speculative decoding and prompt lookup pay off.
 BENCH_EDIT_QUESTION = "Rename the function `ensure_dir` to `make_dir` everywhere in the file above. Reply with the complete updated file and nothing else."
 
 
-def bench_request(prompt, model, key, max_tokens=512):
+def bench_request(prompt, model, key, max_tokens=BENCH_REPLY_TOKENS):
   body = {
     "model": model,
     "messages": [{"role": "user", "content": prompt}],
@@ -210,6 +213,7 @@ def cmd_bench(argv):
   args = parser.parse_args(argv)
   active = resolve_model(args.recipe, running_only=True)
   image = manifest_kind(active) == "image"
+  ctx = active["variant"].get("ctx")
   corpus = os.path.join(ROOT, "bench", "context.txt")
   if not image and not os.path.isfile(corpus):
     raise LocalError("The checkout has no bench/context.txt prompt corpus")
@@ -238,7 +242,7 @@ def cmd_bench(argv):
       # Not under "image", which names the runtime image the record was measured with.
       timings = {"generation": bench_image(rid, key, active)}
     else:
-      timings = bench_text(rid, key, corpus)
+      timings = bench_text(rid, key, corpus, ctx)
   finally:
     stop.set()
     sampler.join()
@@ -254,7 +258,7 @@ def cmd_bench(argv):
     "measured_at": time.strftime("%Y-%m-%d"),
     "catalog_version": active.get("catalog", {}).get("version"),
     "image": active["image"],
-    "ctx": active["variant"].get("ctx"),
+    "ctx": ctx,
     "machine": {
       "platform": active["profile"]["platform"],
       "gpu": active["gpu"],
@@ -279,7 +283,8 @@ def cmd_bench(argv):
     "artifacts": pins,
     **timings,
     "method": f"tools/bench: 1 warmup, then {BENCH_IMAGES} {BENCH_IMAGE_SIZE}x{BENCH_IMAGE_SIZE} images through /v1/images/generations at the recipe's default steps, the median kept" if image else
-              "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed",
+              "tools/bench: 2 warmups, then a short prompt, a long prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+              + (". Warmup and long prompt use context-limited UTF-8 excerpts" if ctx and ctx < BENCH_FULL_CORPUS_CTX else ""),
   }
   text = toml_dumps(record)
   if args.output:
@@ -290,22 +295,39 @@ def cmd_bench(argv):
   return 0
 
 
-def bench_text(rid, key, corpus):
+def bench_prompt(context, question, budget=None, *, tail=False):
+  suffix = "\n\n" + question
+  if budget is not None:
+    # A UTF-8 byte budget conservatively bounds tokens for the shell corpus.
+    excerpt = context.encode("utf-8")
+    size = budget - len(suffix.encode("utf-8"))
+    if size <= 0:
+      raise LocalError("Context is too small for the benchmark prompt")
+    context = (excerpt[-size:] if tail else excerpt[:size]).decode("utf-8", errors="ignore")
+  return context + suffix
+
+
+def bench_text(rid, key, corpus, ctx=None):
   with open(corpus, encoding="utf-8") as handle:
     context = handle.read()
-  say(f"Benchmarking {rid}: short prompt, ~32K-token prompt and a code edit (greedy, thinking off, 512 tokens out)")
+  with open(os.path.join(ROOT, "bench", "edit.py.txt"), encoding="utf-8") as handle:
+    edit_prompt = "```python\n" + handle.read() + "```\n\n" + BENCH_EDIT_QUESTION
+  budget = None
+  if ctx and ctx < BENCH_FULL_CORPUS_CTX:
+    budget = ctx - BENCH_REPLY_TOKENS - BENCH_CHAT_HEADROOM
+    if len(edit_prompt.encode("utf-8")) > budget:
+      raise LocalError(f"Context {ctx} is too small for the benchmark's full code edit")
+  say(f"Benchmarking {rid}: short prompt, long prompt and a code edit (greedy, thinking off, 512 tokens out)")
   # Warm what the measured requests use: a reply long enough to run speculative drafting, and a
   # few thousand prompt tokens. The prompt is the corpus's tail, so it shares no prefix with the
   # measured prompts and their prompt caches stay cold.
   bench_request("Count from 1 to 60, separated by commas.", rid, key, max_tokens=128)
-  bench_request(context[-16000:] + "\n\nSummarize this in one sentence.", rid, key, max_tokens=32)
+  bench_request(bench_prompt(context[-16000:], "Summarize this in one sentence.", budget, tail=True), rid, key, max_tokens=32)
   short = bench_request(BENCH_SHORT, rid, key)
   say(f"  short: decode {short['decode_tok_s']} tok/s, first token {short['ttft_s']}s")
-  long = bench_request(context + "\n\n" + BENCH_LONG_QUESTION, rid, key)
+  long = bench_request(bench_prompt(context, BENCH_LONG_QUESTION, budget), rid, key)
   say(f"  long ({long['prompt_tokens']} tokens): first token {long['ttft_s']}s, prefill {long['prefill_tok_s']} tok/s, decode {long['decode_tok_s']} tok/s")
-  with open(os.path.join(ROOT, "bench", "edit.py.txt"), encoding="utf-8") as handle:
-    code = handle.read()
-  edit = bench_request("```python\n" + code + "```\n\n" + BENCH_EDIT_QUESTION, rid, key)
+  edit = bench_request(edit_prompt, rid, key)
   say(f"  edit ({edit['prompt_tokens']} tokens): decode {edit['decode_tok_s']} tok/s")
   return {"short": short, "long": long, "edit": edit}
 

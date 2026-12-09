@@ -325,7 +325,9 @@ The local models panel watches `network.json` and runs `network --write` when it
 
 Maintainers run [tools/bench](../tools/bench) from a checkout against a running
 model. It imports the checkout engine and uses [bench/context.txt](../bench/context.txt)
-for the long prompt. For an image model it times a warmup and three 1024×1024 images through
+for the long prompt. Below 64K context, it uses a shorter excerpt and leaves space for the chat
+template and reply. The measurement records the actual prompt token count.
+For an image model it times a warmup and three 1024×1024 images through
 `/v1/images/generations` at the recipe's default steps, keeping the median, and the GPU memory
 at its peak. Measurements remain catalog evidence; the benchmark tool
 and prompt corpus do not need to be installed.

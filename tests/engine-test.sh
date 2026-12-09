@@ -1021,6 +1021,33 @@ check("bench names an ARM CPU's core types from lscpu", bench.cpu_name("processo
 check("bench reads the NVIDIA driver version", bench.nvidia_driver("NVRM version: NVIDIA UNIX Open Kernel Module for aarch64  615.78.08  Release Build  (root@host)\n") == "615.78.08"
       and bench.nvidia_driver("NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.95.05  Release Build\n") == "580.95.05" and bench.nvidia_driver("") == "")
 
+bench_corpus = Path(os.environ["ENGINE_ROOT"]) / "bench/context.txt"
+bench_timing = {"prompt_tokens": 100, "decode_tok_s": 10, "ttft_s": 1, "prefill_tok_s": 100}
+with patch.dict(bench.bench_text.__globals__, {"bench_request": MagicMock(return_value=bench_timing)}) as patched:
+  request = patched["bench_request"]
+  bench.bench_text("inkling", "test-key", bench_corpus, 32768)
+  prompts = [call.args[0] for call in request.call_args_list]
+  long_prompt = prompts[3]
+  check("the 32K benchmark keeps its workload within context with space for the template and reply",
+        len(prompts) == 5
+        and max(len(prompt.encode("utf-8")) for prompt in prompts) + bench.BENCH_CHAT_HEADROOM + bench.BENCH_REPLY_TOKENS <= 32768
+        and long_prompt.endswith(bench.BENCH_LONG_QUESTION)
+        and prompts[4].endswith(bench.BENCH_EDIT_QUESTION))
+  request.reset_mock()
+  bench.bench_text("inkling", "test-key", bench_corpus, 65536)
+  full_corpus = bench_corpus.read_text(encoding="utf-8")
+  edit_source = bench_corpus.with_name("edit.py.txt").read_text(encoding="utf-8")
+  full_edit = "```python\n" + edit_source + "```\n\n" + bench.BENCH_EDIT_QUESTION
+  check("the 64K benchmark retains the original warmup, long prompt and complete code edit",
+        request.call_args_list[1].args[0] == full_corpus[-16000:] + "\n\nSummarize this in one sentence."
+        and request.call_args_list[3].args[0] == full_corpus + "\n\n" + bench.BENCH_LONG_QUESTION
+        and request.call_args_list[4].args[0] == full_edit == prompts[4])
+  request.reset_mock()
+  raises("a context too small for the full code edit fails early",
+         lambda: bench.bench_text("inkling", "test-key", bench_corpus, 4096),
+         "too small for the benchmark's full code edit")
+  check("an undersized context makes no benchmark requests", not request.called)
+
 # Models run side by side, each on its own port; an agent pointed at one must
 # never land on another, so ports are distinct, stable, and freed on removal.
 first, second = a.port_for("model-a"), a.port_for("model-b")
