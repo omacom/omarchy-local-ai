@@ -4519,15 +4519,19 @@ def _lookup_recipe(catalog, target):
   return catalog.recipes[target]
 
 
-def cmd_use(argv):
-  parser = argparse.ArgumentParser(prog="omarchy models use")
+def use_parser(parser_type=argparse.ArgumentParser, **kwargs):
+  parser = parser_type(prog="omarchy models use", **kwargs)
   parser.add_argument("target", help="best, or a recipe id")
   parser.add_argument("kind", nargs="?", choices=KINDS, help="with best: the kind of model, text, image, video, music or voice")
   parser.add_argument("--ctx", type=int)
   parser.add_argument("--gpu")
   parser.add_argument("--seed", help="reuse matching files from this directory before downloading")
   parser.add_argument("--detach", action="store_true", help="set it up in the background; the local models panel shows its progress")
-  args = parser.parse_args(argv)
+  return parser
+
+
+def cmd_use(argv):
+  args = use_parser().parse_args(argv)
   catalog = load_catalog()
   profile = machine_profile()
   gpu = choose_gpu(profile, args.gpu) if args.gpu else None
@@ -5796,8 +5800,7 @@ def stop_setup_process(pid):
   pid still belongs to this engine's use command."""
   if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
     return
-  cmdline = _proc_text(pid, "cmdline").split("\0")
-  if "use" not in cmdline or not any(part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline):
+  if setup_use_args(pid) is None:
     return
   try:
     os.kill(pid, signal.SIGTERM)
@@ -5867,6 +5870,19 @@ def setup_owner():
   return {"pid": pid, "boot_id": _read("/proc/sys/kernel/random/boot_id"), "pid_started": setup_process_start(pid)}
 
 
+def setup_use_args(pid):
+  command = _proc_text(pid, "cmdline").rstrip("\0").split("\0")
+  for index, arg in enumerate(command[:-1]):
+    if os.path.basename(arg) in ("omarchy-local-ai", "agent_local.py"):
+      return command[index + 2:] if command[index + 1] == "use" else None
+  return None
+
+
+class _LegacyUseParser(argparse.ArgumentParser):
+  def error(self, message):
+    raise argparse.ArgumentError(None, message)
+
+
 def setup_owner_alive(rid, record):
   if record.get("boot_id") and record["boot_id"] != _read("/proc/sys/kernel/random/boot_id"):
     return False
@@ -5882,29 +5898,15 @@ def setup_owner_alive(rid, record):
     boot = re.search(r"^btime (\d+)$", _read("/proc/stat"), re.M)
     if boot and since < int(boot[1]) * 1000:
       return False
-  command = _proc_text(pid, "cmdline").rstrip("\0").split("\0")
-  for index, arg in enumerate(command[:-1]):
-    if os.path.basename(arg) in ("omarchy-local-ai", "agent_local.py"):
-      action, *args = command[index + 1:]
-      break
-  else:
+  args = setup_use_args(pid)
+  if args is None:
     return False
-  if action == "update":
-    return _read(updating_path(rid)) == str(pid)
-  if action != "use":
+  try:
+    parsed = use_parser(_LegacyUseParser, add_help=False).parse_args(args)
+  except argparse.ArgumentError:
     return False
-  positional = []
-  remaining = iter(args)
-  for arg in remaining:
-    if arg == "--":
-      positional.extend(remaining)
-      break
-    # argparse permits unambiguous prefixes, for example --c for --ctx.
-    if arg.startswith("--") and any(flag.startswith(arg) for flag in ("--ctx", "--gpu", "--seed")):
-      next(remaining, None)
-    elif not arg.startswith("-"):
-      positional.append(arg)
-  return positional in ([rid], ["best", record.get("kind", "text")])
+  return (parsed.target == rid and parsed.kind is None
+          or parsed.target == "best" and parsed.kind == record.get("kind", "text"))
 
 
 def install_interrupted(rid, record):
@@ -5959,8 +5961,8 @@ def begin_installing(rid, recipe, load_seconds=None):
 
 
 def release_installing_launcher(rid):
-  # A detached worker can finish before its launcher's systemd-run returns.
-  # Only release the launcher's record if the worker hasn't claimed it.
+  # The worker's exit hook may have published a waiting row while the launcher was still alive.
+  # Reconcile it now, unless the worker already claimed or finished the setup.
   with installing_lock():
     record = load_installing(rid)
     if record and record.get("phase") == "waiting" and owns_installing(rid, record):

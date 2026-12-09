@@ -2054,6 +2054,15 @@ with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)):
   read_proc = a._proc_text
   with patch.object(a, "_proc_text", side_effect=lambda pid, name: legacy_command if name == "cmdline" else read_proc(pid, name)):
     check("a legacy installer with abbreviated options still owns its download", not a.installing_idle(orphan))
+    check("a legacy installer for another recipe cannot claim this download",
+          not a.setup_owner_alive("some-other-model", a.load_installing(orphan)))
+  legacy_update = "\0".join(("/usr/bin/omarchy-local-ai", "update", orphan, ""))
+  update_marker = Path(a.updating_path(orphan))
+  update_marker.parent.mkdir(parents=True, exist_ok=True)
+  update_marker.write_text(str(os.getpid()))
+  with patch.object(a, "_proc_text", side_effect=lambda pid, name: legacy_update if name == "cmdline" else read_proc(pid, name)):
+    check("a legacy PID running update is not an owner of a setup", a.installing_idle(orphan))
+  update_marker.unlink()
   retried = a.begin_installing(orphan, {"name": "Orphaned download"})
   check("retry replaces the stale record and preserves its partial download",
         retried["phase"] == "waiting" and retried["error"] == "" and retried["partials"] == [partial.name]
@@ -2090,13 +2099,24 @@ check("removing a model with a cancelled background update drops its pull temp d
 
 # --detach hands the setup to a transient user unit and returns.
 a.clear_installing(rid)
-with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
+def exit_before_handoff(*args, **kwargs):
+  record = a.load_installing(rid)
+  status = a.install_status(rid, record)
+  check("the worker's exit hook still sees the live launcher's waiting record", status["phase"] == "waiting")
+  a.publish_installing(rid, status)
+  return SimpleNamespace(returncode=0, stdout="", stderr="")
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", side_effect=exit_before_handoff) as run:
   check("a detached setup returns at once", a.detach_use(rid, SimpleNamespace(ctx=8192, gpu=None, seed=None), cat.recipes[rid]) == 0)
   argv = run.call_args.args[0]
 check("a detached setup runs use in its own user unit", argv[:3] == ["systemd-run", "--user", "--collect"] and f"--unit={a.install_unit(rid)}" in argv and argv[-4:-2] == ["use", rid] and argv[-2:] == ["--ctx", "8192"], " ".join(argv))
 check("a detached setup refreshes cached status when its worker exits",
       f"--property=ExecStopPost=-{a._quote(a.ENGINE)} status --write" in argv)
 check("a detached setup is listed before its unit starts", a.load_installing(rid)["phase"] == "waiting")
+launcher = a.load_installing(rid)
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)):
+  cached = json.loads(Path(a.state_dir(), "status.json").read_text())["models"][rid]
+  check("the successful launcher handoff repairs cached status when the worker already exited",
+        launcher["pid"] is None and cached["install"]["phase"] == "failed" and a.installing_idle(rid))
 a.clear_installing(rid)
 with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_value", "OMARCHY_LOCAL_AI_CATALOG": "relative/catalog"}), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
   a.detach_use(rid, SimpleNamespace(ctx=None, gpu=None, seed=None), cat.recipes[rid])
