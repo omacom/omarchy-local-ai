@@ -4628,7 +4628,8 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
     say(f"{rid} is already being set up; follow it with: journalctl --user -u {unit} -f")
     return 0
   systemctl("reset-failed", unit)
-  if load_model(rid) is None and installing_idle(rid):
+  created = load_model(rid) is None and installing_idle(rid)
+  if created:
     begin_installing(rid, recipe, measured_load, detached=True)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Set up local model {rid}"]
@@ -4653,7 +4654,7 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
   result = subprocess.run(command, capture_output=True, text=True, env=env)
   if result.returncode != 0:
     reason = (result.stderr.strip().splitlines() or ["systemd-run failed"])[-1]
-    if load_model(rid) is None:
+    if created:
       fail_installing(rid, reason)
     raise LocalError(f"Can't start the setup of {rid}: {reason}")
   say(f"Setting up {rid} in the background; the local models panel shows its progress, or follow it with: journalctl --user -u {unit} -f")
@@ -5174,6 +5175,19 @@ def updating(rid):
   return install_unit_active(rid)
 
 
+def _updating_pid_alive(rid):
+  """Whether the updating marker names a live update worker process (not a detached launcher)."""
+  raw = _read(updating_path(rid)).strip()
+  if not raw:
+    return False
+  parts = raw.split()
+  if not parts[0].isdigit():
+    return False
+  start = parts[1] if len(parts) > 1 and parts[1].isdigit() else None
+  recorded_boot = parts[2] if len(parts) > 2 else None
+  return _pid_alive(int(parts[0]), recorded_boot, start)
+
+
 def status_record(catalog, profile):
   models = {rid: model_record(rid, load_model(rid), profile) for rid in known_models()}
   # A model runs as the recipe it was set up from, but its maker's mark
@@ -5489,14 +5503,19 @@ def cmd_update(argv):
     # Shown as updating from now on, while it waits for another setup too, with
     # its progress from the first moment: waiting, then the download, which
     # use publishes, then the reload, which activate reports as the model's own.
+    # A queued update leaves a live owner's marker and progress record in place
+    # until it acquires the lock; a detached unit takes over its launcher's record.
     marker = f"{os.getpid()} {process_start_time(os.getpid()) or '-'} {boot_id()}\n"
-    write_atomic(updating_path(rid), marker)
-    if installing_idle(rid):
-      begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
-    else:
-      # A detached update's unit takes over the record its caller wrote, as it does the marker.
-      update_installing(rid, pid=os.getpid())
-    write_status(catalog, profile)
+    existing = load_installing(rid)
+    if not _updating_pid_alive(rid):
+      if existing is None or existing.get("phase") == "failed" or not installing_alive(rid, existing):
+        write_atomic(updating_path(rid), marker)
+        begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
+        write_status(catalog, profile)
+      elif existing.get("launcher_pid") is not None and not _installing_pid_alive(existing):
+        write_atomic(updating_path(rid), marker)
+        update_installing(rid, pid=os.getpid())
+        write_status(catalog, profile)
     try:
       # One locked step with use's own: whether it runs and which model is the default are read
       # once nothing else can start it or set another up, and put back before anything can.
@@ -5505,6 +5524,18 @@ def cmd_update(argv):
         if manifest is None or not pending_update(manifest, catalog, profile):
           say(f"{rid} is up to date")
           continue
+        took_over = _read(updating_path(rid)) != marker.strip()
+        if took_over:
+          write_atomic(updating_path(rid), marker)
+        existing = load_installing(rid)
+        if existing is None or existing.get("phase") == "failed" or not installing_alive(rid, existing):
+          begin_installing(rid, manifest.get("recipe") or {})
+          took_over = True
+        elif not owns_installing(rid):
+          update_installing(rid, pid=os.getpid(), phase="waiting", error="", done_bytes=0, total_bytes=0, rate_bytes_s=0)
+          took_over = True
+        if took_over:
+          write_status(catalog, profile)
         was_running = unit_active(rid)
         default = _read(os.path.join(state_dir(), "last"))
         ctx = manifest["variant"].get("ctx")
@@ -5518,9 +5549,13 @@ def cmd_update(argv):
     finally:
       # Another update of the same model that took the marker over keeps it.
       if _read(updating_path(rid)) == marker.strip():
-        os.unlink(updating_path(rid))
-        clear_installing(rid)
-      write_status(catalog, profile)
+        try:
+          os.unlink(updating_path(rid))
+        except OSError:
+          pass
+        if owns_installing(rid):
+          clear_installing(rid)
+        write_status(catalog, profile)
   return status
 
 
@@ -5533,8 +5568,12 @@ def detach_update(rid, catalog, profile):
     return
   systemctl("reset-failed", unit)
   # The panel shows it from now on; the unit's own process takes the marker over.
-  write_atomic(updating_path(rid), f"detached {os.getpid()} {process_start_time(os.getpid()) or '-'} {boot_id()}\n")
-  if installing_idle(rid):
+  marker = f"detached {os.getpid()} {process_start_time(os.getpid()) or '-'} {boot_id()}\n"
+  wrote_marker = not _updating_pid_alive(rid)
+  if wrote_marker:
+    write_atomic(updating_path(rid), marker)
+  created_installing = installing_idle(rid)
+  if created_installing:
     begin_installing(rid, (load_model(rid) or {}).get("recipe") or {}, detached=True)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Update local model {rid}"]
@@ -5546,11 +5585,13 @@ def detach_update(rid, catalog, profile):
       command.append(f"--setenv={name}")
   result = subprocess.run(command + [entry, "update", rid], capture_output=True, text=True, env=env)
   if result.returncode != 0:
-    try:
-      os.unlink(updating_path(rid))
-    except OSError:
-      pass
-    clear_installing(rid)
+    if wrote_marker and _read(updating_path(rid)) == marker.strip():
+      try:
+        os.unlink(updating_path(rid))
+      except OSError:
+        pass
+    if created_installing:
+      clear_installing(rid)
     raise LocalError(f"Can't start the update of {rid}: {(result.stderr.strip().splitlines() or ['systemd-run failed'])[-1]}")
   write_status(catalog, profile)
   say(f"Updating {rid} in the background; the local models panel shows it, or follow it with: journalctl --user -u {unit} -f")
@@ -5937,6 +5978,14 @@ def installing_alive(rid, record):
   if _pid_alive(record.get("launcher_pid"), recorded_boot, record.get("launcher_start")):
     return True
   return install_unit_active(rid)
+
+
+def _installing_pid_alive(record):
+  """Whether a non-failed installing record names a live setup/update worker process."""
+  if not isinstance(record, dict) or record.get("phase") == "failed":
+    return False
+  owner = record.get("pid")
+  return isinstance(owner, int) and _pid_alive(owner, record.get("boot_id"), record.get("pid_start"))
 
 
 def load_installing(rid):

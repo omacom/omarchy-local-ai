@@ -2290,6 +2290,87 @@ with patch.object(a, "known_models", return_value=["current"]), patch.object(a, 
         after_reboot["updating"] is False and "update_progress" not in after_reboot and not Path(a.updating_path("current")).exists() and a.load_installing("current") is None and not upd_reboot_pull.exists(),
         repr((after_reboot.get("updating"), after_reboot.get("update_progress"), Path(a.updating_path("current")).exists(), a.load_installing("current"))))
 
+# A queued foreground update leaves a live update's marker, owner pid and pull_tmp intact until it acquires the lock.
+live_upd_pull = staging / "podman-pull-live-update"
+live_upd_pull.mkdir(exist_ok=True)
+(live_upd_pull / "layer").write_bytes(b"active")
+live_upd_marker = f"{os.getppid()} {a.process_start_time(os.getppid())} {a.boot_id()}"
+a.write_atomic(a.updating_path("current"), live_upd_marker + "\n")
+a.begin_installing("current", {"name": "Current"})
+a.update_installing("current", pid=os.getppid(), phase="downloading", done_bytes=123, total_bytes=456, pull_tmp=live_upd_pull.name)
+class QueuedUpdateInterrupted:
+  def __enter__(self):
+    self.pid_before = (a.load_installing("current") or {}).get("pid")
+    self.marker_before = a._read(a.updating_path("current")).strip()
+    raise KeyboardInterrupt
+  def __exit__(self, *exc):
+    return False
+queued_int = QueuedUpdateInterrupted()
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=queued_int), patch.object(a, "write_status"):
+  try:
+    a.cmd_update(["current"])
+  except KeyboardInterrupt:
+    pass
+check("a queued update leaves a live update's owner pid and marker alone while waiting for the lock",
+      queued_int.pid_before == os.getppid() and queued_int.marker_before == live_upd_marker,
+      repr((queued_int.pid_before, queued_int.marker_before)))
+with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "free_memory", return_value=(64, 48)), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  still_live = a.write_status(a.load_catalog(), profile, publish=False)["models"]["current"]
+check("write_status keeps the live update's record and pull_tmp after a queued update dies",
+      still_live["updating"] is True and (a.load_installing("current") or {}).get("pid") == os.getppid() and live_upd_pull.exists(),
+      repr((still_live.get("updating"), a.load_installing("current"), live_upd_pull.exists())))
+
+# Once the queued update acquires the lock after the prior owner dies, it takes ownership cleanly.
+class QueuedUpdateTakeover:
+  def __enter__(self):
+    self.pid_before = (a.load_installing("current") or {}).get("pid")
+    a.update_installing("current", pid=99999999, pid_start="1")
+    a.write_atomic(a.updating_path("current"), f"99999999 1 {a.boot_id()}\n")
+    return self
+  def __exit__(self, *exc):
+    return False
+takeover_lock = QueuedUpdateTakeover()
+during_use = {}
+def capture_use(argv):
+  during_use["record"] = a.load_installing("current")
+  during_use["marker"] = a._read(a.updating_path("current")).strip()
+  return 0
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=takeover_lock), patch.object(a, "unit_active", side_effect=[True, True]), \
+     patch.object(a, "cmd_use", side_effect=capture_use), patch.object(a, "write_status"), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  check("a queued update takes ownership once it acquires the lock",
+        a.cmd_update(["current"]) == 0 and takeover_lock.pid_before == os.getppid()
+        and (during_use["record"] or {}).get("pid") == os.getpid() and (during_use["record"] or {}).get("phase") == "waiting"
+        and during_use["marker"].startswith(f"{os.getpid()} ") and not Path(a.updating_path("current")).exists()
+        and a.load_installing("current") is None and not live_upd_pull.exists(),
+        repr((takeover_lock.pid_before, during_use, Path(a.updating_path("current")).exists(), a.load_installing("current"))))
+
+# A detached update unit takes over its launcher_pid-only record and detached marker before acquiring the lock.
+a.write_atomic(a.updating_path("current"), f"detached {os.getppid()} {a.process_start_time(os.getppid())} {a.boot_id()}\n")
+a.begin_installing("current", {"name": "Current"}, detached=True)
+class DetachedUnitLock:
+  def __enter__(self):
+    self.record_before = a.load_installing("current")
+    self.marker_before = a._read(a.updating_path("current")).strip()
+    return self
+  def __exit__(self, *exc):
+    return False
+detached_lock = DetachedUnitLock()
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=detached_lock), patch.object(a, "unit_active", side_effect=[True, True]), \
+     patch.object(a, "cmd_use", return_value=0), patch.object(a, "write_status"):
+  check("a detached update unit takes over its launcher's record and marker before waiting for the lock",
+        a.cmd_update(["current"]) == 0 and (detached_lock.record_before or {}).get("pid") == os.getpid()
+        and "launcher_pid" not in (detached_lock.record_before or {}) and detached_lock.marker_before.startswith(f"{os.getpid()} ")
+        and not Path(a.updating_path("current")).exists() and a.load_installing("current") is None,
+        repr((detached_lock.record_before, detached_lock.marker_before)))
+
 # stop_setup_process does not signal a pid recorded on a previous boot.
 with patch.object(a.os, "kill") as kill:
   a.stop_setup_process(os.getppid(), recorded_boot="old-boot-uuid")
