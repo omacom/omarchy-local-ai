@@ -169,7 +169,9 @@ RUN shopt -s nullglob \
  && cp /src/xgrammar/NOTICE "${PREFIX}/LICENSES/xgrammar-NOTICE.txt" \
  && cp /src/xgrammar/3rdparty/dlpack/LICENSE "${PREFIX}/LICENSES/dlpack-Apache-2.0.txt" \
  && cp /opt/tf-patches/*.patch "${PREFIX}/LICENSES/patches/" \
- && patches=(/opt/tf-patches/0*.patch) \
+ && mapfile -t listed < <(awk 'NF { print $2 }' /opt/tf-patches/SHA256SUMS) \
+ && { (( ${#listed[@]} == 4 )) \
+      || { echo "BUILD-INFO: SHA256SUMS lists ${#listed[@]} patches, want 4" >&2; exit 1; }; } \
  && { echo "tf_repo=${TF_REPO}"; echo "tf_ref=${TF_REF}"; echo "tf_commit=$(git rev-parse HEAD)"; \
       echo "tf_version=$("${PREFIX}/native/bin/tensorfold-native" --version)"; \
       echo "zig=${ZIG_VERSION} cpu=${ZIG_CPU} sm=${SM} flashnext-shape=a3b optimize=fast strip=${STRIP}"; \
