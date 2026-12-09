@@ -115,9 +115,12 @@ how fast, rewritten twice a second. Once activation begins, the pending row
 of an activating model replaces it, and the record goes when the manifest is
 saved. A failed setup keeps its record, with the reason as `error`, until
 `remove` dismisses it. An active record left behind when a setup's process and
-transient unit are gone (such as after a reboot or kill) is dropped on the next
-status write along with any orphaned image pull temp directory, while partial
-weight files and verified blobs stay on disk so a new `use` resumes from them.
+transient unit are gone (such as after a reboot or kill) frees any orphaned
+image pull temp directory on the next status write: for a first setup it
+transitions to `failed` (`Download interrupted`), keeping its partial file list
+so `remove` can reclaim disk space while a retry (`use`) resumes from partial
+weight files and verified blobs; for an update of an already-installed model
+the stale installing record and update marker are removed.
 `use --detach` resolves and checks the recipe, then
 runs the setup in the transient user unit `omarchy-agent-local-use-<recipe>`,
 so it outlives the panel or terminal that asked for it. `remove` of a setup in

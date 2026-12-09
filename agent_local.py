@@ -4603,7 +4603,10 @@ def cmd_use(argv):
       if fresh:
         # Whoever holds the lock does the work, so it is the one remove signals:
         # a queued retry takes over from the attempt that failed before it.
-        update_installing(rid, pid=os.getpid())
+        if (load_installing(rid) or {}).get("phase") == "failed":
+          update_installing(rid, pid=os.getpid(), phase="waiting", error="", done_bytes=0, total_bytes=0, rate_bytes_s=0)
+        else:
+          update_installing(rid, pid=os.getpid())
       return _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load)
   except KeyboardInterrupt:
     # A caller still waiting on another's setup leaves that setup's record alone.
@@ -5193,7 +5196,7 @@ def status_record(catalog, profile):
     if record is None or rid in models:
       continue
     if record.get("phase") != "failed" and not installing_alive(rid, record):
-      continue
+      record = _interrupted_installing(record)
     row = install_row(rid, record)
     cat = catalog.recipes.get(rid) or {}
     if recipe_kind(cat) == "music" and "vocals" in cat:
@@ -5491,6 +5494,7 @@ def cmd_update(argv):
     if installing_idle(rid):
       begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
     else:
+      # A detached update's unit takes over the record its caller wrote, as it does the marker.
       update_installing(rid, pid=os.getpid())
     write_status(catalog, profile)
     try:
@@ -5850,8 +5854,9 @@ def stop_setup_process(pid, recorded_boot=None, recorded_start=None):
 # from its installing record: what is being fetched, how far along and how fast,
 # or why it failed. The record goes once the manifest exists; a failed one stays
 # until `remove` dismisses it. A non-failed record whose setup process and unit
-# are gone (e.g. after a reboot or crash) is pruned on the next status write,
-# leaving partial weight files on disk so a new setup resumes cleanly.
+# are gone (e.g. after a reboot or crash) becomes failed on the next status write
+# for a fresh setup (preserving its partial file list for `remove` or retry) and
+# is removed for an already-installed model's stale update.
 
 INSTALL_PHASES = ("waiting", "downloading", "failed")
 
@@ -5907,10 +5912,16 @@ def install_unit(rid):
 
 
 def install_unit_active(rid):
+  """Whether the transient setup unit is active, or uncertain (e.g. systemd
+  unreachable or timed out). Returns False only when systemd positively reports
+  the unit inactive, failed or unknown, so transient errors never falsely fail
+  or prune a live download."""
   try:
-    return systemctl("is-active", "--quiet", install_unit(rid)).returncode == 0
-  except OSError:
-    return False
+    result = systemctl("is-active", install_unit(rid), timeout=5)
+  except (OSError, subprocess.TimeoutExpired):
+    return True
+  state = (getattr(result, "stdout", "") or "").strip()
+  return state not in ("inactive", "failed", "unknown")
 
 
 def installing_alive(rid, record):
@@ -5957,17 +5968,31 @@ def _status_lock():
     yield
 
 
+def _interrupted_installing(record):
+  """Turn an active installing record left by a dead setup into a failed one,
+  preserving `partials` and `image` so `remove` can still reclaim disk space."""
+  updated = dict(record)
+  updated.update({"phase": "failed", "rate_bytes_s": 0, "error": "Download interrupted"})
+  for key in ("pid", "pid_start", "launcher_pid", "launcher_start", "boot_id", "pull_tmp"):
+    updated.pop(key, None)
+  return updated
+
+
 def _prune_stale_installing_locked():
-  """Drop installing records and update markers left behind by a setup that died
-  (reboot, SIGKILL, crash), freeing any orphaned pull temp dir while leaving
-  partial weight files (.part) and verified blobs intact for resume."""
+  """Clean up installing records and update markers left behind by a setup that
+  died (reboot, SIGKILL, crash). A fresh setup transitions to failed so the
+  panel stops showing an active download while keeping its partial file list for
+  `remove` to reclaim disk space (or retry to resume). An already-installed
+  model's stale update progress and marker are unlinked."""
   for rid in installing_models():
     record = load_installing(rid)
     if record is None or record.get("phase") == "failed":
       continue
     if not installing_alive(rid, record):
       _remove_pull_tmp(record)
-      if os.path.exists(installing_path(rid)):
+      if load_model(rid) is None:
+        write_atomic(installing_path(rid), json.dumps(_interrupted_installing(record)) + "\n")
+      elif os.path.exists(installing_path(rid)):
         os.unlink(installing_path(rid))
   updating_dir = os.path.join(state_dir(), "updating")
   try:
@@ -6082,6 +6107,8 @@ def install_row(rid, record):
 
 
 def _publish_installing_locked(rid, record):
+  """Rewrite only this setup's row: progress lands twice a second, and the full
+  status a write_status collects asks systemd about every model."""
   path = os.path.join(state_dir(), "status.json")
   try:
     with open(path) as handle:
@@ -6097,13 +6124,6 @@ def _publish_installing_locked(rid, record):
   else:
     status["models"][rid] = install_row(rid, record)
   write_atomic(path, json.dumps(status, indent=2) + "\n")
-
-
-def publish_installing(rid, record):
-  """Rewrite only this setup's row: progress lands twice a second, and the full
-  status a write_status collects asks systemd about every model."""
-  with _status_lock():
-    _publish_installing_locked(rid, record)
 
 
 def removal_rate():
