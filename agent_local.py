@@ -547,6 +547,58 @@ def nvidia_gpus():
   return gpus
 
 
+# Apple Silicon's GPU on Linux is the render node whose device links the AGX driver —
+# upstream names it "asahi" (or "agx" in newer trees), Omarchy's builds name it "aurora".
+APPLE_GPU_DRIVERS = {"asahi", "agx", "aurora"}
+# SoC generation from the device tree's second compatible (apple,t<code>): the recipe and
+# measurement classes name chips, and a SoC the table does not know still names itself.
+APPLE_FAMILIES = {
+  "t8103": "apple-m1",
+  "t6000": "apple-m1-pro", "t6001": "apple-m1-max", "t6002": "apple-m1-ultra",
+  "t8112": "apple-m2",
+  "t6020": "apple-m2-pro", "t6021": "apple-m2-max", "t6022": "apple-m2-ultra",
+  "t8120": "apple-m3", "t8121": "apple-m3-pro", "t8122": "apple-m3-max", "t8124": "apple-m3-ultra",
+  "t8130": "apple-m4", "t8131": "apple-m4-pro", "t8132": "apple-m4-max",
+}
+
+
+def apple_family(dt_root="/sys/firmware/devicetree/base"):
+  compatible = _read(os.path.join(dt_root, "compatible"))
+  for entry in compatible.split("\0"):
+    if entry.startswith("apple,t"):
+      code = entry.removeprefix("apple,")
+      return APPLE_FAMILIES.get(code, f"apple-{code}")
+  return "apple"
+
+
+def apple_gpus(ram_gib, drm_root="/sys/class/drm"):
+  """The Apple GPU: a unified-memory render node on the AGX driver. Its weights live in the
+  same RAM the machine has (like the GB10's), and an Apple laptop with an eGPU enclosure
+  keeps the enclosure's NVIDIA, AMD or Intel GPUs alongside it."""
+  gpus = []
+  try:
+    renders = sorted(name for name in os.listdir(drm_root) if name.startswith("renderD"))
+  except OSError:
+    return gpus
+  memory = round(ram_gib, 2)
+  for render in renders:
+    device = os.path.join(drm_root, render, "device")
+    driver = os.path.basename(os.path.realpath(os.path.join(device, "driver")))
+    if driver not in APPLE_GPU_DRIVERS:
+      continue
+    gpus.append({
+      "vendor": "apple",
+      "family": apple_family(),
+      "render_node": f"/dev/dri/{render}",
+      "vram_gib": 0,
+      "gtt_gib": 0,
+      "unified": True,
+      "memory_gib": memory,
+      "sysfs": "",
+    })
+  return gpus
+
+
 def gpu_rank(gpu):
   """Ordering key for GPU selection: pairs outrank single nodes, discrete GPUs outrank
   integrated ones (whose GTT share of system RAM can exceed a card's VRAM), and larger
@@ -681,6 +733,9 @@ def machine_profile():
   for gpu in gpus:
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
   for gpu in intel_gpus(ram):
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpus.append(gpu)
+  for gpu in apple_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
     gpus.append(gpu)
   if platform in NVIDIA_UNIFIED_FAMILIES:
