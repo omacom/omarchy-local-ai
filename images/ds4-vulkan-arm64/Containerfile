@@ -1,61 +1,73 @@
-# Native Vulkan (AGX / Mesa Honeykrisp) + Linux H14 ANE build of audreyt/ds4 for
-# Omarchy on Apple Silicon (M1..M4), built for runtimes/ds4-vulkan-arm64.toml.
+# Native Vulkan build of audreyt/ds4 for Omarchy on Apple Silicon, as
+# runtimes/ds4-vulkan-arm64.toml runs it. The image carries no Mesa and no
+# weights: the host's AGX driver (apple/asahi/aurora) and drirc defaults are
+# mounted read-only at run time so driver and kernel stay a matched set.
+# Only ds4-server, its compiled Vulkan SPIR-V shaders (/usr/bin/vulkan/*.spv),
+# libvulkan, libstdc++/libgcc_s (needed by the host C++ ICD), curl, static
+# busybox and their shared libraries ship.
 #
 # To build locally:
 #   podman build --format docker -t ds4-vulkan-arm64 images/ds4-vulkan-arm64
 
-ARG DEBIAN=docker.io/library/debian@sha256:06889db0e48042b40d026b4505858812e4cb29f5cf7822189bb5be6522b4bee0
-ARG BOREALIS_URL=https://pkgs.omarchy.org/edge/aarch64/vulkan-aurora-1%3A26.3.0_devel.20261205.235444.2ca4e495d9e-1-aarch64.pkg.tar.zst
-ARG BOREALIS_SHA256=68c9c783fc798f9819de6a2923373b31a38fe78ff732675c76c8132c1eeca9d2
+ARG BASE=docker.io/library/ubuntu@sha256:342e1ed93443c2aa3cc044a6aea80973526c163f0944115564890a18de7d2ace
 
-FROM ${DEBIAN} AS build
+FROM ${BASE} AS build
 ARG COMMIT=f911e247d44a43653ac2f7f04dca0b9f763ba4d2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential ca-certificates git glslc spirv-tools \
-      libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+      libvulkan-dev curl busybox-static \
  && rm -rf /var/lib/apt/lists/*
 RUN git init /src \
  && git -C /src remote add origin https://github.com/audreyt/ds4 \
  && git -C /src fetch --depth 1 origin "$COMMIT" \
  && git -C /src checkout --quiet FETCH_HEAD \
- && make -C /src -j"$(nproc)" VULKAN=1 ds4-server ds4-bench ds4-eval tests/test_ane_h14 \
- && strip --strip-unneeded /src/ds4-server /src/ds4-bench /src/ds4-eval /src/tests/test_ane_h14
+ && make -C /src -j"$(nproc)" VULKAN=1 NATIVE_CPU_FLAG="-march=armv8.4-a+fp16+dotprod" ds4-server \
+ && strip --strip-unneeded /src/ds4-server
+# Stage a minimal runtime rootfs with ds4-server, its compiled Vulkan SPIR-V
+# shaders, the Vulkan loader, libstdc++/libgcc_s, curl, static busybox, and
+# their shared library dependencies (no Mesa, no ICD, no weights).
+RUN set -euo pipefail \
+ && mkdir -p /rootfs/usr/bin/vulkan /rootfs/usr/lib /rootfs/etc /rootfs/tmp /rootfs/models \
+             /rootfs/usr/share/vulkan/icd.d /rootfs/usr/share/drirc.d /rootfs/usr/share/licenses/ds4 \
+ && chmod 1777 /rootfs/tmp \
+ && ln -s usr/bin /rootfs/bin \
+ && ln -s usr/bin /rootfs/sbin \
+ && ln -s usr/lib /rootfs/lib \
+ && ln -s usr/lib /rootfs/lib64 \
+ && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nvideo:x:986:\nrender:x:989:\nnobody:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && install -Dm755 /src/ds4-server /rootfs/usr/bin/ds4-server \
+ && cp -a /src/vulkan/*.spv /rootfs/usr/bin/vulkan/ \
+ && test -s /rootfs/usr/bin/vulkan/qwen_hc.spv \
+ && install -Dm644 /src/LICENSE /rootfs/usr/share/licenses/ds4/LICENSE \
+ && install -Dm755 "$(command -v busybox)" /rootfs/usr/bin/busybox \
+ && for cmd in sh ls grep env; do ln -s busybox "/rootfs/usr/bin/$cmd"; done \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && libdir=/usr/lib/aarch64-linux-gnu \
+ && cp -a "$libdir"/libvulkan.so.1* "$libdir"/libstdc++.so.6* "$libdir"/libgcc_s.so.1* /rootfs/usr/lib/ \
+ && ldd /rootfs/usr/bin/ds4-server /rootfs/usr/bin/curl /rootfs/usr/lib/libvulkan.so.1 /rootfs/usr/lib/libstdc++.so.6 /rootfs/usr/lib/libgcc_s.so.1 2>/dev/null \
+    | awk '/=> \// { print $3 } /^\t\// { print $1 }' | sort -u \
+    | while read -r lib; do \
+        real=$(readlink -f "$lib"); \
+        base=$(basename "$lib"); rbase=$(basename "$real"); \
+        [ -e "/rootfs/usr/lib/$rbase" ] || cp -a "$real" "/rootfs/usr/lib/$rbase"; \
+        [ "$base" = "$rbase" ] || [ -L "/rootfs/usr/lib/$base" ] || ln -s "$rbase" "/rootfs/usr/lib/$base"; \
+      done \
+ && ldconfig -r /rootfs \
+ && find /rootfs -exec touch -h -d @0 {} +
 
-FROM ${DEBIAN} AS runtime
-ARG BOREALIS_URL
-ARG BOREALIS_SHA256
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      ca-certificates curl libvulkan1 zstd tar \
-      libdrm2 libzstd1 libexpat1 libudev1 libwayland-client0 libdisplay-info3 \
-      libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-xfixes0 \
-      libxcb-sync1 libxcb-randr0 libxcb-shm0 libxshmfence1 libxcb-keysyms1 \
- && curl -fsSLo /tmp/vulkan-aurora.pkg.tar.zst "${BOREALIS_URL}" \
- && echo "${BOREALIS_SHA256}  /tmp/vulkan-aurora.pkg.tar.zst" | sha256sum -c - \
- && mkdir -p /tmp/aurora \
- && tar --zstd -xf /tmp/vulkan-aurora.pkg.tar.zst -C /tmp/aurora \
-      usr/lib/libvulkan_asahi.so usr/share/vulkan/icd.d/asahi_icd.aarch64.json \
- && install -Dm755 /tmp/aurora/usr/lib/libvulkan_asahi.so /usr/lib/libvulkan_asahi.so \
- && install -Dm644 /tmp/aurora/usr/share/vulkan/icd.d/asahi_icd.aarch64.json /usr/share/vulkan/icd.d/asahi_icd.aarch64.json \
- && rm -rf /tmp/aurora /tmp/vulkan-aurora.pkg.tar.zst /var/lib/apt/lists/* \
- && ldconfig \
- && ldd /usr/lib/libvulkan_asahi.so \
- && ! ldd /usr/lib/libvulkan_asahi.so | grep -q "not found" \
- && mkdir -p /models /tmp \
- && chmod 1777 /tmp
-COPY --from=build /src/ds4-server /usr/local/bin/ds4-server
-COPY --from=build /src/ds4-bench /usr/local/bin/ds4-bench
-COPY --from=build /src/ds4-eval /usr/local/bin/ds4-eval
-COPY --from=build /src/tests/test_ane_h14 /usr/local/bin/test_ane_h14
-COPY --from=build /src/LICENSE /usr/share/licenses/ds4/LICENSE
-ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json
+FROM scratch
+COPY --from=build /rootfs/ /
+ENV PATH=/usr/bin:/bin
 ENV DS4_QWEN4_NO_ATTN_MM=1
 ENV HOME=/tmp
 ENV XDG_CACHE_HOME=/tmp/.cache
 ENV HF_HUB_OFFLINE=1
 LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
-LABEL org.opencontainers.image.description="ds4 (audreyt/ds4) built with VULKAN=1 for Apple Silicon (AGX + H14 ANE) on Omarchy"
+LABEL org.opencontainers.image.description="ds4 (audreyt/ds4) built with VULKAN=1 for Apple Silicon on Omarchy (no bundled Mesa)"
 LABEL org.opencontainers.image.licenses="MIT"
 EXPOSE 8080
-CMD ["ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline"]
+CMD ["/usr/bin/ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--backend", "vulkan"]

@@ -1,0 +1,14 @@
+image = "ghcr.io/audreyt/omarchy-local-ai/ds4-vulkan-arm64@sha256:698f165cdcd6674218f39bf4a8305e892e493bd53e40fdd6fef21fb83bbb4634"
+publisher = "audreyt (built via .github/workflows/images.yml on ubuntu-24.04-arm, run 48514797121, from images/ds4-vulkan-arm64/Containerfile against audreyt/ds4@f911e247)"
+reviewer = "Audrey Tang (verified on Apple M2 Max Omarchy Linux)"
+date = "2026-12-10"
+version = "audreyt/ds4@f911e247d44a43653ac2f7f04dca0b9f763ba4d2 (FROM scratch, DS4_QWEN4_NO_ATTN_MM=1, no bundled Mesa)"
+source = "open (MIT), https://github.com/audreyt/ds4; image recipe images/ds4-vulkan-arm64/Containerfile"
+license_url = "https://raw.githubusercontent.com/audreyt/ds4/f911e247d44a43653ac2f7f04dca0b9f763ba4d2/LICENSE"
+license_sha256 = "4a8a1358f5b048627d71e4988de0bafd386f4988991929629e6cb9e29b7b9b2f"
+checked = [
+  "license: ds4 is MIT (verified SHA-256 4a8a1358f5b048627d71e4988de0bafd386f4988991929629e6cb9e29b7b9b2f in /usr/share/licenses/ds4/LICENSE)",
+  "build: 33 MB FROM scratch linux/arm64 image built on ubuntu-24.04-arm (run 48514797121) over ubuntu@sha256:342e1ed93443c2aa3cc044a6aea80973526c163f0944115564890a18de7d2ace compiling ds4-server with VULKAN=1 and -march=armv8.4-a+fp16+dotprod; stages /usr/bin/ds4-server, 42 compiled /usr/bin/vulkan/*.spv shaders, curl, static busybox, libvulkan.so.1, libstdc++.so.6, libgcc_s.so.1 and ldd deps; bundles no Mesa and no weights; anonymous podman pull verified",
+  "behavior: hardcoded --offline --backend vulkan (HF_HUB_OFFLINE=1, DS4_QWEN4_NO_ATTN_MM=1), constant-time Bearer token check on API routes via DS4_API_KEY, unauthenticated /ready probe (503 while loading, 200 once ready), fails closed when /dev/dri/renderD128 or host AGX Vulkan ICD is absent, clean SIGTERM shutdown in 1.16s",
+  "acceptance: hardened container runs (--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges) passed images.yml check, fail-closed no-GPU check (exit 1 on vkCreateInstance -9), stock Arch host-mounted AGX smoke (9s ready, Bearer 401/401/200, chat completion 200), host-mounted Borealis ICD full tools/bench on M2 Max (5.4s ready, 24.0 GiB at load, 47.9 tok/s short, 679.9 tok/s prefill / 44.5 tok/s decode at 31.7K, 46.4 tok/s edit), and 1024x768 PNG vision completion (200)",
+]

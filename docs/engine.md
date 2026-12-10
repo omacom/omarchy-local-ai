@@ -75,7 +75,7 @@ and caches; they follow the same rules and may not repeat a flag the server argu
 
 Runtime inputs specify one mapping per supported standard input (`model`, `draft`, `text_encoder`, `vae`, `ctx`, `alias`, `key`, `temperature`, `top_p`, `top_k`). They take an argument or environment variable, with `file_arg` also available for the key on a single-node runtime. The model can be `{ positional = true }`, placed right after
 the command for servers that take it bare (`serve <dir>`). Run options support a `devices` list (`render`, `kfd`,
-`cdi-nvidia`, `accel`), scalar `group_add = "keep-groups"`, scalar `memlock = "unlimited"`,
+`cdi-nvidia`), scalar `group_add = "keep-groups"`, scalar `memlock = "unlimited"`,
 numeric `shm_size_gib` greater than zero and at most 16, scalar `tmpfs = "/tmp"` for a writable
 tmpfs at `/tmp` under the read-only root, `infiniband` among the
 devices and scalar `network = "fabric"` for paired runtimes. Other run options are
@@ -98,7 +98,7 @@ RAM. A measurement on the machine's class is not needed; it gives the panel spee
 also checks current free RAM and GPU memory and reserves 8 GiB for the desktop.
 An Intel GPU is integrated graphics on the `xe` kernel driver (Lunar Lake and newer), named by
 `INTEL_FAMILIES` or else `intel-xe-<device id>`, addressing
-three quarters of RAM up to the kernel's `ttm.pages_limit`; `use` raises that limit as it does for a unified AMD GPU, so a model fits by the three quarters. Memory a GPU driver freed and still
+three quarters of RAM up to the kernel's `ttm.pages_limit`; `use` raises that limit as it does for a unified AMD GPU, so a model fits by the three quarters. Apple Silicon GPUs (`apple`/`asahi`/`aurora`) are reached via Vulkan with the host's AGX ICD, driver libraries, and `drirc.d` defaults mounted read-only into the container. Memory a GPU driver freed and still
 holds in its pool (`GPUReclaim` in `/proc/meminfo`) counts as free RAM: the next model loads into it.
 Clean page cache counts as free too (`MemAvailable`). A start that needs more than is free outside it first asks the kernel to reclaim the shortfall, plus a 2 GiB margin, from the user's own cgroups: it writes `<bytes> swappiness=0` to `user@<uid>.service/memory.reclaim`, which the user owns, so no privilege is needed and only file pages go. The model then gets that memory rather than the kernel compressing apps into zram or, on unified NVIDIA memory, CUDA failing to reclaim it. A paired start does the same on the peer. Cache charged outside the user's cgroups (system services) stays. If the kernel refuses the write (an older one has no `swappiness=` key), the start goes ahead with the cache in place.
 Use, start and removal are serialized. Several models can run at once on distinct,

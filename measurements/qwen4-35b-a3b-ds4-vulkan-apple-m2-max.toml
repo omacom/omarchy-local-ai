@@ -1,10 +1,10 @@
 recipe = "qwen4-35b-a3b-ds4-vulkan"
-measured_at = "2026-12-08"
-image = "localhost/ds4-vulkan-arm64@sha256:ed35ea37824ed7f525598f6dcf2721d662c989bc1b3a6e15a080b7b784ef92c3"
+measured_at = "2026-12-10"
+image = "ghcr.io/audreyt/omarchy-local-ai/ds4-vulkan-arm64@sha256:698f165cdcd6674218f39bf4a8305e892e493bd53e40fdd6fef21fb83bbb4634"
 ctx = 65536
-load_seconds = 5.6
+load_seconds = 5.4
 fileset = "6299ed5e2b2aaeec"
-method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed (Apple M2 Max host ds4-server with Borealis vulkan-aurora ICD + DS4_QWEN4_NO_ATTN_MM=1 + HK_SYSMEM=64424509440 + mmproj-BF16.gguf + DS4_ANE=1)"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed (hardened ds4-vulkan-arm64 container on Apple M2 Max with host-mounted Borealis vulkan-aurora ICD, drirc.d defaults, DS4_QWEN4_NO_ATTN_MM=1, HK_SYSMEM=64424509440, and mmproj-BF16.gguf)"
 
 [machine]
 platform = "aarch64-apple"
@@ -13,36 +13,35 @@ ram_class = 96
 system = "Apple Inc. Mac14,5"
 kernel = "7.1.12-2-20261017.20-sep-ARCH"
 cpu = "Blizzard-M2-Max + Avalanche-M2-Max"
-gpu_driver = "Mesa 26.3.0-devel (git-2ca4e495d9), Borealis"
 
 [memory]
-observed_at_load_gib = 23.9
-min_available_during_bench_gib = 40.9
+observed_at_load_gib = 24.0
+min_available_during_bench_gib = 33.5
 total_gib = 94.5
 
 [short]
 prompt_tokens = 52
 completion_tokens = 302
 ttft_s = 0.24
-prefill_tok_s = 214.7
-decode_tok_s = 48.2
-total_s = 6.49
+prefill_tok_s = 215.0
+decode_tok_s = 47.9
+total_s = 6.52
 
 [long]
 prompt_tokens = 31716
 completion_tokens = 512
-ttft_s = 44.56
-prefill_tok_s = 711.8
-decode_tok_s = 44.7
-total_s = 55.98
+ttft_s = 46.64
+prefill_tok_s = 679.9
+decode_tok_s = 44.5
+total_s = 58.13
 
 [edit]
 prompt_tokens = 2317
 completion_tokens = 512
-ttft_s = 3.25
-prefill_tok_s = 713.4
-decode_tok_s = 46.7
-total_s = 14.2
+ttft_s = 3.24
+prefill_tok_s = 715.8
+decode_tok_s = 46.4
+total_s = 14.25
 
 [[artifacts]]
 repo = "audreyt/Qwen4-35B-A3B-DS4-GGUF"

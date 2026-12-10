@@ -178,10 +178,10 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
-# On Apple M2 Max (64 GB+ unified memory, Omarchy Linux), Qwen4 35B-A3B runs via audreyt/ds4 on
-# Borealis AGX Vulkan (+ DS4_QWEN4_NO_ATTN_MM=1 and HK_SYSMEM capped at 60 GiB) with BF16 vision at
-# 64K context (~23.9 GiB at load in 5.6 s; 48.2 tok/s short, 44.7 tok/s decode and 711.8 tok/s
-# prefill at 31.7K tokens, 46.7 tok/s code edit).
+# On Apple M2 Max (64 GB+ unified memory, Omarchy Linux), Qwen4 35B-A3B runs via audreyt/ds4 with
+# host-mounted Borealis AGX Vulkan (+ DS4_QWEN4_NO_ATTN_MM=1) and BF16 vision at 64K context
+# (~24.0 GiB at load in 5.4 s; 47.9 tok/s short, 44.5 tok/s decode and 679.9 tok/s prefill at
+# 31.7K tokens, 46.4 tok/s code edit).
 [[class]]
 gpu = "apple-m2-max"
 ram_class = 64
