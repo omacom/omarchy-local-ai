@@ -1773,10 +1773,12 @@ with patch.object(a, "known_models", return_value=["flux", "plain"]), patch.obje
 check("a model set up before its recipe named a maker shows the catalog's mark", vendors == {"flux": "bfl", "plain": ""}, json.dumps(vendors))
 with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), patch.object(a, "free_memory", return_value=(64, 48)):
   a.write_status(a.load_catalog(), profile)
-a.publish_installing("current", {"name": "Current", "phase": "downloading", "done_bytes": 5, "total_bytes": 10})
+a.begin_installing("current", {"name": "Current"})
+a.update_installing("current", phase="downloading", done_bytes=5, total_bytes=10)
 current = json.loads(Path(a.state_dir(), "status.json").read_text())["models"]["current"]
 check("setting up an installed model again leaves its row as it is", current["unit"] != "installing")
 check("an update's download rides on the model's own row", current["update_progress"] == {"phase": "downloading", "done_bytes": 5, "total_bytes": 10, "rate_bytes_s": 0}, json.dumps(current.get("update_progress")))
+a.clear_installing("current")
 
 # What a running model holds now: its anonymous memory and its GTT, once per GPU client, not
 # the file cache it reads weights through, across its unit and the container's own cgroup.
@@ -2130,6 +2132,249 @@ with patch.object(a, "load_catalog", return_value=detach_cat), patch.object(a, "
 check("use best --detach preserves the resolved GPU and variant context",
       ["use", "big-vid", "--ctx", "4096", "--gpu", "amd-gfx1103"] == argv[-6:], " ".join(argv))
 a.clear_installing("big-vid")
+
+# A fresh download interrupted by a reboot or dead setup stops showing as active:
+# it transitions to failed ("Download interrupted"), frees any orphaned pull temp dir,
+# and preserves partials/blobs so retry resumes or remove reclaims disk space.
+stale_part = staging / ("c" * 64 + ".part")
+stale_part.write_bytes(b"half")
+stale_blob = Path(a.data_dir(), "blobs", "d" * 64)
+stale_blob.parent.mkdir(parents=True, exist_ok=True)
+stale_blob.write_bytes(b"done")
+stale_pull = staging / "podman-pull-rebooted"
+stale_pull.mkdir(exist_ok=True)
+(stale_pull / "layer").write_bytes(b"tmp")
+a.clear_installing("rebooted")
+a.begin_installing("rebooted", {"name": "Rebooted", "vendor": "qwen"})
+a.update_installing("rebooted", phase="downloading", done_bytes=4096, total_bytes=8192, rate_bytes_s=1024, partials=[stale_part.name], pull_tmp=stale_pull.name)
+with patch.object(a, "boot_id", return_value="next-boot-uuid"), \
+     patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  check("a download from a previous boot is treated as idle even if its pid exists", a.installing_idle("rebooted"))
+  preview = a.status_record(a.load_catalog(), profile)["models"]["rebooted"]
+  check("status reports a stale download from a previous boot as interrupted, not active",
+        preview["install"]["phase"] == "failed" and preview["install"]["rate_bytes_s"] == 0 and preview["error"] == "Download interrupted",
+        repr(preview))
+  written = a.write_status(a.load_catalog(), profile, publish=False)["models"]["rebooted"]
+  saved = a.load_installing("rebooted")
+  check("write_status marks stale fresh setup failed, frees pull temp dir, and preserves partials and blobs",
+        written["install"]["phase"] == "failed" and written["install"]["rate_bytes_s"] == 0 and written["error"] == "Download interrupted"
+        and saved is not None and saved["phase"] == "failed" and saved.get("partials") == [stale_part.name]
+        and not any(k in saved for k in ("pid", "pid_start", "launcher_pid", "launcher_start", "boot_id", "pull_tmp"))
+        and not stale_pull.exists() and stale_part.exists() and stale_blob.exists(),
+        repr((written, saved, stale_pull.exists(), stale_part.exists(), stale_blob.exists())))
+# Dismissing the interrupted setup via remove deletes its partial files from staging.
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")), patch.object(a, "known_models", return_value=[]), \
+     patch.object(a, "write_unit_files"), patch.object(a, "refresh_list_cache"), patch.object(a, "write_status"):
+  check("removing an interrupted setup dismisses it and reclaims its partial files",
+        a.cmd_remove(["rebooted"]) == 0 and a.load_installing("rebooted") is None and not stale_part.exists())
+# Retrying an interrupted setup instead of dismissing starts fresh and keeps partial files to resume.
+stale_part.write_bytes(b"half")
+a.begin_installing("rebooted", {"name": "Rebooted", "vendor": "qwen"})
+a.update_installing("rebooted", phase="downloading", done_bytes=4096, total_bytes=8192, partials=[stale_part.name])
+with patch.object(a, "boot_id", return_value="next-boot-uuid"), \
+     patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")), \
+     patch.object(a, "load_model", return_value=None), \
+     patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as rerun:
+  a.write_status(a.load_catalog(), profile, publish=False)
+  check("a manual restart after reboot launches a fresh detached setup", a.detach_use("rebooted", SimpleNamespace(ctx=None, gpu=None, seed=None), {"name": "Rebooted"}) == 0 and rerun.called)
+  restarted = a.load_installing("rebooted")
+  check("restarted detached setup records current boot and launcher without old progress",
+        restarted is not None and restarted["phase"] == "waiting" and restarted["done_bytes"] == 0 and restarted["boot_id"] == "next-boot-uuid" and restarted.get("launcher_pid") == os.getpid() and "pid" not in restarted and stale_part.exists(),
+        repr(restarted))
+a.clear_installing("rebooted")
+stale_part.unlink(missing_ok=True)
+stale_blob.unlink(missing_ok=True)
+
+# Same-boot crash with a recycled pid (different process start time) is detected as stale.
+crash_part = staging / ("e" * 64 + ".part")
+crash_part.write_bytes(b"partial")
+a.clear_installing("crashed")
+a.begin_installing("crashed", {"name": "Crashed"})
+a.update_installing("crashed", phase="downloading", pid=os.getppid(), pid_start="0", partials=[crash_part.name])
+with patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  check("a recycled pid with a different start time is not treated as alive", a.installing_idle("crashed"))
+  a.write_status(a.load_catalog(), profile, publish=False)
+  crashed_rec = a.load_installing("crashed")
+  check("a crashed setup transitions to failed and preserves partial weights",
+        crashed_rec is not None and crashed_rec["phase"] == "failed" and crashed_rec["error"] == "Download interrupted" and crashed_rec.get("partials") == [crash_part.name] and crash_part.exists(),
+        repr(crashed_rec))
+a.clear_installing("crashed")
+crash_part.unlink(missing_ok=True)
+
+# A detached setup stays alive while its transient unit is active, even after its launcher exits,
+# and transitions to failed once the unit stops without finishing.
+a.clear_installing("handed-off")
+a.begin_installing("handed-off", {"name": "Handed Off"}, detached=True)
+a.update_installing("handed-off", launcher_pid=99999999, launcher_start="1")
+with patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="active\n")):
+  handed_live = a.write_status(a.load_catalog(), profile, publish=False)["models"]["handed-off"]
+  check("a detached setup stays active while its transient unit is active", not a.installing_idle("handed-off") and handed_live["install"]["phase"] == "waiting")
+with patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  handed_dead = a.write_status(a.load_catalog(), profile, publish=False)["models"]["handed-off"]
+  check("a detached setup transitions to failed once both launcher and unit are gone",
+        a.installing_idle("handed-off") and handed_dead["install"]["phase"] == "failed" and handed_dead["error"] == "Download interrupted")
+a.clear_installing("handed-off")
+
+# install_unit_active never fails/prunes on uncertainty (errors, timeout, empty output),
+# and returns False only when systemd reports inactive, failed or unknown.
+for state, expected in (("active\n", True), ("activating\n", True), ("deactivating\n", True), ("", True), ("inactive\n", False), ("failed\n", False), ("unknown\n", False)):
+  with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0 if state == "active\n" else 3, stdout=state)):
+    check(f"install_unit_active treats {state.strip() or 'empty output'} as {'alive' if expected else 'dead'}", a.install_unit_active("probe") is expected)
+with patch.object(a, "systemctl", side_effect=OSError("no systemctl")):
+  check("install_unit_active treats OSError as uncertain (alive)", a.install_unit_active("probe") is True)
+with patch.object(a, "systemctl", side_effect=subprocess.TimeoutExpired(["systemctl"], 5)):
+  check("install_unit_active treats TimeoutExpired as uncertain (alive)", a.install_unit_active("probe") is True)
+
+# A legacy installing record (no boot_id/pid_start) with an unrelated live pid is marked interrupted.
+a.clear_installing("legacy-stale")
+a.write_atomic(a.installing_path("legacy-stale"), json.dumps({"name": "Legacy", "kind": "text", "vendor": "", "phase": "downloading", "done_bytes": 10, "total_bytes": 100, "rate_bytes_s": 5, "since_ms": 1, "error": "", "pid": os.getppid()}) + "\n")
+with patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  legacy_row = a.write_status(a.load_catalog(), profile, publish=False)["models"]["legacy-stale"]
+  check("a legacy installing record whose pid belongs to another command is marked interrupted",
+        a.installing_idle("legacy-stale") and legacy_row["install"]["phase"] == "failed" and legacy_row["error"] == "Download interrupted")
+a.clear_installing("legacy-stale")
+
+# A failed setup keeps its original error across reboots until remove dismisses it.
+a.clear_installing("reboot-failed")
+a.begin_installing("reboot-failed", {"name": "Reboot Failed"})
+a.fail_installing("reboot-failed", "Disk full")
+with patch.object(a, "boot_id", return_value="next-boot-uuid"), \
+     patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  kept = a.write_status(a.load_catalog(), profile, publish=False)
+  check("a failed setup stays visible with its reason across reboots until dismissed",
+        "reboot-failed" in kept["models"] and kept["models"]["reboot-failed"]["install"]["phase"] == "failed" and kept["models"]["reboot-failed"]["error"] == "Disk full" and a.load_installing("reboot-failed") is not None)
+a.clear_installing("reboot-failed")
+
+# A second waiting use is not falsely cancelled if the prior owner dies and status refreshes before lock acquisition.
+a.clear_installing(rid)
+a.begin_installing(rid, cat.recipes[rid])
+a.update_installing(rid, pid=os.getppid())
+real_write_status = a.write_status
+saw_interrupted = []
+def owner_dies_and_refreshes():
+  a.update_installing(rid, pid=99999999, pid_start="1")
+  with patch.object(a, "known_models", return_value=[]), patch.object(a, "unit_props", return_value={}), \
+       patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+    real_write_status(a.load_catalog(), profile, publish=False)
+  saw_interrupted.append((a.load_installing(rid) or {}).get("phase"))
+with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), \
+     patch.object(a, "Lock", return_value=Waiting(owner_dies_and_refreshes)), patch.object(a, "_use_setup", return_value=0) as setup_retry, \
+     patch.object(a, "write_status"):
+  check("a waiting use takes over cleanly when the prior owner dies and status refreshes",
+        a.cmd_use([rid]) == 0 and saw_interrupted == ["failed"] and setup_retry.called and (a.load_installing(rid) or {}).get("phase") == "waiting" and (a.load_installing(rid) or {}).get("pid") == os.getpid(),
+        repr((saw_interrupted, a.load_installing(rid))))
+a.clear_installing(rid)
+
+# A live new-format update marker stays active; a stale update on an already-installed model is unlinked after reboot.
+a.write_atomic(a.updating_path("current"), f"{os.getpid()} {a.process_start_time(os.getpid())} {a.boot_id()}\n")
+check("a new-format update marker for a live process reports updating", a.updating("current") is True)
+upd_reboot_pull = staging / "podman-pull-update-reboot"
+upd_reboot_pull.mkdir(exist_ok=True)
+(upd_reboot_pull / "x").write_bytes(b"tmp")
+a.write_atomic(a.updating_path("current"), f"{os.getpid()} {a.process_start_time(os.getpid())} old-boot-uuid\n")
+a.begin_installing("current", {"name": "Current"})
+a.update_installing("current", phase="downloading", done_bytes=50, total_bytes=100, boot_id="old-boot-uuid", pull_tmp=upd_reboot_pull.name)
+with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "free_memory", return_value=(64, 48)), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  check("an update marker from a previous boot is not reported as active", not a.updating("current"))
+  after_reboot = a.write_status(a.load_catalog(), profile, publish=False)["models"]["current"]
+  check("write_status unlinks stale update marker, installing record and pull temp dir for an installed model",
+        after_reboot["updating"] is False and "update_progress" not in after_reboot and not Path(a.updating_path("current")).exists() and a.load_installing("current") is None and not upd_reboot_pull.exists(),
+        repr((after_reboot.get("updating"), after_reboot.get("update_progress"), Path(a.updating_path("current")).exists(), a.load_installing("current"))))
+
+# A queued foreground update leaves a live update's marker, owner pid and pull_tmp intact until it acquires the lock.
+live_upd_pull = staging / "podman-pull-live-update"
+live_upd_pull.mkdir(exist_ok=True)
+(live_upd_pull / "layer").write_bytes(b"active")
+live_upd_marker = f"{os.getppid()} {a.process_start_time(os.getppid())} {a.boot_id()}"
+a.write_atomic(a.updating_path("current"), live_upd_marker + "\n")
+a.begin_installing("current", {"name": "Current"})
+a.update_installing("current", pid=os.getppid(), phase="downloading", done_bytes=123, total_bytes=456, pull_tmp=live_upd_pull.name)
+class QueuedUpdateInterrupted:
+  def __enter__(self):
+    self.pid_before = (a.load_installing("current") or {}).get("pid")
+    self.marker_before = a._read(a.updating_path("current")).strip()
+    raise KeyboardInterrupt
+  def __exit__(self, *exc):
+    return False
+queued_int = QueuedUpdateInterrupted()
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=queued_int), patch.object(a, "write_status"):
+  try:
+    a.cmd_update(["current"])
+  except KeyboardInterrupt:
+    pass
+check("a queued update leaves a live update's owner pid and marker alone while waiting for the lock",
+      queued_int.pid_before == os.getppid() and queued_int.marker_before == live_upd_marker,
+      repr((queued_int.pid_before, queued_int.marker_before)))
+with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), \
+     patch.object(a, "free_memory", return_value=(64, 48)), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  still_live = a.write_status(a.load_catalog(), profile, publish=False)["models"]["current"]
+check("write_status keeps the live update's record and pull_tmp after a queued update dies",
+      still_live["updating"] is True and (a.load_installing("current") or {}).get("pid") == os.getppid() and live_upd_pull.exists(),
+      repr((still_live.get("updating"), a.load_installing("current"), live_upd_pull.exists())))
+
+# Once the queued update acquires the lock after the prior owner dies, it takes ownership cleanly.
+class QueuedUpdateTakeover:
+  def __enter__(self):
+    self.pid_before = (a.load_installing("current") or {}).get("pid")
+    a.update_installing("current", pid=99999999, pid_start="1")
+    a.write_atomic(a.updating_path("current"), f"99999999 1 {a.boot_id()}\n")
+    return self
+  def __exit__(self, *exc):
+    return False
+takeover_lock = QueuedUpdateTakeover()
+during_use = {}
+def capture_use(argv):
+  during_use["record"] = a.load_installing("current")
+  during_use["marker"] = a._read(a.updating_path("current")).strip()
+  return 0
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=takeover_lock), patch.object(a, "unit_active", side_effect=[True, True]), \
+     patch.object(a, "cmd_use", side_effect=capture_use), patch.object(a, "write_status"), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3, stdout="inactive\n")):
+  check("a queued update takes ownership once it acquires the lock",
+        a.cmd_update(["current"]) == 0 and takeover_lock.pid_before == os.getppid()
+        and (during_use["record"] or {}).get("pid") == os.getpid() and (during_use["record"] or {}).get("phase") == "waiting"
+        and during_use["marker"].startswith(f"{os.getpid()} ") and not Path(a.updating_path("current")).exists()
+        and a.load_installing("current") is None and not live_upd_pull.exists(),
+        repr((takeover_lock.pid_before, during_use, Path(a.updating_path("current")).exists(), a.load_installing("current"))))
+
+# A detached update unit takes over its launcher_pid-only record and detached marker before acquiring the lock.
+a.write_atomic(a.updating_path("current"), f"detached {os.getppid()} {a.process_start_time(os.getppid())} {a.boot_id()}\n")
+a.begin_installing("current", {"name": "Current"}, detached=True)
+class DetachedUnitLock:
+  def __enter__(self):
+    self.record_before = a.load_installing("current")
+    self.marker_before = a._read(a.updating_path("current")).strip()
+    return self
+  def __exit__(self, *exc):
+    return False
+detached_lock = DetachedUnitLock()
+with patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "pending_update", return_value={"image": True, "weights": False, "settings": False}), \
+     patch.object(a, "Lock", return_value=detached_lock), patch.object(a, "unit_active", side_effect=[True, True]), \
+     patch.object(a, "cmd_use", return_value=0), patch.object(a, "write_status"):
+  check("a detached update unit takes over its launcher's record and marker before waiting for the lock",
+        a.cmd_update(["current"]) == 0 and (detached_lock.record_before or {}).get("pid") == os.getpid()
+        and "launcher_pid" not in (detached_lock.record_before or {}) and detached_lock.marker_before.startswith(f"{os.getpid()} ")
+        and not Path(a.updating_path("current")).exists() and a.load_installing("current") is None,
+        repr((detached_lock.record_before, detached_lock.marker_before)))
+
+# stop_setup_process does not signal a pid recorded on a previous boot.
+with patch.object(a.os, "kill") as kill:
+  a.stop_setup_process(os.getppid(), recorded_boot="old-boot-uuid")
+  check("stop_setup_process refuses to signal a pid from a previous boot", not kill.called)
 
 # Refresh shares one catalog/profile across both caches.
 with patch.object(a, "load_catalog", return_value=cat) as load, patch.object(a, "machine_profile", return_value=profile) as machine, patch.object(a, "known_models", return_value=[]), patch.object(a, "running_models", return_value=set()):

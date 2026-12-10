@@ -114,7 +114,14 @@ A first setup is listed before it has a manifest: its installing record
 how fast, rewritten twice a second. Once activation begins, the pending row
 of an activating model replaces it, and the record goes when the manifest is
 saved. A failed setup keeps its record, with the reason as `error`, until
-`remove` dismisses it. `use --detach` resolves and checks the recipe, then
+`remove` dismisses it. An active record left behind when a setup's process and
+transient unit are gone (such as after a reboot or kill) frees any orphaned
+image pull temp directory on the next status write: for a first setup it
+transitions to `failed` (`Download interrupted`), keeping its partial file list
+so `remove` can reclaim disk space while a retry (`use`) resumes from partial
+weight files and verified blobs; for an update of an already-installed model
+the stale installing record and update marker are removed.
+`use --detach` resolves and checks the recipe, then
 runs the setup in the transient user unit `omarchy-agent-local-use-<recipe>`,
 so it outlives the panel or terminal that asked for it. `remove` of a setup in
 progress cancels it, stopping that unit or the terminal's `use` process, and
@@ -206,7 +213,7 @@ Paths are relative to the user's home. JSON caches are atomically replaced.
 | `.local/state/omarchy/agent-local/ports.json`, `last` | Stable port assignments and last started text recipe. |
 | `.local/state/omarchy/agent-local/loads/`, `stops/`, `removal_rate` | Measured progress timings. |
 | `.local/state/omarchy/agent-local/errors/`, `removing/` | Per-model error and removal prediction. |
-| `.local/state/omarchy/agent-local/installing/<recipe>.json` | A first setup in progress or failed: name, kind, vendor, phase, bytes, speed, start, error and the `use` process id. |
+| `.local/state/omarchy/agent-local/installing/<recipe>.json` | A first setup in progress or failed: name, kind, vendor, phase, bytes, speed, start, error, boot id, and the `use` process identity. |
 | `.local/state/omarchy/agent-local/pair.json`, `pair/<recipe>.env` | The detected peer (address, host name, home, RAM); a paired unit's link environment, written at each start. |
 | `.local/state/omarchy/agent-local/lock`, `status.lock` | Lifecycle admission and status snapshot locks. |
 | `.local/share/omarchy/agent-local/blobs/`, `models/` | Shared blob store and immutable file sets. |
