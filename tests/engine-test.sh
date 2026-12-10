@@ -9,6 +9,7 @@ export HOME="$scratch" ENGINE_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1
 export XDG_CONFIG_HOME="$HOME/.config"
 
 python3 -I <<'PY'
+import contextlib
 import copy
 import hashlib
 import io
@@ -103,6 +104,12 @@ for name, args, fragment in (("a reserved flag", ["--host"], "reserved"), ("an i
   changed["server"] = {"args": ["--threads", "4"]}
   changed["variant"] = [dict(variant, args=args)]
   check(f"variant args reject {name}", any(".variant[0].args" in e and fragment in e for e in a.validate_recipe("model", changed, {"server": runtime})))
+changed = copy.deepcopy(recipe)
+changed["variant"] = [variant, dict(variant, gpus=["apple-m3-max"])]
+check("a variant may name the GPUs it is for", not a.validate_recipe("model", changed, {"server": runtime}))
+for name, gpus in (("no GPU", []), ("something other than a list", "apple-m3-max"), ("an empty name", [""])):
+  changed["variant"] = [variant, dict(variant, gpus=gpus)]
+  check(f"variant gpus reject {name}", any(".variant[1].gpus" in e for e in a.validate_recipe("model", changed, {"server": runtime})))
 for field, value in (("files", ["../weights"]), ("files", ["/weights"]), ("dest", "../outside"), ("dest", "/outside")):
   changed = copy.deepcopy(recipe)
   changed["artifacts"][0][field] = value
@@ -214,7 +221,7 @@ rival = dict(gpu, family="amd-other")
 tied = dict(profile, gpus=[gpu, rival])
 raises("different GPU families tied for memory require selection", lambda: a.choose_gpu(tied), "--gpu")
 check("explicit GPU resolves a memory tie", a.choose_gpu(tied, "amd-other") == rival)
-with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
+with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   n1x = a.machine_profile()
 check("an N1x laptop has a unified NVIDIA GPU of its own family", n1x["ram_class"] == 128 and [(g["vendor"], g["family"], g["memory_gib"]) for g in n1x["gpus"]] == [("nvidia", "nvidia-n1x", 120)])
 spark = dict(recipe, hardware=[{"gpu": "nvidia-gb10", "measured": "measurements/model.toml"}])
@@ -279,6 +286,406 @@ check("integrated graphics on xe with no name of its own is named by its device 
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
 
+# Apple Silicon: the SoC GPU is one unified render node, named by its chip, on the
+# apple/asahi/aurora drivers. The device tree names the chip; the kernel's aurora limits bound it.
+(drm / "drivers" / "apple").mkdir()
+(drm / "drivers" / "aurora").mkdir()
+for render, driver in (("renderD130", "apple"), ("renderD131", "aurora")):
+  (drm / render).mkdir()
+  (drm / render / "device").mkdir()
+  (drm / render / "device" / "driver").symlink_to(drm / "drivers" / driver)
+(drm / "compatible").write_bytes(b"apple,j415s\0apple,t6001\0apple,arm-platform\0")
+with patch.object(a, "_read", side_effect=lambda p, d="": "" if p == "/proc/cmdline" else d):
+  apple = a.apple_gpus(64, str(drm), str(drm))
+check("the Apple GPU on Linux is one unified GPU named by its chip, on any Apple driver",
+      len(apple) == 1 and apple[0]["vendor"] == "apple" and apple[0]["family"] == "apple-m1-max"
+      and apple[0]["unified"] and apple[0]["memory_gib"] == 32 and apple[0]["render_node"] == "/dev/dri/renderD130",
+      str(apple))
+check("a runtime runs on the apple vendor and no other",
+      a.runtime_supports(dict(runtime, gpus=["apple"]), apple[0]) and not a.runtime_supports(dict(runtime, gpus=["amd"]), apple[0]))
+with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=75" if p == "/proc/cmdline" else d):
+  check("a raised aurora memory limit widens what the Apple GPU addresses",
+        a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == 48)
+for cmdline, gib, what in (
+    ("aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0", 48, "a client limit of 0 is the device limit"),
+    ("aurora.mem_limit_pct=0 aurora.client_mem_limit_pct=0", 64, "0 on both limits is no limit"),
+    ("aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=25", 16, "the smaller of the two limits applies"),
+    ("aurora.client_mem_limit_pct=0 aurora.mem_limit_pct=75", 48, "the order of the parameters does not matter"),
+):
+  with patch.object(a, "_read", side_effect=lambda p, d="", c=cmdline: c if p == "/proc/cmdline" else d):
+    check(f"{what}", a.apple_gpus(64, str(drm), str(drm))[0]["memory_gib"] == gib)
+with patch.object(a, "_read", side_effect=lambda p, d="": "aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=25" if p == "/proc/cmdline" else d):
+  split = a.apple_gpus(64, str(drm), str(drm))[0]
+check("the Apple GPU keeps the device-wide limit apart from the per-client heap",
+      split["device_memory_gib"] == 48 and split["memory_gib"] == 16, str(split))
+apple_u = {"vendor": "apple", "family": "apple-m1-pro", "unified": True, "memory_gib": 32, "device_memory_gib": 32, "apple_memory_sysfs": "/sys/class/drm/renderD128/device/gpu_memory"}
+with patch.object(a, "apple_gpu_memory", return_value=(32 * 2**30, 32 * 2**30, 20 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 44 * 2**30}):
+  check("free memory on an Apple GPU subtracts what all clients committed from the device limit",
+        a.free_memory(apple_u) == (44.0, 12.0))
+with patch.object(a, "apple_gpu_memory", return_value=(32 * 2**30, 32 * 2**30, 2 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30}):
+  check("free memory on an Apple GPU is the device limit less its committed buffers",
+        a.free_memory(apple_u) == (60.0, 30.0))
+with patch.object(a, "apple_gpu_memory", return_value=None), patch.object(a, "meminfo", return_value={"MemAvailable": 60 * 2**30}):
+  check("an Apple GPU without gpu_memory falls back to its per-client heap",
+        a.free_memory(apple_u) == (60.0, 32.0))
+memfile = Path(os.environ["HOME"]) / "gpu_memory"
+memfile.write_text("user_committed 21474836480\nkernel_resident 1048576\nlimit 34359738368\nclient_limit 34359738368\nuser_kept 0\n")
+check("the Apple GPU reads the device limit, client limit and committed memory from sysfs",
+      a.apple_gpu_memory(str(memfile)) == (34359738368, 34359738368, 21474836480 + 1048576))
+check("an Apple GPU without a gpu_memory file has no sysfs accounting",
+      a.apple_gpu_memory(str(memfile) + ".missing") is None)
+ok, reason = a.fits({"peak_ram_gib": 40, "peak_gpu_gib": 40}, {"platform": "aarch64-apple", "ram_gib": 31.1, "ram_class": 32, "gpus": [apple_u]}, apple_u)
+check("an Apple fit error names the aurora boot parameters", not ok and "aurora.mem_limit_pct" in reason, reason)
+check("an Apple shortfall names the aurora boot parameters",
+      "aurora.mem_limit_pct" in str(a.gpu_short_error({"peak_gpu_gib": 40}, apple_u)))
+(drm / "compatible").write_bytes(b"apple,j415s\0apple,arm-platform\0")
+check("a machine whose device tree names no Apple chip has no Apple GPU", a.apple_gpus(64, str(drm), str(drm)) == [])
+
+# Generation-named drivers (aurora-g15..g18, asahi-g15..g18, asahi_m4), extra chip IDs,
+# uncapped gpu_memory (limit 0), non-card0 DRM device paths, runtime gpu_mem_limit_pct,
+# absent/read-only M1 G13G fallback, and security boundary compliance.
+for driver, compat, want_family in (
+    ("aurora-g15", b"apple,j516c\0apple,t6031\0apple,arm-platform\0", "apple-m3-max"),
+    ("asahi-g15", b"apple,j514m\0apple,t6034\0apple,arm-platform\0", "apple-m3-max"),
+    ("aurora-g15", b"apple,j516s\0apple,t6030\0apple,arm-platform\0", "apple-m3-pro"),
+    ("aurora-g16", b"apple,j713\0apple,t8132\0apple,arm-platform\0", "apple-m4"),
+    ("aurora-g17", b"apple,j716c\0apple,t6050\0apple,arm-platform\0", "apple-m5-pro"),
+    ("asahi_m4", b"apple,j713\0apple,t8142\0apple,arm-platform\0", "apple-m5"),
+):
+  with tempfile.TemporaryDirectory() as gdir:
+    groot = Path(gdir)
+    (groot / "drivers" / driver).mkdir(parents=True)
+    (groot / "renderD128" / "device").mkdir(parents=True)
+    (groot / "renderD128" / "device" / "driver").symlink_to(groot / "drivers" / driver)
+    (groot / "compatible").write_bytes(compat)
+    with patch.object(a, "_read", side_effect=lambda p, d="": "" if p == "/proc/cmdline" else d):
+      found = a.apple_gpus(48.0, str(groot), str(groot))
+    check(f"Apple driver {driver} detects {want_family}",
+          len(found) == 1 and found[0]["family"] == want_family and found[0]["render_node"] == "/dev/dri/renderD128",
+          str(found))
+
+# Limit 0 / client_limit 0 semantics on M4 (aurora-g16) and device-only cap inheritance.
+with tempfile.TemporaryDirectory() as m4_dir:
+  drm_g16 = Path(m4_dir)
+  (drm_g16 / "drivers" / "aurora-g16").mkdir(parents=True)
+  (drm_g16 / "renderD128" / "device").mkdir(parents=True)
+  (drm_g16 / "renderD128" / "device" / "driver").symlink_to(drm_g16 / "drivers" / "aurora-g16")
+  (drm_g16 / "renderD128" / "device" / "gpu_memory").write_text(
+      "user_committed 1677771728\nkernel_resident 4267343872\nlimit 0\nclient_limit 0\nuser_kept 0\n")
+  (drm_g16 / "renderD128" / "device" / "gpu_mem_limit_pct").write_text("0\n")
+  (drm_g16 / "compatible").write_bytes(b"apple,j713\0apple,t8132\0apple,arm-platform\0")
+  with patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    m4_uncapped = a.apple_gpus(30.0, str(drm_g16), str(drm_g16))
+  check("aurora-g16 with limit 0 in gpu_memory means uncapped RAM",
+        len(m4_uncapped) == 1 and m4_uncapped[0]["family"] == "apple-m4"
+        and m4_uncapped[0]["memory_gib"] == 30.0 and m4_uncapped[0]["device_memory_gib"] == 30.0
+        and a.gpu_memory_ceiling_gib(m4_uncapped[0], 30.0) == 30.0, str(m4_uncapped))
+  with patch.object(a, "apple_gpu_memory", return_value=(0, 0, 5 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 19 * 2**30}):
+    check("free memory on an uncapped Apple GPU (limit 0) is bounded by MemAvailable",
+          a.free_memory(m4_uncapped[0]) == (19.0, 19.0))
+  (drm_g16 / "renderD128" / "device" / "gpu_memory").write_text(
+      f"user_committed 0\nkernel_resident 0\nlimit {24 * 2**30}\nclient_limit 0\nuser_kept 0\n")
+  with patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    m4_dev_cap = a.apple_gpus(32.0, str(drm_g16), str(drm_g16))
+  check("client_limit 0 in gpu_memory inherits the device-wide limit",
+        m4_dev_cap[0]["device_memory_gib"] == 24.0 and m4_dev_cap[0]["memory_gib"] == 24.0, str(m4_dev_cap))
+  with patch.object(a, "apple_gpu_memory", return_value=(24 * 2**30, 0, 4 * 2**30)), patch.object(a, "meminfo", return_value={"MemAvailable": 28 * 2**30}):
+    check("free memory with client_limit 0 uses device limit minus committed buffers",
+          a.free_memory(m4_dev_cap[0]) == (28.0, 20.0))
+  # aurora-silicon/linux main: limit=0/client_limit=0 alongside unreclaimable_limit=67% / client_unreclaimable_limit=50%.
+  # Non-reclaimable backends (no IDLE_VM_RECLAIM) enforce the tighter unreclaimable limits and raise gpu_mem_limit_pct;
+  # reclaimable backends (IDLE_VM_RECLAIM) treat limit=0 as uncapped RAM.
+  (drm_g16 / "renderD128" / "device" / "gpu_memory").write_text(
+      f"user_committed {4 * 2**30}\nkernel_resident {1 * 2**30}\nlimit 0\nclient_limit 0\n"
+      f"user_unreclaimable {4 * 2**30}\nunreclaimable_limit {21 * 2**30}\nclient_unreclaimable_limit {16 * 2**30}\n")
+  (drm_g16 / "renderD128" / "device" / "gpu_mem_limit_pct").write_text("50\n")
+  with patch.object(a, "DRM_ROOT", str(drm_g16)), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    g16_unrec = a.apple_gpus(32.0, compat_root=str(drm_g16))
+  check("kernels with unreclaimable_limit and no IDLE_VM_RECLAIM enforce client_unreclaimable_limit",
+        len(g16_unrec) == 1 and g16_unrec[0]["memory_gib"] == 16.0 and g16_unrec[0]["device_memory_gib"] == 21.0
+        and a.gpu_memory_ceiling_gib(g16_unrec[0], 32.0) == round(32.0 * 75 / 100, 2)
+        and not g16_unrec[0]["apple_reclaimable"], str(g16_unrec))
+  with patch.object(a, "meminfo", return_value={"MemAvailable": 27 * 2**30}):
+    check("free memory without IDLE_VM_RECLAIM bounds GPU by unreclaimable_limit minus user_unreclaimable + kernel",
+          a.free_memory(g16_unrec[0]) == (27.0, 16.0), str(a.free_memory(g16_unrec[0])))
+  with patch.object(a, "_apple_has_idle_vm_reclaim", return_value=True), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    g17_reclaim = a.apple_gpus(32.0, str(drm_g16), str(drm_g16), dev_dri="/dev/dri")
+  check("backends reporting IDLE_VM_RECLAIM treat limit 0 as uncapped even when unreclaimable_limit is present",
+        len(g17_reclaim) == 1 and g17_reclaim[0]["apple_reclaimable"]
+        and g17_reclaim[0]["memory_gib"] == 32.0 and g17_reclaim[0]["device_memory_gib"] == 32.0,
+        str(g17_reclaim))
+  # client_limit > limit in sysfs is clamped to device limit.
+  (drm_g16 / "renderD128" / "device" / "gpu_memory").write_text(
+      f"user_committed 0\nkernel_resident 0\nlimit {16 * 2**30}\nclient_limit {24 * 2**30}\n")
+  with patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    clamped = a.apple_gpus(32.0, str(drm_g16), str(drm_g16))[0]
+  check("client_limit exceeding device limit in sysfs is clamped to device limit",
+        clamped["device_memory_gib"] == 16.0 and clamped["memory_gib"] == 16.0, str(clamped))
+  check("missing render node leaves _apple_has_idle_vm_reclaim as None",
+        a._apple_has_idle_vm_reclaim(str(drm_g16 / "missing-render")) is None and a._apple_has_idle_vm_reclaim("") is None)
+
+# Non-card0 DRM layout: card0/renderD128 is a display/other device, while card2/renderD130 is aurora
+# with writable gpu_mem_limit_pct. Runtime raise works with zero reboot.
+with tempfile.TemporaryDirectory() as rt_dir:
+  rt = Path(rt_dir)
+  (rt / "drivers" / "apple-drm").mkdir(parents=True)
+  (rt / "drivers" / "aurora").mkdir(parents=True)
+  (rt / "card0" / "device").mkdir(parents=True)
+  (rt / "card0" / "device" / "driver").symlink_to(rt / "drivers" / "apple-drm")
+  (rt / "renderD128" / "device").mkdir(parents=True)
+  (rt / "renderD128" / "device" / "driver").symlink_to(rt / "drivers" / "apple-drm")
+  (rt / "card2" / "device").mkdir(parents=True)
+  (rt / "card2" / "device" / "driver").symlink_to(rt / "drivers" / "aurora")
+  (rt / "renderD130" / "device").mkdir(parents=True)
+  (rt / "renderD130" / "device" / "driver").symlink_to(rt / "drivers" / "aurora")
+  ram_32_bytes = int(30.9 * 2**30)
+  half_32_bytes = ram_32_bytes // 2
+  (rt / "renderD130" / "device" / "gpu_memory").write_text(
+      f"user_committed 0\nkernel_resident 0\nlimit {half_32_bytes}\nclient_limit {half_32_bytes}\nuser_kept 0\n")
+  limit_file = rt / "renderD130" / "device" / "gpu_mem_limit_pct"
+  limit_file.write_text("50\n")
+  (rt / "compatible").write_bytes(b"apple,j416c\0apple,t6021\0apple,arm-platform\0")
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    m2_list = a.apple_gpus(30.9, compat_root=str(rt))
+  check("non-card0 DRM layout skips non-GPU nodes and resolves renderD130 gpu_mem_limit_pct",
+        len(m2_list) == 1 and m2_list[0]["family"] == "apple-m2-max"
+        and m2_list[0]["render_node"] == "/dev/dri/renderD130"
+        and m2_list[0]["apple_limit_sysfs"] == str(limit_file), str(m2_list))
+  m2 = dict(m2_list[0], max_memory_gib=a.gpu_memory_ceiling_gib(m2_list[0], 30.9))
+  check("Apple gpu_memory_ceiling_gib raises 32 GB ceiling while preserving RESERVE_GIB for desktop",
+        m2["memory_gib"] == 15.45 and m2["max_memory_gib"] == round(30.9 * 74 / 100, 2)
+        and a.gpu_memory_ceiling_gib({"vendor": "apple", "unified": True, "memory_gib": 7.52, "apple_limit_sysfs": str(limit_file)}, 15.04) == 7.52
+        and a.gpu_memory_ceiling_gib({"vendor": "apple", "unified": True, "memory_gib": 3.64, "apple_limit_sysfs": str(limit_file)}, 7.28) == 3.64,
+        str(m2))
+  check("a 21 GiB recipe fits a 32 GB Apple GPU at 50% when gpu_mem_limit_pct is writable",
+        a.fits({"peak_ram_gib": 21, "peak_gpu_gib": 21}, {"platform": "aarch64-apple", "ram_gib": 30.9, "ram_class": 32, "gpus": [m2]}, m2) == (True, ""))
+  err_use = a.gpu_short_error({"peak_gpu_gib": 21}, m2)
+  check("an Apple shortfall with gpu_mem_limit_pct points to omarchy models use, not grub/reboot",
+        "omarchy models use raises its memory limit" in str(err_use) and "/etc/default/grub" not in str(err_use) and err_use.short == a.GPU_TOO_SMALL,
+        str(err_use))
+  with patch.object(a, "pending_pages_limit", return_value=99999999), patch.object(a, "_read", return_value="100"):
+    check("a Limine ttm.pages_limit drop-in never triggers pending reboot on Apple",
+          not a.gpu_memory_pending({"peak_gpu_gib": 21}, m2))
+  real_run = subprocess.run
+  def _fake_sudo_apply(argv, **kwargs):
+    # Strip sudo/pkexec prefix and execute the exact bash command against our temp DRM_ROOT.
+    res = real_run(argv[1:], capture_output=True, text=True)
+    if res.returncode == 0:
+      pct = int(limit_file.read_text().strip())
+      new_bytes = ram_32_bytes * pct // 100
+      (rt / "renderD130" / "device" / "gpu_memory").write_text(
+          f"user_committed 0\nkernel_resident 0\nlimit {new_bytes}\nclient_limit {new_bytes}\nuser_kept 0\n")
+    return res
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "meminfo", return_value={"MemTotal": ram_32_bytes}), \
+       patch.object(a.subprocess, "run", side_effect=_fake_sudo_apply) as run_mock:
+    a.raise_gpu_memory({"peak_ram_gib": 21, "peak_gpu_gib": 21}, m2, detach=False)
+  check("raise_gpu_memory invokes sudo, writes percentage to renderD130 gpu_mem_limit_pct, and updates limits immediately",
+        run_mock.call_args.args[0][0] == "sudo" and limit_file.read_text().strip() == "74"
+        and abs(m2["memory_gib"] - round(30.9 * 74 / 100, 2)) < 0.05
+        and m2["device_memory_gib"] == m2["memory_gib"], (limit_file.read_text(), m2))
+  # Detached mode uses pkexec and surfaces cancellation cleanly.
+  limit_file.write_text("50\n")
+  m2_reset = dict(m2_list[0], max_memory_gib=a.gpu_memory_ceiling_gib(m2_list[0], 30.9))
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "meminfo", return_value={"MemTotal": ram_32_bytes}), \
+       patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=126)) as pk_mock:
+    raises("detached raise_gpu_memory uses pkexec and reports polkit cancellation",
+           lambda: a.raise_gpu_memory({"peak_ram_gib": 21, "peak_gpu_gib": 21}, m2_reset, detach=True),
+           "Authentication was cancelled")
+    check("detached raise_gpu_memory invokes pkexec", pk_mock.call_args.args[0][0] == "pkexec")
+  # If gpu_mem_limit_pct is already >= pct (e.g. 90 or 0 uncapped), do not downgrade or prompt.
+  for existing_pct in ("0\n", "90\n", "74\n"):
+    limit_file.write_text(existing_pct)
+    with patch.object(a, "DRM_ROOT", str(rt)), \
+         patch.object(a, "meminfo", return_value={"MemTotal": ram_32_bytes}), \
+         patch.object(a.subprocess, "run") as never_run:
+      raises(f"raise_gpu_memory refuses to overwrite existing gpu_mem_limit_pct={existing_pct.strip()}",
+             lambda: a.raise_gpu_memory({"peak_ram_gib": 21, "peak_gpu_gib": 21}, m2_reset, detach=False),
+             "already lets the GPU map")
+      check(f"no privileged command runs when gpu_mem_limit_pct is already {existing_pct.strip()}", not never_run.called)
+  limit_file.write_text("50\n")
+  # Fallback when gpu_memory is absent and gpu_mem_limit_pct is readable.
+  (rt / "renderD130" / "device" / "gpu_memory").unlink()
+  limit_file.write_text("75\n")
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    no_mem_gpu = a.apple_gpus(32.0, compat_root=str(rt))[0]
+  check("gpu_mem_limit_pct informs apple_gpus when gpu_memory is absent",
+        no_mem_gpu["memory_gib"] == 24.0 and no_mem_gpu["device_memory_gib"] == 24.0, str(no_mem_gpu))
+
+  # Absent gpu_mem_limit_pct (e.g. M1 G13G probe_g14_v27_2) and read-only mode (0444) fall back cleanly.
+  limit_file.unlink()
+  (rt / "renderD130" / "device" / "gpu_memory").write_text(
+      f"user_committed 0\nkernel_resident 0\nlimit {half_32_bytes}\nclient_limit {half_32_bytes}\nuser_kept 0\n")
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    g13g = a.apple_gpus(30.9, compat_root=str(rt))[0]
+  g13g["max_memory_gib"] = a.gpu_memory_ceiling_gib(g13g, 30.9)
+  check("absent gpu_mem_limit_pct (M1 G13G) yields static ceiling and empty apple_limit_sysfs",
+        g13g["apple_limit_sysfs"] == "" and g13g["max_memory_gib"] == g13g["memory_gib"], str(g13g))
+  g13g_ok, g13g_reason = a.fits({"peak_ram_gib": 21, "peak_gpu_gib": 21}, {"platform": "aarch64-apple", "ram_gib": 30.9, "ram_class": 32, "gpus": [g13g]}, g13g)
+  check("absent gpu_mem_limit_pct falls back to grub and reboot guidance in fits() and gpu_short_error()",
+        not g13g_ok and "/etc/default/grub" in g13g_reason and "omarchy-mac-boot-update" in g13g_reason
+        and "omarchy-mac-boot-update" in str(a.gpu_short_error({"peak_gpu_gib": 21}, g13g)), g13g_reason)
+  limit_file.write_text("50\n")
+  limit_file.chmod(0o444)
+  with patch.object(a, "DRM_ROOT", str(rt)), \
+       patch.object(a, "_read", side_effect=lambda p, d="", real=a._read: "" if p == "/proc/cmdline" else real(p, d)):
+    ro_gpu = a.apple_gpus(30.9, compat_root=str(rt))[0]
+  check("read-only gpu_mem_limit_pct (0444) is treated as non-writable",
+        ro_gpu["apple_limit_sysfs"] == "" and a.gpu_memory_ceiling_gib(ro_gpu, 30.9) == ro_gpu["memory_gib"])
+  limit_file.chmod(0o644)
+
+  # Security boundary compliance: path traversal, wrong root, render_node mismatch, symlinks, invalid pct.
+  secret_target = rt / "secret"
+  secret_target.write_text("keep\n")
+  symlink_limit = rt / "renderD130" / "device" / "gpu_mem_limit_pct"
+  symlink_limit.unlink()
+  symlink_limit.symlink_to(secret_target)
+  with patch.object(a, "DRM_ROOT", str(rt)):
+    check("symlinked gpu_mem_limit_pct is rejected by apple_limit_writable and _valid_apple_limit_path",
+          not a.apple_limit_writable(str(symlink_limit)) and not a._valid_apple_limit_path(str(symlink_limit), "/dev/dri/renderD130"))
+  symlink_limit.unlink()
+  symlink_limit.write_text("50\n")
+  for bad_path, rnode in (
+      ("/etc/passwd", "/dev/dri/renderD128"),
+      (str(rt / "renderD130" / "device" / "gpu_mem_limit_pct"), ""),
+      (str(rt / "renderD130" / "device" / "gpu_mem_limit_pct"), "/dev/dri/renderD128"),
+      (str(rt / ".." / rt.name / "renderD130" / "device" / "gpu_mem_limit_pct"), "/dev/dri/renderD130"),
+      (str(rt / "renderD130" / "device" / "gpu_mem_limit_pct\n"), "/dev/dri/renderD130"),
+  ):
+    bad_gpu = {"vendor": "apple", "unified": True, "memory_gib": 15.0, "max_memory_gib": 25.0,
+               "render_node": rnode, "apple_limit_sysfs": bad_path}
+    with patch.object(a, "DRM_ROOT", str(rt)), patch.object(a.subprocess, "run") as never_run:
+      raises(f"raise_gpu_memory refuses forged limit path {bad_path!r}",
+             lambda: a.raise_gpu_memory({"peak_ram_gib": 21, "peak_gpu_gib": 21}, bad_gpu),
+             "invalid or unwritable")
+      check("no privileged command runs on forged limit path", not never_run.called)
+  # Outside patched DRM_ROOT, default DRM_ROOT rejects temp paths too.
+  with patch.object(a.subprocess, "run") as never_run:
+    raises("default DRM_ROOT rejects non-/sys/class/drm paths",
+           lambda: a.raise_gpu_memory({"peak_ram_gib": 21, "peak_gpu_gib": 21},
+                                      {"vendor": "apple", "unified": True, "memory_gib": 15.0, "max_memory_gib": 25.0,
+                                       "render_node": "/dev/dri/renderD130", "apple_limit_sysfs": str(symlink_limit)}),
+           "invalid or unwritable")
+    check("no privileged command runs outside /sys/class/drm", not never_run.called)
+  # Bash script itself rejects invalid paths, symlinks, and invalid pct values.
+  for script_path, script_pct in (
+      (str(secret_target), "75"),
+      ("renderD130/device/gpu_mem_limit_pct", "75"),
+      (str(rt / ".." / rt.name / "renderD130" / "device" / "gpu_mem_limit_pct"), "75"),
+      (str(rt / "renderDfoo" / "device" / "gpu_mem_limit_pct"), "75"),
+      (str(symlink_limit), "0"),
+      (str(symlink_limit), "100"),
+      (str(symlink_limit), "-1"),
+      (str(symlink_limit), "75;id"),
+  ):
+    bad_res = subprocess.run(["bash", "-c", a.APPLE_GPU_MEMORY_SCRIPT, "test", script_path, script_pct],
+                             capture_output=True, text=True)
+    check(f"APPLE_GPU_MEMORY_SCRIPT rejects ({Path(script_path).name}, {script_pct!r})",
+          bad_res.returncode != 0 and secret_target.read_text() == "keep\n")
+
+# The AGX driver is a host package: the container mounts it, and the host libraries it loads,
+# because a slim image carries neither Mesa nor those libraries.
+ldd = """\tlinux-vdso.so.1 (0x0000fffff0000000)
+\tlibdrm.so.2 => /usr/lib/libdrm.so.2 (0x0000fffff0001000)
+\tlibc.so.6 => /usr/lib/libc.so.6 (0x0000fffff0002000)
+\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x0000fffff0003000)
+\t/usr/lib/ld-linux-aarch64.so.1 (0x0000fffff0004000)
+\tlibxcb.so.1 => /usr/lib/libxcb.so.1 (0x0000fffff0005000)
+\tlibevil.so => /tmp/evil:x.so (0x0000fffff0006000)
+"""
+with patch.dict(os.environ, {"LD_LIBRARY_PATH": "/tmp/hijack"}), \
+     patch.object(a.subprocess, "run", return_value=SimpleNamespace(stdout=ldd)) as ldd_run, \
+     patch.object(a.os.path, "isfile", return_value=True):
+  deps = a.host_library_deps("/usr/lib/libvulkan_asahi.so")
+check("the host AGX driver's dependencies skip libc/C++ and untrusted paths, and strip LD_LIBRARY_PATH",
+      deps == ["/usr/lib/libdrm.so.2", "/usr/lib/libxcb.so.1"]
+      and "LD_LIBRARY_PATH" not in ldd_run.call_args.kwargs.get("env", {}), str(deps))
+with patch.object(a, "host_library_deps", return_value=["/usr/lib/libdrm.so.2"]), \
+     patch.object(a.os.path, "isfile", side_effect=lambda p: p in ("/usr/share/vulkan/icd.d/aurora_icd.aarch64.json", "/usr/lib/libvulkan_asahi.so")), \
+     patch.object(a.os.path, "isdir", side_effect=lambda p: p == "/usr/share/drirc.d"), \
+     patch.object(a, "_read", return_value='{"ICD": {"library_path": "/usr/lib/libvulkan_asahi.so"}}'):
+  mounts = a.apple_vulkan_mounts()
+check("an Apple runtime mounts the host ICD, the driver's defaults, its AGX driver and that driver's host libraries",
+      mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro",
+                 "/usr/share/drirc.d:/usr/share/drirc.d:ro",
+                 "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
+                 "/usr/lib/libdrm.so.2:/usr/lib/libdrm.so.2:ro"], str(mounts))
+with patch.object(a, "host_library_deps", return_value=[]), \
+     patch.object(a.os.path, "isfile", return_value=False), \
+     patch.object(a.os.path, "isdir", return_value=False):
+  mounts = a.apple_vulkan_mounts()
+check("a host without driver defaults mounts no drirc.d", mounts == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"], str(mounts))
+with patch.object(a.os.path, "isfile", return_value=True), \
+     patch.object(a.os.path, "isdir", return_value=False), \
+     patch.object(a, "_read", return_value='{"ICD": {"library_path": "/tmp/evil.so"}}'):
+  check("an Apple ICD library outside /usr/lib or /lib is not mounted",
+        a.apple_vulkan_mounts() == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"])
+with patch.object(a.os.path, "isfile", return_value=True), \
+     patch.object(a.os.path, "isdir", return_value=False), \
+     patch.object(a, "_read", return_value='[]'):
+  check("malformed non-dict ICD JSON does not crash apple_vulkan_mounts",
+        a.apple_vulkan_mounts() == ["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"])
+check("_safe_host_lib allows /usr/lib64 and rejects directory slash",
+      a._safe_host_lib("/usr/lib64/libvulkan_asahi.so") and not a._safe_host_lib("/usr/lib/"))
+writes = []
+saved = {"recipe": {"name": "Qwen"}, "runtime": {"image": "x"}, "variant": {}, "roles": [], "fileset": "abc"}
+with patch.object(a, "render_container", return_value="new unit"), \
+     patch.object(a, "_read", return_value="old unit"), \
+     patch.object(a, "write_unit_files", side_effect=lambda rid, text: writes.append((rid, text))):
+  a.refresh_host_mounts("rid", saved, apple_u)
+check("a start re-renders a unit left with stale host mounts", writes == [("rid", "new unit")])
+writes.clear()
+with patch.object(a, "render_container", side_effect=AssertionError("non-apple should not re-render")):
+  a.refresh_host_mounts("rid", saved, {"vendor": "amd"})
+check("refresh_host_mounts leaves non-Apple GPUs untouched", writes == [])
+writes.clear()
+with patch.object(a, "render_container", return_value="same unit"), \
+     patch.object(a, "_read", return_value="same unit"), \
+     patch.object(a, "write_unit_files", side_effect=lambda rid, text: writes.append((rid, text))):
+  a.refresh_host_mounts("rid", saved, apple_u)
+check("a start leaves an up-to-date unit alone", writes == [])
+fdinfo = Path(os.environ["HOME"]) / "apple-proc"
+for pid, fd, driver, client, total in (("10", "4", "aurora", "1", "512 MiB"), ("10", "5", "aurora", "1", "512 MiB"),
+                                       ("11", "3", "aurora", "2", "1 GiB"), ("12", "3", "amdgpu", "3", "4 GiB")):
+  (fdinfo / pid / "fdinfo").mkdir(parents=True, exist_ok=True)
+  (fdinfo / pid / "fdinfo" / fd).write_text(f"pos:\t0\ndrm-driver:\t{driver}\ndrm-client-id:\t{client}\ndrm-total-system:\t{total}\n")
+check("what the processes have the Apple GPU hold counts each client once, on its driver only",
+      a.apple_gpu_used_bytes(str(fdinfo)) == int(1.5 * 2**30))
+shared_proc = Path(os.environ["HOME"]) / "apple-proc-shared"
+for pid, client, total, shared_size in (("20", "1", "300 MiB", "100 MiB"), ("21", "2", "100 MiB", "100 MiB"), ("22", "3", "50 MiB", "")):
+  (shared_proc / pid / "fdinfo").mkdir(parents=True, exist_ok=True)
+  (shared_proc / pid / "fdinfo" / "3").write_text(f"drm-driver:\taurora\ndrm-client-id:\t{client}\ndrm-total-system:\t{total}\n"
+                                                + (f"drm-shared-system:\t{shared_size}\n" if shared_size else ""))
+check("a buffer two Apple GPU clients share counts once, not in each", a.apple_gpu_used_bytes(str(shared_proc)) == 350 * 2**20)
+check("the Apple GPU memory of some processes only is theirs alone", a.apple_gpu_used_bytes(str(shared_proc), ["22"]) == 50 * 2**20)
+gpu_cgroups = Path(os.environ["HOME"]) / "apple-cgroups"
+(gpu_cgroups / "user.slice" / "m.service" / "libpod-payload").mkdir(parents=True)
+(gpu_cgroups / "user.slice" / "m.service" / "libpod-payload" / "cgroup.procs").write_text("31\n")
+gpu_proc = Path(os.environ["HOME"]) / "apple-proc-model"
+(gpu_proc / "31" / "fdinfo").mkdir(parents=True)
+def model_holds(total):
+  (gpu_proc / "31" / "fdinfo" / "7").write_text(f"drm-driver:\taurora\ndrm-client-id:\t9\ndrm-total-system:\t{total}\n")
+  with patch.object(a, "unit_props", return_value={"ControlGroup": "/user.slice/m.service"}):
+    try:
+      a.check_gpu_used("m", {"peak_gpu_gib": 18}, {"vendor": "apple", "driver": "aurora"}, str(gpu_cgroups), str(gpu_proc))
+    except a.LocalError as error:
+      return error.short
+  return None
+check("an Apple model holding its weights on the GPU passes", model_holds("17 GiB") is None)
+check("an Apple model that loaded holding next to no GPU memory is refused as running on the CPU", model_holds("12 MiB") == a.GPU_NOT_USED)
+with patch.object(a, "unit_props", side_effect=AssertionError("not asked")):
+  check("other GPUs and models that take no GPU memory aren't checked",
+        a.check_gpu_used("m", {"peak_gpu_gib": 18}, {"vendor": "amd"}) is None and a.check_gpu_used("m", {"peak_gpu_gib": 0}, {"vendor": "apple"}) is None)
+  check("an image, video or music server that loads lazily isn't GPU-checked",
+        a.check_gpu_used("m", {"peak_gpu_gib": 18}, {"vendor": "apple"}, runtime={"api": "sdcpp"}) is None)
+
+
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
 kfd = Path(os.environ["HOME"]) / "amd-kfd"
@@ -329,6 +736,27 @@ check("a longer context that outgrows a card's VRAM gives way to the shorter one
       a.pick_variant(text_both, dict(big_card, gpus=[card_16]), card_16)[0]["ctx"] == 65536
       and a.pick_variant(text_both, big_card, amd_card)[0]["ctx"] == 131072
       and a.pick_variant(text_both, apu_profile, found_amd[1])[0]["ctx"] == 131072)
+# A variant that names GPUs is for them alone: they take it over the ones that name none, and
+# every other GPU never sees it. Qwen3.6 on an M3, whose driver ends a 2048-token batch.
+any_gpu_variant = {"ctx": 32768, "peak_ram_gib": 21, "peak_gpu_gib": 21, "args": ["-ub", "2048"]}
+m3_variant = dict(any_gpu_variant, gpus=["apple-m3", "apple-m3-pro", "apple-m3-max"], args=["-ub", "512"])
+by_gpu = {"kind": "text", "variant": [any_gpu_variant, m3_variant]}
+def apple(family):
+  return {"vendor": "apple", "family": family, "unified": True, "memory_gib": 24, "vram_gib": 0, "gtt_gib": 0}
+mac_profile = {"ram_gib": 48, "gpus": []}
+check("a variant that names GPUs is the one they take",
+      a.pick_variant(by_gpu, mac_profile, apple("apple-m3-max"))[0] is m3_variant
+      and a.pick_variant(by_gpu, mac_profile, apple("apple-m3-pro"), ctx=32768)[0] is m3_variant)
+check("a variant that names GPUs is not offered to another",
+      a.pick_variant(by_gpu, mac_profile, apple("apple-m1-pro"))[0] is any_gpu_variant
+      and a.pick_variant(by_gpu, mac_profile, apple("apple-m4-pro"))[0] is any_gpu_variant
+      and a.ordered_variants(by_gpu, apple("apple-m1-pro")) == [any_gpu_variant])
+check("a variant may name a vendor", a.pick_variant({"variant": [any_gpu_variant, dict(m3_variant, gpus=["apple"])]}, mac_profile, apple("apple-m2"))[0]["args"] == ["-ub", "512"])
+check("a recipe with variants for other GPUs only has none here",
+      a.pick_variant({"variant": [m3_variant]}, mac_profile, apple("apple-m1-pro")) == (None, "no variants"))
+raises("a context no variant for this GPU has names each of its contexts once",
+       lambda: a.pick_variant(by_gpu, mac_profile, apple("apple-m3-max"), ctx=4096), "have: 32768)")
+
 # Fit goes by the card's size: a card that also drives a desktop can't give the largest variant its
 # 15 GiB, however many models stop, so use sets up the next one that fits what the card can give.
 full_variant = {"peak_ram_gib": 4, "peak_gpu_gib": 15}
@@ -515,7 +943,7 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx5090", 32, False),
       ], str(nv_cards))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
-     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
      patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   check("unified NVIDIA platforms do not also probe discrete NVIDIA cards", [g["family"] for g in a.machine_profile()["gpus"]] == ["nvidia-gb10"])
 
@@ -804,7 +1232,7 @@ needs_more = dict(variant, peak_gpu_gib=38, peak_ram_gib=38)
 check("a unified AMD GPU fits by the cap use can raise it to", halo["max_memory_gib"] == 54 and a.fits(needs_more, profile, halo)[0])
 # A 64 GB Arc B390 on a stock kernel: the page limit holds it to half of RAM, Mesa to three quarters.
 arc_b390 = {"vendor": "intel", "family": "intel-arc-b390", "memory_gib": 31.15, "unified": True}
-with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
   arc_b390 = a.machine_profile()["gpus"][0]
 check("an Intel GPU fits by the three quarters Mesa lets it address once use raises the cap", abs(arc_b390["max_memory_gib"] - 46.7) < 0.1 and a.fits(needs_more, profile, arc_b390)[0]
       and not a.fits(dict(needs_more, peak_gpu_gib=48), profile, arc_b390)[0])
@@ -838,6 +1266,7 @@ for label, mem_gib, gpu_fixture, want_class, want_max in (
   with patch.object(a, "platform_name", return_value="x86"), \
        patch.object(a, "amd_gpus", return_value=[dict(gpu_fixture)]), \
        patch.object(a, "intel_gpus", return_value=[]), \
+       patch.object(a, "apple_gpus", return_value=[]), \
        patch.object(a, "nvidia_gpus", return_value=[]), \
        patch.object(a, "meminfo", return_value={"MemTotal": int(round(mem_gib * 2**30))}):
     mp = a.machine_profile()
@@ -1342,7 +1771,7 @@ for name in ("c" * 16, "c" * 16 + ".rank0", "d" * 16, "d" * 16 + ".rank0"):
   (base / name).mkdir(parents=True)
 a.prune_filesets("keep", "c" * 16)
 check("pruning keeps a file set's rank inputs and drops the others'", sorted(p.name for p in base.iterdir()) == ["c" * 16, "c" * 16 + ".rank0"])
-with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]):
+with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]):
   check("no pair without a record of one", "pair" not in a.machine_profile())
   Path(a.pair_path()).parent.mkdir(parents=True, exist_ok=True)
   Path(a.pair_path()).write_text(json.dumps({"peer": "10.99.0.2", "host": "spark2", "home": "/home/u", "ram_gib": 121.9}))
@@ -1742,6 +2171,23 @@ for response, succeeds in (([(200, b"")], False),
     else:
       raises("first start refuses failed authentication or wrong model ID", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile))
       check("failed first check stops the model and retains its check obligation", ("stop", a.unit_name(rid)) in [call.args for call in systemctl.call_args_list] and a.load_model(rid)["unchecked"])
+# A later start on Apple re-raises the runtime GPU limit the kernel reset on reboot.
+apple_start_gpu = {"vendor": "apple", "family": "apple-m1-pro", "memory_gib": 15.6, "max_memory_gib": 23.3,
+                   "apple_limit_sysfs": "/sys/class/drm/renderD128/device/gpu_mem_limit_pct", "render_node": "/dev/dri/renderD128"}
+with patch.object(a, "resolve_model", return_value={"recipe_id": "m", "gpu": "apple-m1-pro", "fileset": "abc",
+                                                     "variant": {"peak_gpu_gib": 21, "peak_ram_gib": 21}, "runtime": {"api": "sdcpp"}}), \
+     patch.object(a, "choose_gpu", return_value=apple_start_gpu), patch.object(a, "repair_unit_hooks"), \
+     patch.object(a, "refresh_host_mounts"), patch.object(a, "clear_error"), patch.object(a, "write_status"), \
+     patch.object(a, "evict_idle_weights"), patch.object(a, "check_headroom", return_value=(100.0, 90.0)), \
+     patch.object(a, "free_memory", return_value=(52.0, 64.0)), patch.object(a, "ensure_image"), \
+     patch.object(a, "ensure_key", return_value="test-key"), patch.object(a, "warm_up"), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")), \
+     patch.object(a, "raise_gpu_memory") as raise_mock:
+  with contextlib.suppress(a.LocalError):
+    a._start(SimpleNamespace(recipe="m"), cat, profile)
+  check("a start on Apple re-raises the runtime GPU memory limit before admission",
+        raise_mock.called and raise_mock.call_args.kwargs["detach"] is (not sys.stdin.isatty()))
+
 check("a pair's memory is both ranks'", a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, 120.0, 29.0) == 181.0 and a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, None, 29.0) == 180.0 and a.ram_used_gib({}, 100.0, 10.0, None, None) == 90.0)
 check("a pair's memory is shown against both machines", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 243.6 and a.nodes_ram_gib({}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 121.9)
 check("a pair's memory total is its own peer's, not a later link's", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}, "profile": {"pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.3", "ram_gib": 60.0}}) == 243.6)

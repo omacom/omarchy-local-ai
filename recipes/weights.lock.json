@@ -2487,6 +2487,18 @@
         "size": 93939
       }
     ],
+    "bartowski/Inkling-2-Mini-GGUF@ad66863fd3b7f3236c0b7a0862412c9e00f78a6e": [
+      {
+        "path": "Inkling-2-Mini-Q4_0.gguf",
+        "sha256": "e8a583198523fe1119120061ed68fc3ce14dd1052ef53815014c867b307b9e37",
+        "size": 15064977088
+      },
+      {
+        "path": "mmproj-Inkling-2-Mini-f16.gguf",
+        "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7",
+        "size": 639348512
+      }
+    ],
     "deepseek-ai/DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170": [
       {
         "git_oid": "09917a9139b22d5bf8be52132787f435147b1020",
@@ -3251,6 +3263,11 @@
     ],
     "unsloth/Qwen3-4B-GGUF@22c9fc8a8c7700b76a1789366280a6a5a1ad1120": [
       {
+        "path": "Qwen3-4B-Q6_K.gguf",
+        "sha256": "002b8b61c298976afc2c9c3ca65f9dbb28deba22c4b6381853dfaa92b5690022",
+        "size": 3306261792
+      },
+      {
         "path": "Qwen3-4B-Q8_0.gguf",
         "sha256": "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d",
         "size": 4280405792
@@ -3261,6 +3278,13 @@
         "path": "Qwen3-4B-Instruct-2507-Q8_0.gguf",
         "sha256": "391c1e410fd9f4cf2de2b510273b56a84c19ce18f4fa3bfb3774031dac4ef068",
         "size": 4280405600
+      }
+    ],
+    "unsloth/Qwen3.6-35B-A3B-GGUF@a483e9e6cbd595906af30beda3187c2663a1118c": [
+      {
+        "path": "Qwen3.6-35B-A3B-UD-Q4_K_S.gguf",
+        "sha256": "a8138f183e3993f12cdc23afd2babb8cdb084e64088ce4a256d49101d47b949c",
+        "size": 20893015008
       }
     ],
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF@5bc3e238d916f48a861bac2f8a1990a0e9b7e98d": [
@@ -3337,6 +3361,16 @@
       },
       {
         "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        "size": 11520258240
+      },
+      {
+        "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+        "sha256": "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967",
+        "size": 19360743520
+      },
+      {
+        "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
         "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
         "size": 11520258240
       },

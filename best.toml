@@ -160,3 +160,30 @@ music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 gpu = "cpu"
 ram_class = 32
 voice = ["parakeet-kokoro-voice"]
+
+# On Apple Silicon Linux (Asahi/AGX, the `aurora` driver), the GPU addresses half of RAM by
+# default, so a 32 GB M1 Pro needs `aurora.mem_limit_pct=75 aurora.client_mem_limit_pct=0` in the
+# boot cmdline to give it 23.3 GiB. Qwen3.6 35B-A3B's UD-Q4_K_S build then fits at 32K context
+# (20.4 GiB at load, 27 tok/s short decode, 20.8 tok/s at 31.7K tokens, 58 tok/s prefill).
+# q3_K and iq3 builds decode about 5x slower on AGX, so the smaller quants are not a fallback.
+# Bigger Apple classes inherit this pick; M1 Max/Ultra and M2+ need their own measurements.
+[[class]]
+gpu = "apple-m1-pro"
+ram_class = 32
+recipes = ["qwen3.6-35b-a3b-llamacpp-vulkan"]
+
+# On an M4 Pro (46.6 GiB reported, 64 GB class) the same recipe loads in 11 s and is faster:
+# 46.9 tok/s short, 26.9 tok/s at 31.7K tokens, 158.5 tok/s prefill (e-fu's record). The 32K
+# variant fits with room, so this class needs no separate sizing.
+[[class]]
+gpu = "apple-m4-pro"
+ram_class = 64
+recipes = ["qwen3.6-35b-a3b-llamacpp-vulkan"]
+
+# On an M1 Max (62.8 GiB reported, 64 GB class) Qwen4 35B-A3B's 64K UD-Q3_K_XL build loads in
+# 13 s at 20.4 GiB and decodes at 30.3 tok/s short, 27.9 tok/s at 31.7K and 29.9 on the edit,
+# with 179.2 tok/s prefill (jonh-favo's record, GPU limit at 75%).
+[[class]]
+gpu = "apple-m1-max"
+ram_class = 64
+recipes = ["qwen4-35b-a3b-llamacpp-vulkan"]
