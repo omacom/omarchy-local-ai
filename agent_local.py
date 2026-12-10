@@ -147,7 +147,14 @@ GPU_CLASSES = {"nvidia-n1x": "nvidia-gb10"}
 
 
 def gpu_class(family):
-  return GPU_CLASSES.get(family, family) if isinstance(family, str) else family
+  if not isinstance(family, str):
+    return family
+  # Every Apple Silicon chip is the one class until a family needs its own tuning: recipes,
+  # qualification and recommendations pick by memory alone, and an `apple-t<code>` the table
+  # does not know joins it too (its own name stays the preference for an exact measurement).
+  if family == "apple" or family.startswith("apple-"):
+    return "apple-silicon"
+  return GPU_CLASSES.get(family, family)
 
 
 def runtime_is_cpu(runtime):
@@ -783,8 +790,8 @@ def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
       return cpu_device(profile)
     matches = [gpu for gpu in profile["gpus"] if runtime_supports(runtime, gpu)]
   else:
-    measured = {hw.get("gpu") for hw in recipe.get("hardware", [])}
-    matches = [gpu for gpu in profile["gpus"] if gpu["family"] in measured]
+    measured = {gpu_class(hw.get("gpu")) for hw in recipe.get("hardware", [])}
+    matches = [gpu for gpu in profile["gpus"] if gpu_class(gpu["family"]) in measured]
     if not matches and "cpu" in measured:
       return cpu_device(profile)
   if matches:

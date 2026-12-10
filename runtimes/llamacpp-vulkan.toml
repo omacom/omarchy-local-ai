@@ -11,6 +11,8 @@ port = 8080
 command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--n-gpu-layers", "999", "--no-webui"]
 health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
 run = { devices = ["render"], group_add = "keep-groups", memlock = "unlimited" }
+# The image carries Mesa's AGX Vulkan driver, so it runs on any Apple Silicon GPU.
+gpus = ["apple"]
 reserved = ["--host", "--port", "--api-key", "--api-key-file", "--webui", "--no-webui", "--n-gpu-layers", "-ngl", "--path", "--api-prefix", "--ssl-key-file", "--ssl-cert-file", "--hf-repo", "-hf", "--model-url", "-mu", "--hf-token", "--props", "--slots", "--metrics"]
 
 [inputs]

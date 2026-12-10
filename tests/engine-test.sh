@@ -319,6 +319,17 @@ apple_runtime = dict(runtime, gpus=["apple"], run={**runtime["run"], "devices": 
 check("validate_runtime accepts an Apple runtime reaching the render node", not a.validate_runtime("server", apple_runtime))
 check("validate_runtime rejects an Apple runtime that lists no render device", bool(a.validate_runtime("server", dict(apple_runtime, run={**runtime["run"], "devices": ["kfd"]})) ))
 check("an Apple runtime reaches a gpus-listed apple catalog entry", "gpus" not in " ".join(a.validate_recipe("model", dict(recipe, hardware=[{"gpu": "apple-silicon", "ram_class": 96}]), {"server": apple_runtime})))
+check("every Apple family is the apple-silicon class",
+      a.gpu_class("apple-m1-max") == "apple-silicon" and a.gpu_class("apple-m4-max") == "apple-silicon"
+      and a.gpu_class("apple-t9999") == "apple-silicon" and a.gpu_class("apple") == "apple-silicon"
+      and a.gpu_class("apple-silicon") == "apple-silicon" and a.gpu_class("amd-strix-halo") == "amd-strix-halo")
+apple_recipe = dict(recipe, hardware=[{"gpu": "apple-silicon", "measured": "measurements/apple.toml"}])
+check("an apple-silicon best class recommends to any Apple chip",
+      a.match_class({"class": [{"gpu": "apple-silicon", "ram_class": 64, "recipes": ["model"]}]}, apple_profile, apples[0]) is not None)
+check("a recipe measured on the class still matches the chip's own family",
+      a.recipe_gpu(apple_profile, apple_recipe)["family"] == "apple-m1-max")
+shipped = a.Catalog(os.environ["ENGINE_ROOT"])
+check("the shipped catalog validates clean", not shipped.errors(), "\n".join(shipped.errors()))
 (apple_drm / "devices" / "renderD128" / "driver").unlink()
 (apple_drm / "devices" / "renderD128" / "driver").symlink_to(apple_drm / "drivers" / "nvidia")
 with patch.object(a, "apple_family", return_value="apple-m1-max"):

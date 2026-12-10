@@ -7,7 +7,6 @@ input = ["text"]
 
 [[hardware]]
 gpu = "apple-silicon"
-ram_class = 96
 measured = "measurements/qwen3.8-27b-llamacpp-vulkan-apple-silicon-96.toml"
 
 # Unsloth's dynamic 4-bit build. The runtime's llama.cpp reads it whole into GPU memory (--load-mode none), so the weights
