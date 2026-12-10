@@ -315,6 +315,10 @@ check("an Apple machine lists its GPU and stops reading 'no supported GPU'",
       and a.choose_gpu(apple_profile, "apple-m1-max")["render_node"] == "/dev/dri/renderD128", str(apple_profile["gpus"]))
 check("a runtime opts into Apple by vendor, like any other", a.runtime_supports(dict(runtime, gpus=["apple"]), apples[0])
       and not a.runtime_supports(dict(runtime, gpus=["amd"]), apples[0]))
+apple_runtime = dict(runtime, gpus=["apple"], run={**runtime["run"], "devices": ["render"]})
+check("validate_runtime accepts an Apple runtime reaching the render node", not a.validate_runtime("server", apple_runtime))
+check("validate_runtime rejects an Apple runtime that lists no render device", bool(a.validate_runtime("server", dict(apple_runtime, run={**runtime["run"], "devices": ["kfd"]})) ))
+check("an Apple runtime reaches a gpus-listed apple catalog entry", "gpus" not in " ".join(a.validate_recipe("model", dict(recipe, hardware=[{"gpu": "apple-silicon", "ram_class": 96}]), {"server": apple_runtime})))
 (apple_drm / "devices" / "renderD128" / "driver").unlink()
 (apple_drm / "devices" / "renderD128" / "driver").symlink_to(apple_drm / "drivers" / "nvidia")
 with patch.object(a, "apple_family", return_value="apple-m1-max"):
