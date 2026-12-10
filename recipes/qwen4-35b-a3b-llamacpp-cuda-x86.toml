@@ -11,6 +11,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx-a2000-8gb-laptop"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx-a2000-8gb-laptop.toml"
+
 # Unsloth's Dynamic 2.0 UD-IQ4_XS build of Qwen4-35B-A3B, the one Unsloth names for 24 GB cards
 # (19.1 GiB main weights + 10.7 GiB Engram n-gram table), and the BF16 vision projector (861 MiB).
 # UD-Q4_K_XL's 23.0 GiB of main weights leave no room for a context on a 24 GB card. With
@@ -43,6 +47,20 @@ peak_gpu_gib = 23
 ctx = 65536
 peak_ram_gib = 4
 peak_gpu_gib = 22.4
+
+# For 8 GB cards with 32 GB of RAM, measured on an RTX A2000 Laptop with the desktop on the Intel
+# iGPU. The routed experts stay in RAM, read in at load (llama.cpp suggests --load-mode none with
+# CPU overrides), with a 2 GiB GPU cache for them; once it is full, the CPU computes 80% of the
+# cache misses instead of uploading them. Images are capped at 2,048 tokens each and the prompt
+# cache at 2 GiB of RAM. tools/bench: 17.1 GiB of RAM at load, 7.2 GiB of VRAM at its peak; the
+# peaks below add the prompt cache to the RAM and a margin to the VRAM.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 22
+peak_gpu_gib = 7.4
+args = ["--override-tensor", "_exps\\.=CPU", "--load-mode", "none",
+        "--moe-cache-mib", "2048", "--moe-cache-cpu-share", "0.8",
+        "--ubatch-size", "1024", "--cache-ram", "2048", "--image-max-tokens", "2048"]
 
 # Qwen4's recommended thinking-mode defaults.
 [sampling]
