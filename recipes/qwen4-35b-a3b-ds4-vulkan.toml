@@ -1,0 +1,38 @@
+# Resident unified-memory Qwen4-35B-A3B on Apple Silicon via audreyt/ds4 AGX Vulkan
+# (DS4_QWEN4_NO_ATTN_MM=1 + host-mounted AGX ICD).
+name = "Qwen4 35B-A3B"
+runtime = "ds4-vulkan-arm64"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 32
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "apple-m2-max"
+measured = "measurements/qwen4-35b-a3b-ds4-vulkan-apple-m2-max.toml"
+
+[[artifacts]]
+repo = "audreyt/Qwen4-35B-A3B-DS4-GGUF"
+revision = "92c5a28e5797e3482f8306e9d5d40768d7a05ec1"
+license = "apache-2.0"
+files = [
+  "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "Qwen4-35B-A3B-DS4-Q4K-Q8-PLE4.gguf"
+
+# Resident unified-memory variant for 36–96+ GiB Apple Silicon systems (24.0 GiB at load in 5.4 s
+# with BF16 vision projector and 64K context; fits 36 GB+ Macs within the 8 GiB desktop reserve).
+[[variant]]
+ctx = 65536
+peak_ram_gib = 26
+peak_gpu_gib = 25
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--vision", "/models/mmproj-BF16.gguf"]

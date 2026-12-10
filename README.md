@@ -39,7 +39,7 @@ The engine reads the catalog beside `agent_local.py`, following the installed en
 
 ## Build a runtime image
 
-A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `gufo`, `gufo-ds41`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small` and `basalt-cuda-x86`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:
+A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `gufo`, `gufo-ds41`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small`, `basalt-cuda-x86` and `ds4-vulkan-arm64`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:
 
 1. Change the pinned `COMMIT` and its `BUILD` tag, or the base digest, in `images/llamacpp/Containerfile`, in a pull request. CI builds every image a pull request changes, to check it.
 2. Merging it publishes the image: `.github/workflows/images.yml` pushes `ghcr.io/omacom/omarchy-local-ai/llamacpp:<version>-<run>` and puts the digest to pin in the run's summary. Run the workflow by hand, naming the image, to rebuild without a change, for the distribution's newer packages.
@@ -50,7 +50,7 @@ A runtime whose image is built here has its Containerfile in `images/<image>/`: 
 
 The `llamacpp`, `llamacpp-inkling2`, `sdcpp`, `acestep` and `stable-audio-3-vulkan` builds also fail if the image lacks Mesa's AMD or Intel driver, and the `sdcpp`, `acestep` and `stable-audio-3-vulkan` ones if the server uses AVX-512, which Intel laptops and older AMD machines don't have.
 
-To build one locally instead: `podman build --format docker -t llamacpp images/llamacpp`. The GB10 and N1x images build on arm64 runners and the others on x86, as in the workflow's table; a new folder needs a line there.
+To build one locally instead: `podman build --format docker -t llamacpp images/llamacpp`. The GB10, N1x and Apple Silicon images build on arm64 runners and the others on x86, as in the workflow's table; a new folder needs a line there.
 
 ## Releases and packaging
 

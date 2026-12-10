@@ -71,6 +71,9 @@ REBOOT_FOR_GPU_MEMORY = "Reboot to raise the GPU memory limit"
 GPU_MEMORY_DROP_IN = "/etc/limine-entry-tool.d/amd-gpu-memory.conf"
 TTM_PAGES_LIMIT = "/sys/module/ttm/parameters/pages_limit"
 GPU_TOO_SMALL = "Not enough GPU memory"
+# A model that found no Vulkan device loads on the CPU and still reports healthy. On an Apple GPU,
+# whose driver must match the running kernel, a start that holds no GPU memory is stopped instead.
+GPU_NOT_USED = "Running without the GPU"
 # What a start reclaims past the model's own need: the kernel keeps its watermarks free.
 RECLAIM_MARGIN_GIB = 2
 # Run as root with the drop-in and the page count. A failed rebuild puts the drop-in back as it
@@ -134,10 +137,37 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "nvidia", "apple")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
+# Apple Silicon on Linux (the Asahi/AGX driver): one DRM render node whose driver is `apple`,
+# `asahi`, `aurora`, or a per-generation platform driver depending on the kernel, with unified
+# memory reached through Vulkan (Mesa). The family names the SoC chip from device tree.
+APPLE_GPU_DRIVERS = (
+  "apple",
+  "asahi", "asahi_m4", "asahi-g15", "asahi-g16", "asahi-g17", "asahi-g18",
+  "aurora", "aurora-g15", "aurora-g16", "aurora-g17", "aurora-g18",
+)
+APPLE_CHIPS = {
+  "t8103": "apple-m1", "t6000": "apple-m1-pro", "t6001": "apple-m1-max", "t6002": "apple-m1-ultra",
+  "t8112": "apple-m2", "t6020": "apple-m2-pro", "t6021": "apple-m2-max", "t6022": "apple-m2-ultra",
+  "t8122": "apple-m3", "t6030": "apple-m3-pro", "t6031": "apple-m3-max", "t6034": "apple-m3-max", "t6032": "apple-m3-ultra",
+  "t8132": "apple-m4", "t6040": "apple-m4-pro", "t6041": "apple-m4-max",
+  "t8140": "apple-a18-pro",
+  "t8142": "apple-m5", "t6050": "apple-m5-pro", "t6051": "apple-m5-max",
+  "t8152": "apple-m6",
+}
+# Fallback share on older Asahi kernels without sysfs gpu_memory; capped at 60 GiB to stay
+# inside AGX VA limits when injecting HK_SYSMEM.
+APPLE_MEMORY_SHARE = 0.75
+APPLE_LEGACY_SYSMEM_MAX_GIB = 60.0
+APPLE_LEGACY_SYSMEM_MAX_BYTES = 64424509440
+# Linux UAPI constants from <drm/asahi_drm.h> for DRM_IOCTL_ASAHI_GET_PARAMS.
+# DRM_IOCTL_ASAHI_GET_PARAMS = _IOW('d', 0x40, struct drm_asahi_get_params [24 bytes]).
+DRM_IOCTL_ASAHI_GET_PARAMS = 0x40186440
+ASAHI_GET_PARAMS_SIZE = 624
+DRM_ASAHI_FEATURE_IDLE_VM_RECLAIM = 1 << 49
 # NVIDIA platforms whose GPU shares the system's memory. The N1x is the GB10's GPU in a
 # laptop: it keeps its own family name so a measurement records which machine it came from,
 # but it runs what a GB10 with the same memory runs.
@@ -481,6 +511,135 @@ def intel_gpus(ram_gib, drm_root="/sys/class/drm"):
   return gpus
 
 
+def apple_chip(compat_root="/proc/device-tree"):
+  """The Apple SoC's chip id (t6000 and friends) from the device tree's compatible strings, or
+  "" on any other machine."""
+  try:
+    with open(os.path.join(compat_root, "compatible"), "rb") as handle:
+      data = handle.read()
+  except OSError:
+    return ""
+  for token in data.split(b"\0"):
+    match = re.fullmatch(rb"apple,(t[0-9a-f]{4})", token.strip())
+    if match:
+      return match.group(1).decode()
+  return ""
+
+
+def _tighter_apple_limit(a, b):
+  return max(a, b) if (a == 0 or b == 0) else min(a, b)
+
+
+def _apple_has_idle_vm_reclaim(render_node):
+  """Ask the AGX driver via DRM_IOCTL_ASAHI_GET_PARAMS whether user VMs reclaim idle memory
+  (DRM_ASAHI_FEATURE_IDLE_VM_RECLAIM). Returns True/False on success, or None if unavailable."""
+  if not render_node:
+    return None
+  try:
+    fd = os.open(render_node, os.O_RDONLY | os.O_CLOEXEC)
+  except OSError:
+    return None
+  try:
+    buf = ctypes.create_string_buffer(ASAHI_GET_PARAMS_SIZE)
+    req = struct.pack("=IIQQ", 0, 0, ctypes.addressof(buf), len(buf))
+    fcntl.ioctl(fd, DRM_IOCTL_ASAHI_GET_PARAMS, req)
+    features = struct.unpack_from("=Q", buf.raw, 0)[0]
+    return bool(features & DRM_ASAHI_FEATURE_IDLE_VM_RECLAIM)
+  except OSError:
+    return None
+  finally:
+    os.close(fd)
+
+
+def apple_gpu_memory(path, reclaimable=False):
+  """The Asahi driver's GPU memory accounting, from sysfs: (device-wide limit, per-client limit,
+  committed bytes), or None on a kernel that does not expose it. `user_committed` plus
+  `kernel_resident` is what the GPU already holds across all clients; `user_kept` is memory the
+  kernel keeps for a client but can reclaim, so it is not counted. On kernels with separate
+  unreclaimable limits (where `limit` / `client_limit` are 0 for reclaimable VMs while
+  `unreclaimable_limit` / `client_unreclaimable_limit` bound non-reclaimable allocations),
+  backends without IDLE_VM_RECLAIM enforce the tighter limits."""
+  values = {}
+  for line in _read(path).splitlines():
+    name, _, value = line.partition(" ")
+    if value.isdigit():
+      values[name] = int(value)
+  if "limit" not in values or "client_limit" not in values:
+    return None
+  limit = values["limit"]
+  client_limit = values["client_limit"]
+  kernel = values.get("kernel_resident", 0)
+  used = values.get("user_committed", 0) + kernel
+  if not reclaimable and ("unreclaimable_limit" in values or "client_unreclaimable_limit" in values):
+    unrec_limit = values.get("unreclaimable_limit", 0)
+    unrec_client = values.get("client_unreclaimable_limit", 0)
+    unrec_used = values.get("user_unreclaimable", values.get("user_committed", 0)) + kernel
+    eff_limit = _tighter_apple_limit(limit, unrec_limit)
+    eff_client = _tighter_apple_limit(client_limit, unrec_client)
+    if eff_limit > 0:
+      rooms = []
+      if limit > 0:
+        rooms.append(max(0, limit - used))
+      if unrec_limit > 0:
+        rooms.append(max(0, unrec_limit - unrec_used))
+      used = max(0, eff_limit - min(rooms)) if rooms else used
+    limit, client_limit = eff_limit, eff_client
+  return limit, client_limit, max(0, used)
+
+
+def apple_gpus(ram_gib, drm_root="/sys/class/drm", compat_root="/proc/device-tree", dev_dri=None):
+  """The Apple Silicon GPU on Linux (the Asahi/AGX driver): one render node with unified memory,
+  Vulkan through Mesa. Machines running macOS have no such node — and their Podman VM has no GPU
+  either — so this only ever fires on Apple Silicon Linux."""
+  chip = apple_chip(compat_root)
+  if not chip:
+    return []
+  if dev_dri is None and drm_root == "/sys/class/drm":
+    dev_dri = "/dev/dri"
+  gpus = []
+  try:
+    renders = sorted((name for name in os.listdir(drm_root) if re.fullmatch(r"renderD[0-9]+", name)),
+                     key=lambda name: int(name[7:]))
+  except OSError:
+    return gpus
+  for render in renders:
+    device = os.path.join(drm_root, render, "device")
+    driver_dir = os.path.join(device, "driver")
+    driver = os.path.basename(os.path.realpath(driver_dir)) if os.path.isdir(driver_dir) else ""
+    if driver not in APPLE_GPU_DRIVERS:
+      continue
+    reclaimable = bool(_apple_has_idle_vm_reclaim(os.path.join(dev_dri, render)) if dev_dri else False)
+    memory_path = os.path.join(device, "gpu_memory")
+    memory = apple_gpu_memory(memory_path, reclaimable=reclaimable)
+    if memory is not None:
+      limit, client_limit, _ = memory
+      # In sysfs gpu_memory, 0 for limit means no device-wide cap and 0 for client_limit means the
+      # device limit, matching the aurora.mem_limit_pct / client_mem_limit_pct kernel semantics.
+      device_gib = gib(limit) if limit > 0 else ram_gib
+      client_gib = min(device_gib, gib(client_limit)) if client_limit > 0 else device_gib
+      has_sysfs = memory_path
+    else:
+      device_gib = min(ram_gib * APPLE_MEMORY_SHARE, APPLE_LEGACY_SYSMEM_MAX_GIB)
+      client_gib = device_gib
+      has_sysfs = ""
+    gpus.append({
+      "vendor": "apple",
+      "family": APPLE_CHIPS.get(chip, f"apple-{chip}"),
+      "chip": chip,
+      "render_node": f"/dev/dri/{render}",
+      "vram_gib": 0,
+      "gtt_gib": 0,
+      "unified": True,
+      "memory_gib": round(client_gib, 2),
+      "device_memory_gib": round(device_gib, 2),
+      "apple_memory_sysfs": has_sysfs,
+      "apple_reclaimable": reclaimable,
+      "sysfs": "",
+    })
+    break
+  return gpus
+
+
 def vram_class(vram_gib):
   for size in VRAM_CLASSES:
     if vram_gib <= size + 0.5:
@@ -620,7 +779,7 @@ def pending_pages_limit():
 
 def gpu_memory_pending(variant, gpu):
   """Whether a raised cap waits for the next boot, and covers the variant once it applies."""
-  if not gpu.get("unified"):
+  if not gpu.get("unified") or gpu.get("vendor") not in ("amd", "intel"):
     return False
   pending = pending_pages_limit()
   current = int(_read(TTM_PAGES_LIMIT, "0") or 0)
@@ -681,6 +840,9 @@ def machine_profile():
   for gpu in gpus:
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
   for gpu in intel_gpus(ram):
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpus.append(gpu)
+  for gpu in apple_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
     gpus.append(gpu)
   if platform in NVIDIA_UNIFIED_FAMILIES:
@@ -1016,7 +1178,9 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if ((vendor == "nvidia") != ("cdi-nvidia" in devices)
+          or (vendor != "nvidia" and "render" not in devices)
+          or (vendor != "amd" and "kfd" in devices)):
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]
@@ -2508,11 +2672,100 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   return entrypoint, argv, env, skipped
 
 
+# The C and C++ runtime a slim image carries itself. Mounting the host's over it would tie the
+# server to the host's distribution, and the driver does not need it; everything else the host
+# driver loads comes from the host, so driver and userspace stay one matched set.
+APPLE_DRIVER_SKIP = frozenset({
+  "libc.so.6", "libm.so.6", "libpthread.so.6", "libdl.so.2", "librt.so.1",
+  "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-aarch64.so.1",
+})
+
+
+def _safe_host_lib(path):
+  return (isinstance(path, str) and path.startswith(("/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/"))
+          and not path.endswith("/") and ".." not in path.split("/") and ":" not in path
+          and not CONTROL_RE.search(path))
+
+
+def host_library_deps(path):
+  """The host shared libraries path loads, as ldd resolves them, minus the C and C++ runtime the
+  image carries. An AGX driver is a host package built against the host's Mesa, so its userspace
+  dependencies (libdrm, libxcb, libwayland, libdisplay-info) have to come from the host too; a
+  slim image carries none of them."""
+  if not _safe_host_lib(path):
+    return []
+  clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
+  try:
+    out = subprocess.run(["ldd", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, timeout=10, check=False, env=clean_env).stdout
+  except (OSError, subprocess.SubprocessError):
+    return []
+  deps = []
+  for line in out.splitlines():
+    line = line.strip()
+    if "=> /" in line:
+      dep = line.split("=>", 1)[1].split("(", 1)[0].strip()
+    elif line.startswith("/"):
+      dep = line.split("(", 1)[0].strip()
+    else:
+      continue
+    if os.path.basename(dep) in APPLE_DRIVER_SKIP or not _safe_host_lib(dep) or not os.path.isfile(dep):
+      continue
+    if dep not in deps:
+      deps.append(dep)
+  return deps
+
+
+# Mesa's per-driver and per-application defaults (driconf), installed with the host driver.
+DRIRC = "/usr/share/drirc.d"
+
+
+def apple_vulkan_mounts(icd_dir="/usr/share/vulkan/icd.d", drirc=DRIRC, lib_dirs=("/usr/lib", "/usr/lib64", "/lib", "/lib64")):
+  """The host files an Apple Silicon container needs to reach the GPU: the Vulkan ICD directory,
+  the AGX driver it names, and the host libraries that driver loads. The driver is mounted from
+  the host because it must match the running kernel (apple/asahi/aurora), which no pinned image
+  can guarantee; the image carries only the server, compiled shaders, and the Vulkan loader.
+
+  The driver's defaults in /usr/share/drirc.d come with it so Honeykrisp applies its per-driver
+  shader and tile defaults consistently across stock Asahi and Borealis builds."""
+  mounts = [f"{icd_dir}:/usr/share/vulkan/icd.d:ro"]
+  if drirc and os.path.isdir(drirc):
+    mounts.append(f"{drirc}:{DRIRC}:ro")
+  for name in ("asahi_icd.aarch64.json", "aurora_icd.aarch64.json", "apple_icd.aarch64.json", "asahi_icd.json"):
+    path = os.path.join(icd_dir, name)
+    if not os.path.isfile(path):
+      continue
+    try:
+      icd = json.loads(_read(path))
+    except ValueError:
+      continue
+    library = icd.get("ICD", {}).get("library_path", "") if isinstance(icd, dict) and isinstance(icd.get("ICD"), dict) else ""
+    if not isinstance(library, str) or not library or ".." in library.split("/") or ":" in library or CONTROL_RE.search(library):
+      continue
+    resolved = ""
+    if "/" not in library:
+      for base in lib_dirs:
+        candidate = os.path.join(base, library)
+        if _safe_host_lib(candidate) and os.path.isfile(candidate):
+          resolved = candidate
+          break
+    elif _safe_host_lib(library) and os.path.isfile(library):
+      resolved = library
+    if resolved:
+      mounts.append(f"{resolved}:{resolved}:ro")
+      mounts += [f"{dep}:{dep}:ro" for dep in host_library_deps(resolved)]
+      break
+  return mounts
+
+
 def device_lines(runtime, gpu):
   lines = []
   for device in runtime.get("run", {}).get("devices", []):
     if device == "render":
       lines.append(f"AddDevice={gpu['render_node']}")
+      if gpu["vendor"] == "apple":
+        # An Apple GPU is reached through Vulkan on the host's AGX driver, mounted read-only.
+        lines += [f"Volume={mount}" for mount in apple_vulkan_mounts()]
     elif device == "kfd":
       lines.append("AddDevice=/dev/kfd")
     elif device == "cdi-nvidia":
@@ -2595,6 +2848,9 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
   # A paired unit mounts its own.
   if run.get("tmpfs") == "/tmp" and not pair:
     lines.append("Tmpfs=/tmp")
+  if gpu and gpu.get("vendor") == "apple" and not gpu.get("apple_memory_sysfs") and gpu.get("memory_gib") and "HK_SYSMEM" not in env:
+    env = dict(env)
+    env["HK_SYSMEM"] = str(min(int(gpu["memory_gib"] * (1024 ** 3)), APPLE_LEGACY_SYSMEM_MAX_BYTES))
   for name, value in sorted(env.items()):
     lines.append(f"Environment={_quote(f'{name}={value}')}")
   lines += ["ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true"]
@@ -3313,6 +3569,20 @@ def free_memory(gpu):
       gpu_free = gib(vram[0] - vram[1])
   elif gpu["vendor"] == "intel":
     gpu_free = gpu["memory_gib"] - gib(mem.get("GPUActive", 0))
+  elif gpu["vendor"] == "apple":
+    # On linux-aurora 7.3+ sysfs gpu_memory reports the device-wide limit, per-client limit and
+    # held bytes across all clients; older kernels fall back to the capped cmdline/DT estimate.
+    memory = apple_gpu_memory(gpu.get("apple_memory_sysfs", ""), reclaimable=gpu.get("apple_reclaimable", False))
+    if memory is not None:
+      limit, client_limit, used = memory
+      bounds = [available]
+      if client_limit > 0:
+        bounds.append(gib(client_limit))
+      if limit > 0:
+        bounds.append(gib(max(0, limit - used)))
+      gpu_free = min(bounds)
+    else:
+      gpu_free = min(available, gpu["memory_gib"])
   elif gpu["vendor"] == "nvidia" and not gpu.get("unified"):
     lines = _nvidia_smi("memory.free", gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
     if lines:
@@ -4463,6 +4733,25 @@ def write_unit_files(rid, container_text):
   systemctl("daemon-reload", check=True)
 
 
+def refresh_host_mounts(rid, manifest, gpu):
+  """Rewrite a saved unit when the host moved under it: a Mesa update can rename a library the
+  AGX driver loads, leaving the unit mounting paths that no longer exist. Every start renders
+  the unit again from the manifest's own setup and today's GPU, so the image and settings the
+  model was set up with stay, and only the host-dependent lines follow the host."""
+  if not isinstance(gpu, dict) or gpu.get("vendor") != "apple":
+    return
+  recipe = manifest.get("recipe")
+  runtime = manifest.get("runtime")
+  if not recipe or not runtime:
+    return
+  try:
+    text = render_container(rid, recipe, runtime, manifest["variant"], manifest["roles"], gpu, manifest["fileset"])
+  except (LocalError, KeyError, TypeError):
+    return
+  if _read(quadlet_path(rid)) != text.strip():
+    write_unit_files(rid, text)
+
+
 def start_unit(rid):
   say("Starting the model (waiting until it's loaded and healthy)")
   process = subprocess.Popen(["systemctl", "--user", "start", unit_name(rid)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -4499,6 +4788,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile):
     write_status(catalog, profile, {rid: "activating"}, pending={rid: manifest})
     load_seconds = start_unit(rid)
     post_start_checks(rid, key, runtime)
+    check_gpu_used(rid, manifest["variant"], gpu, runtime=runtime)
   except (LocalError, subprocess.CalledProcessError) as error:
     stop_unit(rid)
     write_unit_files(rid, previous_text)
@@ -5359,6 +5649,69 @@ def gpu_held_vram_bytes(cgroup, gpu):
   return held_vram_bytes(cgroup, device=gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
 
 
+def cgroup_pids(cgroup, cgroup_root="/sys/fs/cgroup"):
+  """The processes of one cgroup and its children, from cgroup.procs."""
+  base = os.path.join(cgroup_root, cgroup.lstrip("/"))
+  pids = []
+  for folder, _, files in os.walk(base):
+    if "cgroup.procs" in files:
+      pids += [pid for pid in _read(os.path.join(folder, "cgroup.procs")).split() if pid.isdigit()]
+  return pids
+
+
+def apple_gpu_used_bytes(proc="/proc", pids=None):
+  """What the given processes (or every process, by default) have the Apple GPU hold, from each
+  GPU client's fdinfo, counted once per client. A buffer shared between clients is in each one's
+  drm-shared-system, so it counts once: as private memory plus the largest shared block, rather
+  than in every client's total."""
+  def size(field):
+    words = field.split()
+    if not words or not words[0].isdigit():
+      return 0
+    return int(words[0]) * {"KiB": 1024, "MiB": 2**20, "GiB": 2**30}.get(words[1] if len(words) > 1 else "", 1)
+  if pids is None:
+    try:
+      pids = [pid for pid in os.listdir(proc) if pid.isdigit()]
+    except OSError:
+      return 0
+  clients = {}
+  for pid in pids:
+    try:
+      names = os.listdir(os.path.join(proc, str(pid), "fdinfo"))
+    except OSError:
+      continue
+    for name in names:
+      fields = {}
+      for line in _read(os.path.join(proc, str(pid), "fdinfo", name)).splitlines():
+        key, _, value = line.partition(":")
+        fields[key] = value.strip()
+      total = size(fields.get("drm-total-system", ""))
+      if fields.get("drm-driver") in APPLE_GPU_DRIVERS and fields.get("drm-client-id") and total:
+        shared = min(total, size(fields.get("drm-shared-system", "")))
+        clients[fields["drm-client-id"]] = (total - shared, shared)
+  return sum(private for private, _ in clients.values()) + max((shared for _, shared in clients.values()), default=0)
+
+
+def check_gpu_used(rid, variant, gpu, cgroup_root="/sys/fs/cgroup", proc="/proc", runtime=None):
+  """A server that finds no Vulkan device loads the model on the CPU and still reports healthy, at
+  a fraction of the speed. On an Apple GPU whose kernel exposes fdinfo/gpu_memory accounting, a
+  model that should hold GPU memory and holds next to none is refused instead."""
+  if gpu.get("vendor") != "apple" or not gpu.get("apple_memory_sysfs") or variant.get("peak_gpu_gib", 0) <= 0:
+    return
+  if runtime is not None and runtime.get("api", "openai") != "openai":
+    return
+  cgroup = unit_props(rid, "ControlGroup").get("ControlGroup", "")
+  pids = cgroup_pids(cgroup, cgroup_root) if cgroup else []
+  if not pids:
+    return
+  held = gib(apple_gpu_used_bytes(proc, pids))
+  if held < variant["peak_gpu_gib"] / 4:
+    raise LocalError(
+      f"{rid} loaded holding {held:.1f} GiB of GPU memory where it should hold up to {variant['peak_gpu_gib']:g}: "
+      f"its image's Vulkan driver didn't open the Apple GPU, so it would run on the CPU",
+      short=GPU_NOT_USED)
+
+
 def cmd_memory(argv):
   """What each running model holds now, in GiB, for the panel's memory bar: observed.ram_used_gib
   is what it took to load, and an idle model may since have let much of that go. On a discrete
@@ -5643,6 +5996,8 @@ def _start(args, catalog, profile):
   # Here too, not only at refresh: refresh may be what the old hooks failed to run.
   repair_unit_hooks()
   gpu = choose_gpu(profile, manifest["gpu"])
+  # A host Mesa update can rename the libraries the AGX driver loads; mount today's.
+  refresh_host_mounts(rid, manifest, gpu)
   # Shown as loading from the click on; the memory checks below take seconds.
   clear_error(rid)
   with contextlib.suppress(FileNotFoundError):
@@ -5691,6 +6046,13 @@ def _start(args, catalog, profile):
       write_status(catalog, profile)
       raise
     manifest.pop("unchecked")
+  try:
+    check_gpu_used(rid, manifest["variant"], gpu, runtime=manifest.get("runtime") or {})
+  except LocalError as error:
+    stop_unit(rid)
+    record_error(rid, error.short)
+    write_status(catalog, profile)
+    raise
   # The unit only reports started once the model is loaded and healthy, so
   # what memory went since the check is what it holds. A setup saved while
   # memory was busy gets its first measurement here; later starts refresh it.

@@ -214,7 +214,7 @@ rival = dict(gpu, family="amd-other")
 tied = dict(profile, gpus=[gpu, rival])
 raises("different GPU families tied for memory require selection", lambda: a.choose_gpu(tied), "--gpu")
 check("explicit GPU resolves a memory tie", a.choose_gpu(tied, "amd-other") == rival)
-with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
+with patch.object(a, "platform_name", return_value="aarch64-n1x"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   n1x = a.machine_profile()
 check("an N1x laptop has a unified NVIDIA GPU of its own family", n1x["ram_class"] == 128 and [(g["vendor"], g["family"], g["memory_gib"]) for g in n1x["gpus"]] == [("nvidia", "nvidia-n1x", 120)])
 spark = dict(recipe, hardware=[{"gpu": "nvidia-gb10", "measured": "measurements/model.toml"}])
@@ -515,7 +515,8 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx5090", 32, False),
       ], str(nv_cards))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
-     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), \
+     patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
      patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
   check("unified NVIDIA platforms do not also probe discrete NVIDIA cards", [g["family"] for g in a.machine_profile()["gpus"]] == ["nvidia-gb10"])
 
@@ -584,6 +585,162 @@ check("device_lines binds the selected discrete NVIDIA card by UUID and keeps al
       a.device_lines(cdi_rt, nv_cards[0]) == ["AddDevice=nvidia.com/gpu=GPU-1111"]
       and a.device_lines(cdi_rt, nv_cards[1]) == ["AddDevice=nvidia.com/gpu=GPU-2222"]
       and a.device_lines(cdi_rt, {"vendor": "nvidia", "family": "nvidia-gb10", "unified": True}) == ["AddDevice=nvidia.com/gpu=all"])
+
+# Apple Silicon (DRM + aurora gpu_memory sysfs + host Vulkan mounts) detection, schema, fdinfo guard and variant sizing.
+asahi_drm = Path(os.environ["HOME"]) / "apple-drm"
+asahi_dt = Path(os.environ["HOME"]) / "apple-dt"
+for drv in ("asahi", "asahi_m4", "aurora", "aurora-g16", "apple", "other"):
+  (asahi_drm / "drivers" / drv).mkdir(parents=True)
+(asahi_drm / "devices" / "agx" / "driver").parent.mkdir(parents=True)
+(asahi_drm / "devices" / "agx" / "driver").symlink_to(asahi_drm / "drivers" / "asahi")
+(asahi_drm / "devices" / "disp" / "driver").parent.mkdir(parents=True)
+(asahi_drm / "devices" / "disp" / "driver").symlink_to(asahi_drm / "drivers" / "other")
+(asahi_drm / "renderD128").mkdir()
+(asahi_drm / "renderD128" / "device").symlink_to(asahi_drm / "devices" / "agx")
+(asahi_drm / "renderD129").mkdir()
+(asahi_drm / "renderD129" / "device").symlink_to(asahi_drm / "devices" / "disp")
+asahi_dt.mkdir(parents=True)
+(asahi_dt / "compatible").write_bytes(b"apple,j414s\x00apple,t6021\x00apple,arm-platform\x00")
+(asahi_dt / "model").write_bytes(b"Apple MacBook Pro (14-inch, M2 Max)\x00")
+m2_legacy = a.apple_gpus(96, drm_root=str(asahi_drm), compat_root=str(asahi_dt), dev_dri="")
+check("apple_gpus detects Asahi DRM without gpu_memory sysfs, caps legacy share at 60 GiB, and ignores non-AGX nodes",
+      [(g["vendor"], g["family"], g["render_node"], g["memory_gib"], g["apple_memory_sysfs"]) for g in m2_legacy]
+      == [("apple", "apple-m2-max", "/dev/dri/renderD128", 60.0, "")],
+      repr(m2_legacy))
+for drv, soc, expected_fam in (
+  ("asahi_m4", b"apple,j613\x00apple,t8132\x00apple,arm-platform\x00", "apple-m4"),
+  ("aurora", b"apple,j516s\x00apple,t6034\x00apple,arm-platform\x00", "apple-m3-max"),
+  ("aurora-g16", b"apple,j616c\x00apple,t6041\x00apple,arm-platform\x00", "apple-m4-max"),
+  ("apple", b"apple,j713\x00apple,t8140\x00apple,arm-platform\x00", "apple-a18-pro"),
+):
+  (asahi_dt / "compatible").write_bytes(soc)
+  (asahi_drm / "devices" / "agx" / "driver").unlink()
+  (asahi_drm / "devices" / "agx" / "driver").symlink_to(asahi_drm / "drivers" / drv)
+  found = a.apple_gpus(32, drm_root=str(asahi_drm), compat_root=str(asahi_dt), dev_dri="")
+  check(f"apple_gpus detects {drv} driver and maps {expected_fam}",
+        [(g["family"], g["memory_gib"]) for g in found] == [(expected_fam, 24.0)],
+        repr(found))
+gpu_mem_path = asahi_drm / "devices" / "agx" / "gpu_memory"
+gpu_mem_path.write_text("limit 0\nclient_limit 0\nuser_committed 1073741824\nkernel_resident 536870912\n")
+(asahi_dt / "compatible").write_bytes(b"apple,j414s\x00apple,t6021\x00apple,arm-platform\x00")
+m2_sysfs = a.apple_gpus(96, drm_root=str(asahi_drm), compat_root=str(asahi_dt), dev_dri="")
+check("apple_gpus reads gpu_memory sysfs (0 = uncapped) and records sysfs path",
+      [(g["family"], g["memory_gib"], g["device_memory_gib"], g["apple_memory_sysfs"]) for g in m2_sysfs]
+      == [("apple-m2-max", 96.0, 96.0, str(asahi_drm / "renderD128" / "device" / "gpu_memory"))],
+      repr(m2_sysfs))
+gpu_mem_path.write_text(
+  f"limit {64 * 2**30}\nclient_limit {32 * 2**30}\n"
+  f"unreclaimable_limit {48 * 2**30}\nclient_unreclaimable_limit {24 * 2**30}\n"
+  f"user_committed {2 * 2**30}\nuser_unreclaimable {1 * 2**30}\nkernel_resident {1 * 2**30}\n"
+)
+m2_limited = a.apple_gpus(96, drm_root=str(asahi_drm), compat_root=str(asahi_dt), dev_dri="")
+check("apple_gpus enforces tighter unreclaimable limits when IDLE_VM_RECLAIM is off",
+      m2_limited[0]["memory_gib"] == 24.0 and m2_limited[0]["device_memory_gib"] == 48.0,
+      repr(m2_limited))
+check("apple _safe_host_lib blocks traversal, colons and non-lib paths",
+      a._safe_host_lib("/usr/lib/libvulkan_asahi.so")
+      and not a._safe_host_lib("/tmp/libevil.so")
+      and not a._safe_host_lib("/usr/lib/../etc/passwd")
+      and not a._safe_host_lib("/usr/lib/a:b.so"))
+icd_abs = Path(os.environ["HOME"]) / "icd-abs"
+icd_rel = Path(os.environ["HOME"]) / "icd-rel"
+fake_drirc = Path(os.environ["HOME"]) / "drirc.d"
+icd_abs.mkdir()
+icd_rel.mkdir()
+fake_drirc.mkdir()
+(icd_abs / "asahi_icd.aarch64.json").write_text(json.dumps({"ICD": {"library_path": "/usr/lib/libvulkan_asahi.so"}}))
+(icd_rel / "asahi_icd.json").write_text(json.dumps({"ICD": {"library_path": "libvulkan_asahi.so"}}))
+orig_isfile = os.path.isfile
+def _fake_isfile(p):
+  if p in ("/usr/lib/libvulkan_asahi.so", "/usr/lib/libdrm.so.2", "/usr/lib/libxcb.so.1"):
+    return True
+  return orig_isfile(p)
+fake_ldd = "\n".join([
+  "\tlibdrm.so.2 => /usr/lib/libdrm.so.2 (0x1)",
+  "\tlibxcb.so.1 => /usr/lib/libxcb.so.1 (0x2)",
+  "\tlibc.so.6 => /usr/lib/libc.so.6 (0x3)",
+  "\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x4)",
+  "\tlibgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x5)",
+  "\t/lib/ld-linux-aarch64.so.1 (0x6)",
+])
+with patch("os.path.isfile", side_effect=_fake_isfile), \
+     patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=fake_ldd)):
+  mounts_abs = a.apple_vulkan_mounts(icd_dir=str(icd_abs), drirc=str(fake_drirc), lib_dirs=("/usr/lib",))
+  mounts_rel = a.apple_vulkan_mounts(icd_dir=str(icd_rel), drirc=str(fake_drirc), lib_dirs=("/usr/lib",))
+expected_tail = [
+  f"{fake_drirc}:/usr/share/drirc.d:ro",
+  "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
+  "/usr/lib/libdrm.so.2:/usr/lib/libdrm.so.2:ro",
+  "/usr/lib/libxcb.so.1:/usr/lib/libxcb.so.1:ro",
+]
+check("apple_vulkan_mounts resolves absolute and relative ICD library paths, includes drirc.d, and skips C/C++ runtimes",
+      mounts_abs == [f"{icd_abs}:/usr/share/vulkan/icd.d:ro", *expected_tail]
+      and mounts_rel == [f"{icd_rel}:/usr/share/vulkan/icd.d:ro", *expected_tail],
+      repr({"abs": mounts_abs, "rel": mounts_rel}))
+apple_rt = {"image": "ghcr.io/omacom/omarchy-local-ai/ds4-vulkan-arm64@sha256:" + "a" * 64,
+            "tier": "omarchy", "port": 8080,
+            "health": {"probe": ["curl", "-fsS", "http://127.0.0.1:8080/ready"]},
+            "command": ["/usr/bin/ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--backend", "vulkan"],
+            "run": {"devices": ["render"], "group_add": "keep-groups", "tmpfs": "/tmp"},
+            "gpus": ["apple"],
+            "inputs": {"model": {"arg": "--model"}, "alias": {"arg": "--alias"}, "key": {"env": "DS4_API_KEY"}}}
+bad_accel_rt = copy.deepcopy(apple_rt)
+bad_accel_rt["run"]["devices"] = ["render", "accel"]
+check("apple runtime schema accepts render and rejects accel",
+      not a.validate_runtime("ds4-vulkan-arm64", apple_rt)
+      and a.validate_runtime("bad-apple-accel", bad_accel_rt)
+      and a.runtime_supports(apple_rt, m2_sysfs[0])
+      and a.runtime_supports(apple_rt, m2_legacy[0]),
+      repr(a.validate_runtime("ds4-vulkan-arm64", apple_rt)))
+with patch.object(a, "apple_vulkan_mounts", return_value=["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro", "/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro"]):
+  check("device_lines on Apple mounts host Vulkan ICD and libs read-only without accel",
+        a.device_lines(apple_rt, m2_sysfs[0]) == [
+          "AddDevice=/dev/dri/renderD128",
+          "Volume=/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro",
+          "Volume=/usr/lib/libvulkan_asahi.so:/usr/lib/libvulkan_asahi.so:ro",
+        ])
+fake_cg = Path(os.environ["HOME"]) / "apple-cg" / "slice"
+fake_proc = Path(os.environ["HOME"]) / "apple-proc"
+(fake_proc / "123" / "fdinfo").mkdir(parents=True)
+fake_cg.mkdir(parents=True)
+(fake_cg / "cgroup.procs").write_text("123\n")
+(fake_proc / "123" / "fdinfo" / "7").write_text("drm-driver:\taurora\ndrm-client-id:\t9\ndrm-total-system:\t1024 MiB\n")
+with patch.object(a, "unit_props", return_value={"ControlGroup": "/slice"}):
+  raises("check_gpu_used stops an Apple start holding negligible GPU memory when gpu_memory sysfs is present",
+         lambda: a.check_gpu_used("ds4-vulkan-arm64", {"peak_gpu_gib": 25}, m2_sysfs[0], cgroup_root=str(fake_cg.parent), proc=str(fake_proc)),
+         "would run on the CPU")
+  a.check_gpu_used("ds4-vulkan-arm64", {"peak_gpu_gib": 25}, m2_legacy[0], cgroup_root=str(fake_cg.parent), proc=str(fake_proc))
+  (fake_proc / "123" / "fdinfo" / "7").write_text("drm-driver:\taurora\ndrm-client-id:\t9\ndrm-total-system:\t10240 MiB\n")
+  a.check_gpu_used("ds4-vulkan-arm64", {"peak_gpu_gib": 25}, m2_sysfs[0], cgroup_root=str(fake_cg.parent), proc=str(fake_proc))
+check("check_gpu_used skips when gpu_memory sysfs is absent and passes once held >= peak/4", True)
+with patch.object(a, "meminfo", return_value={"MemAvailable": 50 * 2**30, "GPUReclaim": 2 * 2**30}):
+  check("free_memory on Apple uses gpu_memory sysfs limit - used when present, else memory_gib",
+        a.free_memory(m2_limited[0]) == (52.0, 24.0) and a.free_memory(m2_legacy[0]) == (52.0, 52.0),
+        repr((a.free_memory(m2_limited[0]), a.free_memory(m2_legacy[0]))))
+check("bench system_name falls back to device-tree model when DMI strings are empty",
+      bench.system_name(dmi_root=str(asahi_dt / "no-dmi"), dt_model=str(asahi_dt / "model"))
+      == "Apple MacBook Pro (14-inch, M2 Max)")
+real_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+qw4_apple_recipe = real_cat.recipes["qwen4-35b-a3b-ds4-vulkan"]
+def _apple_prof(ram_gib, family="apple-m2-max"):
+  gpu = {"vendor": "apple", "family": family, "render_node": "/dev/dri/renderD128", "unified": True,
+         "memory_gib": round(min(ram_gib * a.APPLE_MEMORY_SHARE, a.APPLE_LEGACY_SYSMEM_MAX_GIB), 2)}
+  gpu["max_memory_gib"] = a.gpu_memory_ceiling_gib(gpu, ram_gib)
+  return {"platform": "aarch64-apple", "ram_gib": ram_gib, "gpus": [gpu]}, gpu
+p16, g16 = _apple_prof(15.1, "apple-m4")
+v16, r16 = a.pick_variant(qw4_apple_recipe, p16, g16)
+p24, g24 = _apple_prof(23.1, "apple-m4")
+v24, r24 = a.pick_variant(qw4_apple_recipe, p24, g24)
+p36, g36 = _apple_prof(35.1, "apple-m2-max")
+v36, _ = a.pick_variant(qw4_apple_recipe, p36, g36)
+p96, g96 = _apple_prof(94.5, "apple-m2-max")
+v96, _ = a.pick_variant(qw4_apple_recipe, p96, g96)
+check("qwen4-35b-a3b-ds4-vulkan variant selection fits 36/96 GB resident 64K and refuses 16/24 GB",
+      v16 is None and "GPU-addressable memory" in r16
+      and v24 is None and "GPU-addressable memory" in r24
+      and v36 is not None and v36["ctx"] == 65536 and v36["peak_ram_gib"] == 26 and v36["peak_gpu_gib"] == 25
+      and v96 is not None and v96["ctx"] == 65536,
+      repr({"v16": (v16, r16), "v24": (v24, r24), "v36": v36, "v96": v96}))
 
 # Discrete vram_class matching, measurement lookup and validation.
 vram_entry = {"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dgpu-model"]}
@@ -798,13 +955,13 @@ with patch.object(a, "meminfo", return_value={"MemFree": 16 * 2**30}), patch("bu
 
 # A 64 GB Strix Halo on a stock kernel: the GPU maps half of RAM until use raises the cap.
 halo = {"vendor": "amd", "family": "amd-strix-halo", "memory_gib": 31.6, "unified": True}
-with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[dict(halo)]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62 * 2**30}):
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[dict(halo)]), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62 * 2**30}):
   halo = a.machine_profile()["gpus"][0]
 needs_more = dict(variant, peak_gpu_gib=38, peak_ram_gib=38)
 check("a unified AMD GPU fits by the cap use can raise it to", halo["max_memory_gib"] == 54 and a.fits(needs_more, profile, halo)[0])
 # A 64 GB Arc B390 on a stock kernel: the page limit holds it to half of RAM, Mesa to three quarters.
 arc_b390 = {"vendor": "intel", "family": "intel-arc-b390", "memory_gib": 31.15, "unified": True}
-with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[dict(arc_b390)]), patch.object(a, "apple_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "meminfo", return_value={"MemTotal": 62.3 * 2**30}):
   arc_b390 = a.machine_profile()["gpus"][0]
 check("an Intel GPU fits by the three quarters Mesa lets it address once use raises the cap", abs(arc_b390["max_memory_gib"] - 46.7) < 0.1 and a.fits(needs_more, profile, arc_b390)[0]
       and not a.fits(dict(needs_more, peak_gpu_gib=48), profile, arc_b390)[0])
@@ -838,6 +995,7 @@ for label, mem_gib, gpu_fixture, want_class, want_max in (
   with patch.object(a, "platform_name", return_value="x86"), \
        patch.object(a, "amd_gpus", return_value=[dict(gpu_fixture)]), \
        patch.object(a, "intel_gpus", return_value=[]), \
+       patch.object(a, "apple_gpus", return_value=[]), \
        patch.object(a, "nvidia_gpus", return_value=[]), \
        patch.object(a, "meminfo", return_value={"MemTotal": int(round(mem_gib * 2**30))}):
     mp = a.machine_profile()
@@ -1090,6 +1248,37 @@ env_rt = copy.deepcopy(rt)
 env_rt["inputs"]["model"] = {"env": "MODEL_PATH"}
 env_text = a.render_container("model", changed, env_rt, variant, roles, gpu, "a" * 16)
 check("environment values are quoted and escaped", 'Environment="MODEL_PATH=/models/50%% $$HOME \\"quoted space\\" \\\\tail"' in env_text)
+apple_m2_legacy = {"vendor": "apple", "family": "apple-m2-max", "render_node": "/dev/dri/renderD128", "unified": True, "memory_gib": 60.0, "apple_memory_sysfs": ""}
+apple_m4_legacy = {"vendor": "apple", "family": "apple-m4", "render_node": "/dev/dri/renderD128", "unified": True, "memory_gib": 17.25, "apple_memory_sysfs": ""}
+apple_aurora_73 = {"vendor": "apple", "family": "apple-m2-max", "render_node": "/dev/dri/renderD128", "unified": True, "memory_gib": 72.0, "apple_memory_sysfs": "/sys/class/drm/renderD128/device/gpu_memory"}
+apple_test_rt = dict(rt, gpus=["apple"], run={"devices": ["render"], "tmpfs": "/tmp"})
+with patch.object(a, "apple_vulkan_mounts", return_value=["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]):
+  m2_unit = a.render_container("model", changed, apple_test_rt, variant, roles, apple_m2_legacy, "a" * 16)
+  m4_unit = a.render_container("model", changed, apple_test_rt, variant, roles, apple_m4_legacy, "a" * 16)
+  a73_unit = a.render_container("model", changed, apple_test_rt, variant, roles, apple_aurora_73, "a" * 16)
+check("apple units emit HK_SYSMEM (capped at 60 GiB) only when gpu_memory sysfs is absent",
+      'Environment="HK_SYSMEM=64424509440"\n' in m2_unit
+      and 'AddDevice=/dev/accel/accel0' not in m2_unit
+      and 'Volume=/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro\n' in m2_unit
+      and f'Environment="HK_SYSMEM={int(17.25 * (1024 ** 3))}"\n' in m4_unit
+      and 'HK_SYSMEM' not in a73_unit,
+      m2_unit + "\n---\n" + a73_unit)
+a73_manifest = {"recipe": changed, "runtime": apple_test_rt, "variant": variant, "roles": roles, "fileset": "a" * 16}
+a73_qpath = Path(a.quadlet_path("model"))
+a73_qpath.parent.mkdir(parents=True, exist_ok=True)
+try:
+  a73_qpath.write_text(a73_unit)
+  with patch.object(a, "apple_vulkan_mounts", return_value=["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]), \
+       patch.object(a, "write_unit_files") as write_units:
+    a.refresh_host_mounts("model", a73_manifest, apple_aurora_73)
+    unchanged_calls = write_units.call_count
+    a73_qpath.write_text(a73_unit.replace("/usr/share/vulkan/icd.d", "/old/icd.d"))
+    a.refresh_host_mounts("model", a73_manifest, apple_aurora_73)
+    stale_calls = write_units.call_count
+  check("refresh_host_mounts skips rewrite when rendered unit matches ignoring trailing newline and rewrites when stale",
+        unchanged_calls == 0 and stale_calls == 1, repr((unchanged_calls, stale_calls)))
+finally:
+  __import__("shutil").rmtree(a.quadlet_dir(), ignore_errors=True)
 positional_rt = copy.deepcopy(runtime)
 positional_rt["command"] = ["server", "serve"]
 positional_rt["inputs"]["model"] = {"positional": True}
@@ -1342,7 +1531,7 @@ for name in ("c" * 16, "c" * 16 + ".rank0", "d" * 16, "d" * 16 + ".rank0"):
   (base / name).mkdir(parents=True)
 a.prune_filesets("keep", "c" * 16)
 check("pruning keeps a file set's rank inputs and drops the others'", sorted(p.name for p in base.iterdir()) == ["c" * 16, "c" * 16 + ".rank0"])
-with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]):
+with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "apple_gpus", return_value=[]):
   check("no pair without a record of one", "pair" not in a.machine_profile())
   Path(a.pair_path()).parent.mkdir(parents=True, exist_ok=True)
   Path(a.pair_path()).write_text(json.dumps({"peer": "10.99.0.2", "host": "spark2", "home": "/home/u", "ram_gib": 121.9}))
