@@ -1,0 +1,55 @@
+name = "Inkling 2 Mini"
+runtime = "llamacpp-cuda-x86"
+vendor = "thinkingmachines"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-rtx-a4000"
+measured = "measurements/inkling-2-mini-iq3s-llamacpp-cuda-x86-rtx-a4000.toml"
+
+# ISTA-DASLab's GSQ-RCO mixed-precision IQ3_S build (11.43 GB; 99.2% task recovery against the
+# NVFP4/MXFP8 base checkpoint) plus the BF16 vision projector: the build the Vulkan recipe runs,
+# here for 16 GB NVIDIA cards, which the UD-Q4_K_XL build of inkling-2-mini-llamacpp-cuda (23 GiB)
+# does not fit.
+[[artifacts]]
+repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
+revision = "f0da1097633dd7c2f5733e4077cff861be122245"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf", "mmproj-Inkling-2-Mini-BF16.gguf"]
+model = "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
+
+# IncoAI's DFlash2 block-diffusion drafter quantized to Q4_K_M (287 MiB), passed via --model-draft.
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-DFlash2-Q4_K_M.gguf"]
+draft = "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+
+# Measured on an RTX A4000 (16 GB, Ampere, desktop on the iGPU leaving ~15.7 GiB free): weights,
+# vision projector and DFlash2 drafter all in VRAM with a q8_0 KV cache at 64K context, 14.9 GiB
+# at its peak with a 38.6K-token prompt, 0.9 GiB of RAM at load, loaded in 4 s. A 16 GB card
+# keeps ~0.3 GiB for itself, so a card that also drives the desktop does not have 15 to give.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 4
+peak_gpu_gib = 15
+
+# Thinking Machines' generation defaults: temperature 1.0, no top-p or top-k cut.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# Full GPU offload, one slot, Flash Attention with q8_0 KV cache, --ubatch-size 1024, BF16 vision
+# projector on GPU, and DFlash2 block-diffusion drafting capped at --spec-draft-n-max 2: on an RTX
+# A4000 a code edit decodes at 68 tok/s with 2, 58 with 4 and 45 with 7 (one run each; the short
+# and long prompts differ less).
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--ubatch-size", "1024",
+        "--flash-attn", "on", "--jinja",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-dflash2", "--spec-draft-n-max", "2",
+        "--mmproj", "/models/mmproj-Inkling-2-Mini-BF16.gguf", "--mmproj-offload"]
