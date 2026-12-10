@@ -1,0 +1,63 @@
+name = "Qwen4 35B-A3B"
+runtime = "tensorfold-qwen4"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's Qwen-VL tower, which --vision loads (1.5 GiB).
+input = ["text", "image"]
+
+[[hardware]]
+# The chip this was measured on. A GB10 reads the same numbers through the shared class: same chip,
+# and what either runs depends only on memory.
+gpu = "nvidia-n1x"
+measured = "measurements/qwen4-35b-a3b-nvfp4-tensorfold-n1x.toml"
+
+# NVIDIA ModelOpt's NVFP4 export: the routed experts in NVFP4 (group 16), the layer-1 n-gram table in FP8
+# (about 5 GiB where the BF16 table is 11), the rest BF16. 44 GiB on disk, 25 GiB on the GPU; the n-gram table
+# is read from the mapped shards, a few rows a token. The server loads the directory.
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-NVFP4"
+revision = "7d83fac3c8f038eebf69d6373e332853fb5001a7"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "tokenizer-compat/*", "tiktoken.model"]
+dest = "target"
+model = "."
+
+# RadixArk's DFlash2 block drafter for this checkpoint: a tree of draft tokens a round, checked by the target.
+# Its model card reports 3.0-5.8 tokens kept a round under SGLang; on a Spark with TensorFold 2.3-5.0, and
+# replies are token for token what --no-drafts gives.
+# Its repository states no license at the revision pinned here (cb9d9b2 has no LICENSE, no license in its
+# card, and names only Qwen4 (Apache-2.0) as its base model); its current head, 162f0a55 of 2026-12-07, added
+# an Apache-2.0 LICENSE and the card's license field over the same weights. It is recorded as apache-2.0 on
+# that and the base model, the decision #217 records for this same revision. The pinned tree itself grants
+# nothing; moving this pin to the head would bring the LICENSE with it.
+[[artifacts]]
+repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
+revision = "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json"]
+dest = "drafter"
+draft = "."
+
+# Measured on a 64 GB N1x (57.5 GiB) running the Omarchy desktop: 30.4 GiB at load and 13.7 GiB still available
+# at the bench's busiest, with the vision tower loaded and one stream at 6.7 GiB reserved against the full
+# 262K window. The model's own context window.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 44
+peak_gpu_gib = 31
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# One stream: two at this window need 13.4 GiB and the vision tower's 1.5 GiB leaves 13.2 beside the weights on
+# 64 GB, so the engine refuses --parallel 2 with --vision (it fits without the tower). What the second stream
+# would take goes to the prompt cache instead, which keeps a conversation where its last turn ended, so an
+# agent's next turn resumes instead of prefilling again. The 12 GiB is a ceiling, not a reservation: on CUDA
+# the cache gets only what the weights, the stream and the engine's reserve leave, well under the 12 asked for
+# (the same as the Qwen3.8 Flash Next recipe's 8, which lands at 5.6 to 7 on a Spark), so the measured GPU peak
+# is the load-time figure, not a conversation's. The keys-TF measurements were taken with the cache off;
+# resume with the drafter on is the one case its README lists as unchecked.
+[server]
+args = ["--parallel", "1", "--prompt-cache-gib", "12", "--max-tokens", "65536", "--vision", "--vision-max-images", "50"]

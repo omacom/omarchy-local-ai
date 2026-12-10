@@ -1,0 +1,78 @@
+From 9f2c5fd7920605cd562af775757bbb95320419b3 Mon Sep 17 00:00:00 2001
+From: drowzeys <264866615+drowzeys@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:27:11 -0500
+Subject: [PATCH 3/4] flashnext cuda: fused BF16 experts only from the weight
+ store, and their code test runs
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01HnVsffUcNvizabndiZ5V3Y
+---
+ zig/src/families/flashnext/cuda_bf16_experts_load.zig | 9 +++++++--
+ zig/src/families/flashnext/cuda_modelopt_experts.zig  | 8 +++++++-
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/zig/src/families/flashnext/cuda_bf16_experts_load.zig b/zig/src/families/flashnext/cuda_bf16_experts_load.zig
+index 8324b8ac..8108792e 100644
+--- a/zig/src/families/flashnext/cuda_bf16_experts_load.zig
++++ b/zig/src/families/flashnext/cuda_bf16_experts_load.zig
+@@ -5,12 +5,13 @@ const std = @import("std");
+ const cuda = @import("cuda");
+ const experts = @import("cuda_modelopt_experts.zig");
+ const fp8 = @import("cuda_fp8_experts_load.zig");
++const wt = @import("cuda_prompt_wt.zig");
+ const fx = cuda.experts.Fp8Experts;
+ 
+ const blk = fx.block;
+ 
+ /// Whether `prefix`'s routed experts are the fused BF16 pair.
+-pub fn present(store: anytype, prefix: []const u8) bool {
++pub fn present(store: *const wt.Store, prefix: []const u8) bool {
+     var buf: [512]u8 = undefined;
+     return store.has(std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{prefix}) catch return false);
+ }
+@@ -57,7 +58,7 @@ fn quantize(src: []const u8, rows: usize, cols: usize, out: []u8, scale: []f32)
+ }
+ 
+ /// The layer's `count` experts on one GPU, in cuda_fp8_experts_load.zig's buffers.
+-pub fn load(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, world: usize, dims: usize, width: usize, count: usize) !experts.Owned {
++pub fn load(a: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, world: usize, dims: usize, width: usize, count: usize) !experts.Owned {
+     if (world != 1) return error.UnevenExpertSplit;
+     const one = try fp8.Shape.of(dims, width);
+     var buf: [512]u8 = undefined;
+@@ -100,6 +101,10 @@ pub fn load(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix:
+     return .{ .up = up, .down = down, .up_scale = us, .down_scale = ds, .width = width, .dims = dims, .count = count, .format = .fp8g };
+ }
+ 
++test {
++    _ = code;
++}
++
+ test "every E4M3 code is its own nearest code, and a value between two codes takes the nearer" {
+     const e4m3 = @import("core").quant.fp8.e4m3;
+     for (0..0x7f) |b| try std.testing.expectEqual(@as(u8, @intCast(b)), code(@floatCast(e4m3(@intCast(b)))));
+diff --git a/zig/src/families/flashnext/cuda_modelopt_experts.zig b/zig/src/families/flashnext/cuda_modelopt_experts.zig
+index 4b28a79d..612ca4ce 100644
+--- a/zig/src/families/flashnext/cuda_modelopt_experts.zig
++++ b/zig/src/families/flashnext/cuda_modelopt_experts.zig
+@@ -86,7 +86,9 @@ pub fn loadShape(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, pr
+     const own = try Experts.init(count, world, rank);
+     if (dims == 0 or dims % 32 != 0 or count == 0) return error.UnexpectedTensor;
+     // a draft head's fused BF16 experts become block-FP8 at load (cuda_bf16_experts_load.zig)
+-    if (bf16_fused.present(store, prefix)) return bf16_fused.load(a, d, store, prefix, world, dims, full_width, count);
++    if (comptime @typeInfo(@TypeOf(store)).pointer.child == wt.Store) {
++        if (bf16_fused.present(store, prefix)) return bf16_fused.load(a, d, store, prefix, world, dims, full_width, count);
++    }
+     // F8_E4M3 weights load in their own loop; U8 (NVFP4) goes on to the threaded or one-expert paths below
+     if (try formatOf(store, prefix) == .fp8g) return fp8.load(a, d, store, prefix, world, dims, full_width, count);
+     // one GPU and the weight store: packed on threads (cuda_modelopt_threads.zig); other readers or 1 thread: this loop
+@@ -182,3 +184,7 @@ test "expert packed extents reject overflow before device allocation" {
+     try std.testing.expectEqual(ex.bytes(1, 320, 2560, 2), try packedBytes(320, 2560, 2));
+     try std.testing.expectError(error.UnexpectedTensor, packedBytes(std.math.maxInt(usize), std.math.maxInt(usize), 2));
+ }
++
++test {
++    _ = bf16_fused;
++}
+-- 
+2.43.0
+
