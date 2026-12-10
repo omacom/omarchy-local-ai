@@ -740,6 +740,13 @@
         "size": 641806176
       }
     ],
+    "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF@ba58445f0818edfc69e680390bc9b4873af8a621": [
+      {
+        "path": "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+        "sha256": "fa71f5455ec1405dac5fb6938b5af5102c9724ac50fcacf8ad5dd1aed367edaa",
+        "size": 4923041440
+      }
+    ],
     "Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw@45ee5d0fd106c94a3d77f721e09cbb2f50e5a16b": [
       {
         "git_oid": "14e367895dbf40db85380acc67b2af38d9744d03",
@@ -2518,6 +2525,13 @@
         "size": 300207584
       }
     ],
+    "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF@66d7eb473e4a26ce6331e7cf78a2551b439e341a": [
+      {
+        "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+        "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+        "size": 240356608
+      }
+    ],
     "incoai/Inkling-2-Mini-DFlash2@4f9088ea66c21f2b99ed657d1941c306b03e84d2": [
       {
         "git_oid": "757cd692eced9a0d8a23f13462fa9e4313f4524a",
@@ -2529,6 +2543,13 @@
         "path": "model.safetensors",
         "sha256": "217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee",
         "size": 989975616
+      }
+    ],
+    "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF@4f5a39be8f0a9e9a573ac9824251830a8f4096d9": [
+      {
+        "path": "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf",
+        "sha256": "2f174e593998c77df0eb7ca13961915a26f25f7944d784a1838e1856e857ff0d",
+        "size": 362124704
       }
     ],
     "jesdga/Inkling-2-Mini-Basalt@9a5ef396a53796613dac88d671324d4d987e349c": [
@@ -3237,6 +3258,43 @@
         "size": 13235
       }
     ],
+    "unsloth/DeepSeek-V4.1-Flash-1017-GGUF@dfcee0ec8d6b874c6663eca0fc55d90ab32534c8": [
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+        "sha256": "22ad51c224e499883c1a753ad35719af44c296bbc8bcb9c931de6bdf950fa3aa",
+        "size": 5780923
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00002-of-00006.gguf",
+        "sha256": "6880d0483490504a530b72686d79c92daa46e58ca5b71763bbfa3778d8a6131a",
+        "size": 49955895008
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00003-of-00006.gguf",
+        "sha256": "04b3ec7947255efaf789da77557da9180e93128948644828798d07b8a6e7a60a",
+        "size": 49950675200
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00004-of-00006.gguf",
+        "sha256": "318762f39cd7ebf03e3d7b30feaf938fab0464a9c2d6c0e0e99fc030bbfcd820",
+        "size": 48971469632
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00005-of-00006.gguf",
+        "sha256": "34fa48fbe2237b1b71a4f18a04bbe10946f6b1c76b7bbff21c76da630da677b6",
+        "size": 16419622240
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf",
+        "sha256": "406103485a7a7193337adee38b7178d3b636940aaa3ca033bc91e0d3687e3031",
+        "size": 135172021792
+      },
+      {
+        "path": "mmproj-BF16.gguf",
+        "sha256": "9a1ef7c40d0d702c7ed8c5f863f60abae64091387ba3fce0ad19ce9beeda3bf9",
+        "size": 972208288
+      }
+    ],
     "unsloth/Inkling-2-Mini-GGUF@8078d149286eec7193795413b9e0643da6d11fa1": [
       {
         "path": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
@@ -3284,11 +3342,6 @@
     ],
     "unsloth/Qwen3.8-Flash-Next-GGUF@d96201194f103c906994f283f504209dc8d2a10c": [
       {
-        "path": "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
-        "sha256": "5ff54097406a905cf3a724c709124ceb0e3e10235ee862298969e91c96fa96e6",
-        "size": 2786568256
-      },
-      {
         "path": "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
         "sha256": "acc44040f74d0e55fb89c3967056cce5dbda1bcc52e909c3ba6fc72b5e9c0858",
         "size": 10946618
@@ -3312,6 +3365,23 @@
         "path": "mmproj-BF16.gguf",
         "sha256": "2e788f8c511d8093c7b43cb87b2fd7e14228340318057f8fb20c86df2efe2355",
         "size": 907542944
+      }
+    ],
+    "unsloth/Qwen4-35B-A3B-GGUF@400b9113d44de8dfb8541a690aebbeaf8f597d3b": [
+      {
+        "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+        "size": 24719106144
+      },
+      {
+        "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        "size": 11520258240
+      },
+      {
+        "path": "mmproj-BF16.gguf",
+        "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+        "size": 902822144
       }
     ],
     "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c": [
