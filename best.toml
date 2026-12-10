@@ -160,3 +160,9 @@ music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 gpu = "cpu"
 ram_class = 32
 voice = ["parakeet-kokoro-voice"]
+
+# Apple Silicon: llama.cpp on the Vulkan driver. Sized by memory only; no family-specific tuning yet.
+[[class]]
+gpu = "apple-silicon"
+ram_class = 96
+recipes = ["qwen3.8-27b-llamacpp-vulkan"]
