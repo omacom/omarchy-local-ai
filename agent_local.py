@@ -4868,7 +4868,7 @@ def refresh_host_mounts(rid, manifest, gpu):
     text = render_container(rid, recipe, runtime, manifest["variant"], manifest["roles"], gpu, manifest["fileset"])
   except (LocalError, KeyError, TypeError):
     return
-  if _read(quadlet_path(rid)) != text:
+  if _read(quadlet_path(rid)) != text.strip():
     write_unit_files(rid, text)
 
 

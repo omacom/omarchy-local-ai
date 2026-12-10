@@ -1275,6 +1275,22 @@ check("apple units emit HK_SYSMEM (capped at 60 GiB) only when gpu_memory sysfs 
       and f'Environment="HK_SYSMEM={int(17.25 * (1024 ** 3))}"\n' in m4_unit
       and 'HK_SYSMEM' not in a73_unit,
       m2_unit + "\n---\n" + a73_unit)
+a73_manifest = {"recipe": changed, "runtime": apple_test_rt, "variant": variant, "roles": roles, "fileset": "a" * 16}
+a73_qpath = Path(a.quadlet_path("model"))
+a73_qpath.parent.mkdir(parents=True, exist_ok=True)
+try:
+  a73_qpath.write_text(a73_unit)
+  with patch.object(a, "apple_vulkan_mounts", return_value=["/usr/share/vulkan/icd.d:/usr/share/vulkan/icd.d:ro"]), \
+       patch.object(a, "write_unit_files") as write_units:
+    a.refresh_host_mounts("model", a73_manifest, apple_aurora_73)
+    unchanged_calls = write_units.call_count
+    a73_qpath.write_text(a73_unit.replace("/usr/share/vulkan/icd.d", "/old/icd.d"))
+    a.refresh_host_mounts("model", a73_manifest, apple_aurora_73)
+    stale_calls = write_units.call_count
+  check("refresh_host_mounts skips rewrite when rendered unit matches ignoring trailing newline and rewrites when stale",
+        unchanged_calls == 0 and stale_calls == 1, repr((unchanged_calls, stale_calls)))
+finally:
+  __import__("shutil").rmtree(a.quadlet_dir(), ignore_errors=True)
 positional_rt = copy.deepcopy(runtime)
 positional_rt["command"] = ["server", "serve"]
 positional_rt["inputs"]["model"] = {"positional": True}
