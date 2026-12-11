@@ -1,0 +1,118 @@
+# llama.cpp's llama-server, built with Vulkan and Mesa Turnip (freedreno) for
+# Qualcomm Adreno ARM64 GPUs (SM8550/Adreno 740, Snapdragon X2 Elite), published
+# as ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip.
+# Built from ggml-org/llama.cpp at a pinned release (v1.1.1, matching
+# images/llamacpp and images/llamacpp-cuda, with no patches). Uses Fedora
+# Rawhide on arm64 because it ships Mesa 26.3.1 Turnip (matching Omarchy's host
+# Mesa and avoiding mixed-Mesa GPU hangs on Adreno 740 across 26.3.1). The
+# README's "Build a runtime image" says how to rebuild, publish and pin it.
+
+ARG BASE=docker.io/library/fedora@sha256:78bb31de333664aa76c4bf54306791cd294c0bd4fbcfc4346e2286261de544c4
+
+FROM ${BASE} AS build
+RUN dnf install -y --setopt=install_weak_deps=False \
+      gcc-c++ cmake ninja-build git vulkan-headers vulkan-loader-devel \
+      mesa-vulkan-drivers glslc spirv-headers-devel curl busybox \
+ && dnf clean all
+# llama.cpp's release tag for COMMIT, which names the published image (v1.1.1-<n>).
+ARG BUILD=v1.1.1
+ARG COMMIT=1579b02545274244eb159d204218d8dfab37baf0
+RUN git init /src \
+ && git -C /src remote add origin https://github.com/ggml-org/llama.cpp \
+ && git -C /src fetch --depth 1 origin "$COMMIT" \
+ && git -C /src checkout --quiet FETCH_HEAD
+# One CPU backend per ARMv8/v9 instruction set, picked at start, with KleidiAI
+# microkernels and Vulkan offload so the image runs on any Qualcomm ARM64 SoC.
+# The backends are loaded from beside the server, in /usr/bin.
+RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+      -DGGML_VULKAN=ON -DGGML_CPU_KLEIDIAI=ON \
+      -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
+      -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+ && cmake --build /build -j"$(nproc)" \
+ && DESTDIR=/out cmake --install /build --strip \
+ && find /out/usr/bin -type f ! -name llama-server ! -name 'libggml-*.so' -delete \
+ && rm -rf /out/usr/lib/cmake /out/usr/lib/pkgconfig /out/usr/lib64/cmake /out/usr/lib64/pkgconfig \
+ && for dir in /out/usr/lib /out/usr/lib64; do \
+      if [ -d "$dir" ]; then \
+        find "$dir" -maxdepth 1 -type f -name 'libllama-*-impl.so*' ! -name 'libllama-server-impl.so*' -delete; \
+      fi; \
+    done
+# The licenses of llama.cpp, ggml and the third-party code built in.
+RUN mkdir -p /licenses \
+ && cd /src \
+ && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
+    | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
+# Stage a minimal runtime rootfs with only Mesa's Turnip (freedreno) ICD, the
+# Vulkan loader, libgomp, curl, static busybox (sh/ls/grep/env for health probes
+# and CI), and their exact shared libs.
+RUN set -euo pipefail \
+ && mkdir -p /rootfs/usr/bin /rootfs/usr/lib /rootfs/usr/lib64 /rootfs/etc /rootfs/tmp \
+             /rootfs/usr/share/vulkan/icd.d /rootfs/usr/share/vulkan/implicit_layer.d \
+             /rootfs/usr/share/drirc.d /rootfs/usr/share/licenses \
+ && chmod 1777 /rootfs/tmp \
+ && ln -s usr/bin /rootfs/bin \
+ && ln -s usr/bin /rootfs/sbin \
+ && ln -s usr/lib /rootfs/lib \
+ && ln -s usr/lib64 /rootfs/lib64 \
+ && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nvideo:x:986:\nrender:x:989:\nnobody:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && printf '/usr/lib64\n/usr/lib\n' > /rootfs/etc/ld.so.conf \
+ && install -Dm755 /usr/bin/busybox /rootfs/usr/bin/busybox \
+ && for cmd in sh ls grep env; do ln -s busybox "/rootfs/usr/bin/$cmd"; done \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && cp -a /usr/lib64/libvulkan.so.1* /rootfs/usr/lib64/ \
+ && cp -a /usr/lib64/libvulkan_freedreno.so /rootfs/usr/lib64/ \
+ && install -Dm644 /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /rootfs/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+ && if [ -d /usr/share/drirc.d ] && [ -n "$(ls -A /usr/share/drirc.d 2>/dev/null)" ]; then \
+      cp -a /usr/share/drirc.d/* /rootfs/usr/share/drirc.d/; \
+    fi \
+ && if [ -f /usr/lib64/libVkLayer_MESA_device_select.so ]; then \
+      cp -a /usr/lib64/libVkLayer_MESA_device_select.so /rootfs/usr/lib64/; \
+      install -Dm644 /usr/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json \
+        /rootfs/usr/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json; \
+    fi \
+ && for dir in /out/usr/lib64 /out/usr/lib; do \
+      [ -d "$dir" ] && cp -a "$dir"/*.so* /rootfs/usr/lib64/ 2>/dev/null || true; \
+    done \
+ && LD_LIBRARY_PATH=/rootfs/usr/lib64 ldd \
+      /out/usr/bin/llama-server /out/usr/bin/libggml-*.so /rootfs/usr/lib64/*.so* \
+      /usr/bin/curl /usr/lib64/libgomp.so.1 /usr/lib64/libvulkan.so.1 \
+      /usr/lib64/libvulkan_freedreno.so /usr/lib64/libVkLayer_MESA_device_select.so 2>/dev/null \
+    | awk '/=> \// { print $3 } /^\t\// { print $1 }' | grep -v '^/out/' | grep -v '^/rootfs/' | sort -u \
+    | while read -r lib; do \
+        real=$(readlink -f "$lib"); \
+        base=$(basename "$lib"); rbase=$(basename "$real"); \
+        case "$lib" in \
+          /lib/ld-linux-aarch64.so.*|/usr/lib/ld-linux-aarch64.so.*) \
+            cp -a "$real" "/rootfs/usr/lib64/$rbase"; \
+            [ -e "/rootfs/usr/lib/$base" ] || ln -s "../lib64/$rbase" "/rootfs/usr/lib/$base"; \
+            [ "$base" = "$rbase" ] || [ -e "/rootfs/usr/lib64/$base" ] || ln -s "$rbase" "/rootfs/usr/lib64/$base" ;; \
+          *) \
+            [ -e "/rootfs/usr/lib64/$rbase" ] || cp -a "$real" "/rootfs/usr/lib64/$rbase"; \
+            [ "$base" = "$rbase" ] || [ -L "/rootfs/usr/lib64/$base" ] || ln -s "$rbase" "/rootfs/usr/lib64/$base" ;; \
+        esac; \
+      done \
+ && cp -a /usr/lib64/libgomp.so.1* /rootfs/usr/lib64/ \
+ && for pkg in mesa-vulkan-drivers vulkan-loader libcurl busybox; do \
+      [ -d "/usr/share/licenses/$pkg" ] && cp -a "/usr/share/licenses/$pkg" /rootfs/usr/share/licenses/ || true; \
+    done \
+ && if [ -f /usr/share/doc/busybox/LICENSE ]; then \
+      install -Dm644 /usr/share/doc/busybox/LICENSE /rootfs/usr/share/licenses/busybox/LICENSE; \
+    fi \
+ && ldconfig -r /rootfs \
+ && find /rootfs -exec touch -h -d @0 {} +
+
+FROM scratch
+COPY --from=build /rootfs/ /
+COPY --from=build /out/usr/bin/ /usr/bin/
+COPY --from=build /licenses /usr/share/licenses/llama.cpp
+ENV PATH=/usr/bin:/bin
+ENV XDG_CACHE_HOME=/tmp
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="llama.cpp's llama-server, built with Vulkan and Mesa Turnip for Qualcomm ARM64 GPUs in omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT"
+EXPOSE 8080
+CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]
