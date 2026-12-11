@@ -42,7 +42,7 @@ vae = "split_files/vae/flux2-vae.safetensors"
 # Measured: 10.8 GiB of GPU memory at its peak, generating at 1024x1024 in 2.1 s.
 [[variant]]
 peak_ram_gib = 4
-peak_gpu_gib = 12
+peak_gpu_gib = 10.8
 
 [server]
 args = ["--cfg-scale", "1.0", "--steps", "4", "--sampling-method", "euler"]
