@@ -1847,13 +1847,23 @@ waiting = Waiting()
 with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "Lock", return_value=waiting), patch.object(a, "_use_setup", return_value=0), patch.object(a, "write_status"):
   a.cmd_use([rid])
 check("a setup records its process before it waits for the lock", waiting.seen == os.getpid())
-a.update_installing(rid, pid=os.getppid())
+parent_owner = {"pid": os.getppid(), "pid_started": a.setup_process_start(os.getppid())}
+a.update_installing(rid, **parent_owner)
 second = Waiting()
 with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "Lock", return_value=second), patch.object(a, "_use_setup", return_value=0), patch.object(a, "write_status"):
   a.cmd_use([rid])
 check("a second use of the same recipe leaves the live owner's process in place while it waits", second.seen == os.getppid())
 check("a queued use takes the setup over once it holds the lock", a.load_installing(rid)["pid"] == os.getpid())
-a.update_installing(rid, pid=os.getppid())
+a.update_installing(rid, **parent_owner)
+with (patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile),
+      patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None),
+      patch.object(a, "Lock", return_value=Waiting(lambda: a.fail_installing(rid, "Previous attempt failed"))),
+      patch.object(a, "_use_setup", return_value=0)):
+  a.cmd_use([rid])
+claimed = a.load_installing(rid)
+check("a queued use starts clean when the attempt ahead of it failed",
+      claimed["pid"] == os.getpid() and claimed["phase"] == "waiting" and claimed["error"] == "", repr(claimed))
+a.update_installing(rid, **parent_owner)
 class Interrupted(Waiting):
   def __enter__(self):
     raise KeyboardInterrupt
@@ -2071,6 +2081,49 @@ check("a retry starts without the old failure", fresh_record["phase"] == "waitin
 check("a setup under way isn't replaced", not a.installing_idle("retried"))
 a.clear_installing("retried")
 
+# The panel must offer a retry when a boot or a dead process abandoned a setup.
+orphan = "orphaned-download"
+partial = Path(a.data_dir(), "staging", "c" * 64 + ".part")
+partial.parent.mkdir(parents=True, exist_ok=True)
+partial.write_bytes(b"saved download")
+a.begin_installing(orphan, {"name": "Orphaned download"})
+a.update_installing(orphan, phase="downloading", boot_id="previous-boot", done_bytes=14,
+                    total_bytes=30, rate_bytes_s=42, partials=[partial.name])
+with (patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+      patch.object(a, "known_models", return_value=[])):
+  orphan_row = a.status_record(a.load_catalog(), profile)["models"][orphan]
+  check("a setup interrupted by reboot is retryable and no longer shows active progress",
+        a.installing_idle(orphan) and orphan_row["install"]["phase"] == "failed"
+        and orphan_row["install"]["rate_bytes_s"] == 0 and "interrupted" in orphan_row["error"], repr(orphan_row))
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="activating\n")):
+  a.begin_installing(orphan, {"name": "Orphaned download"})
+  check("an activating detached unit protects its existing download record during handoff",
+        not a.installing_idle(orphan) and a.load_installing(orphan)["done_bytes"] == 14)
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)):
+  a.update_installing(orphan, boot_id=a.setup_owner()["boot_id"], pid_started="reused-pid")
+  check("a recycled PID on the current boot does not keep a stale setup active", a.installing_idle(orphan))
+  a.update_installing(orphan, boot_id="", pid_started=None)
+  check("a legacy install record does not claim an unrelated live PID", a.installing_idle(orphan))
+  legacy_command = "\0".join(("/usr/bin/python3", "/usr/bin/omarchy-local-ai", "use", "--c", "8192", orphan, ""))
+  read_proc = a._proc_text
+  with patch.object(a, "_proc_text", side_effect=lambda pid, name: legacy_command if name == "cmdline" else read_proc(pid, name)):
+    check("a legacy installer with abbreviated options still owns its download", not a.installing_idle(orphan))
+    check("a legacy installer for another recipe cannot claim this download",
+          not a.setup_owner_alive("some-other-model", a.load_installing(orphan)))
+  legacy_update = "\0".join(("/usr/bin/omarchy-local-ai", "update", orphan, ""))
+  update_marker = Path(a.updating_path(orphan))
+  update_marker.parent.mkdir(parents=True, exist_ok=True)
+  update_marker.write_text(str(os.getpid()))
+  with patch.object(a, "_proc_text", side_effect=lambda pid, name: legacy_update if name == "cmdline" else read_proc(pid, name)):
+    check("a legacy PID running update is not an owner of a setup", a.installing_idle(orphan))
+  update_marker.unlink()
+  retried = a.begin_installing(orphan, {"name": "Orphaned download"})
+  check("retry replaces the stale record and preserves its partial download",
+        retried["phase"] == "waiting" and retried["error"] == "" and retried["partials"] == [partial.name]
+        and partial.read_bytes() == b"saved download")
+a.clear_installing(orphan)
+partial.unlink()
+
 # Cancelling stops a model its setup already started and drops only its own partial downloads.
 staging = Path(a.data_dir(), "staging")
 staging.mkdir(parents=True, exist_ok=True)
@@ -2100,11 +2153,24 @@ check("removing a model with a cancelled background update drops its pull temp d
 
 # --detach hands the setup to a transient user unit and returns.
 a.clear_installing(rid)
-with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
+def exit_before_handoff(*args, **kwargs):
+  record = a.load_installing(rid)
+  status = a.install_status(rid, record)
+  check("the worker's exit hook still sees the live launcher's waiting record", status["phase"] == "waiting")
+  a.publish_installing(rid, status)
+  return SimpleNamespace(returncode=0, stdout="", stderr="")
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", side_effect=exit_before_handoff) as run:
   check("a detached setup returns at once", a.detach_use(rid, SimpleNamespace(ctx=8192, gpu=None, seed=None), cat.recipes[rid]) == 0)
   argv = run.call_args.args[0]
 check("a detached setup runs use in its own user unit", argv[:3] == ["systemd-run", "--user", "--collect"] and f"--unit={a.install_unit(rid)}" in argv and argv[-4:-2] == ["use", rid] and argv[-2:] == ["--ctx", "8192"], " ".join(argv))
+check("a detached setup refreshes cached status when its worker exits",
+      f"--property=ExecStopPost=-{a._quote(a.ENGINE)} status --write" in argv)
 check("a detached setup is listed before its unit starts", a.load_installing(rid)["phase"] == "waiting")
+launcher = a.load_installing(rid)
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)):
+  cached = json.loads(Path(a.state_dir(), "status.json").read_text())["models"][rid]
+  check("the successful launcher handoff repairs cached status when the worker already exited",
+        launcher["pid"] is None and cached["install"]["phase"] == "failed" and a.installing_idle(rid))
 a.clear_installing(rid)
 with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_value", "OMARCHY_LOCAL_AI_CATALOG": "relative/catalog"}), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
   a.detach_use(rid, SimpleNamespace(ctx=None, gpu=None, seed=None), cat.recipes[rid])

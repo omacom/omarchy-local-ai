@@ -4531,15 +4531,19 @@ def _lookup_recipe(catalog, target):
   return catalog.recipes[target]
 
 
-def cmd_use(argv):
-  parser = argparse.ArgumentParser(prog="omarchy models use")
+def use_parser(parser_type=argparse.ArgumentParser, **kwargs):
+  parser = parser_type(prog="omarchy models use", **kwargs)
   parser.add_argument("target", help="best, or a recipe id")
   parser.add_argument("kind", nargs="?", choices=KINDS, help="with best: the kind of model, text, image, video, music or voice")
   parser.add_argument("--ctx", type=int)
   parser.add_argument("--gpu")
   parser.add_argument("--seed", help="reuse matching files from this directory before downloading")
   parser.add_argument("--detach", action="store_true", help="set it up in the background; the local models panel shows its progress")
-  args = parser.parse_args(argv)
+  return parser
+
+
+def cmd_use(argv):
+  args = use_parser().parse_args(argv)
   catalog = load_catalog()
   profile = machine_profile()
   gpu = choose_gpu(profile, args.gpu) if args.gpu else None
@@ -4584,35 +4588,23 @@ def cmd_use(argv):
   # A first setup shows in the panel from now on: waiting for the lock, then
   # downloading, then loading once activate() writes its pending row.
   fresh = load_model(rid) is None
+  recipe = catalog.recipes[rid]
   if fresh:
-    if installing_idle(rid):
-      begin_installing(rid, catalog.recipes[rid], measured_load)
-    # The process carrying the setup is the one remove signals, from now on,
-    # so a setup waiting for another's lock can be cancelled too. A second use
-    # of the same recipe leaves a live owner in place; a detached unit takes
-    # over the record its caller wrote.
-    owner = (load_installing(rid) or {}).get("pid")
-    if not (isinstance(owner, int) and owner != os.getpid() and os.path.exists(f"/proc/{owner}")):
-      update_installing(rid, pid=os.getpid())
+    begin_installing(rid, recipe, measured_load)
   try:
     with Lock():
-      if fresh and load_model(rid) is None and load_installing(rid) is None:
+      if fresh and not claim_installing(rid, recipe, measured_load) and load_model(rid) is None:
         # remove cleared its record while it waited: nothing to fetch.
         raise LocalError(f"The setup of {rid} was cancelled")
-      if fresh:
-        # Whoever holds the lock does the work, so it is the one remove signals:
-        # a queued retry takes over from the attempt that failed before it.
-        update_installing(rid, pid=os.getpid())
       return _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load)
   except KeyboardInterrupt:
     # A caller still waiting on another's setup leaves that setup's record alone.
-    if fresh and load_model(rid) is None and owns_installing(rid):
-      clear_installing(rid)
+    if fresh and load_model(rid) is None and clear_installing(rid, owned=True):
       write_status(catalog, profile)
     raise
   except Exception as error:
-    if fresh and load_model(rid) is None and owns_installing(rid):
-      fail_installing(rid, getattr(error, "short", None) or (str(error).splitlines() or ["Setup failed"])[0])
+    if fresh and load_model(rid) is None:
+      fail_installing(rid, getattr(error, "short", None) or (str(error).splitlines() or ["Setup failed"])[0], owned=True)
     raise
 
 
@@ -4620,14 +4612,18 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
   """Run the setup as a transient user unit, so it outlives the panel or
   terminal that asked for it; its output goes to the journal."""
   unit = install_unit(rid)
-  if systemctl("is-active", "--quiet", unit).returncode == 0:
+  if install_unit_busy(rid):
     say(f"{rid} is already being set up; follow it with: journalctl --user -u {unit} -f")
     return 0
   systemctl("reset-failed", unit)
-  if load_model(rid) is None and installing_idle(rid):
+  fresh = load_model(rid) is None
+  if fresh:
     begin_installing(rid, recipe, measured_load)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Set up local model {rid}"]
+  # The panel watches status.json. Refresh it even when the worker is killed
+  # before it can report that the setup was interrupted.
+  command.append(f"--property=ExecStopPost=-{_quote(entry)} status --write")
   # The unit takes these from systemd-run's own environment by name, so the
   # token's value never appears in a process's arguments. The catalog is made
   # absolute: the unit doesn't run from this directory.
@@ -4648,10 +4644,15 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
     command += ["--seed", os.path.abspath(args.seed)]
   result = subprocess.run(command, capture_output=True, text=True, env=env)
   if result.returncode != 0:
+    if install_unit_busy(rid):
+      say(f"{rid} is already being set up; follow it with: journalctl --user -u {unit} -f")
+      return 0
     reason = (result.stderr.strip().splitlines() or ["systemd-run failed"])[-1]
-    if load_model(rid) is None:
-      fail_installing(rid, reason)
+    if fresh and load_model(rid) is None:
+      fail_installing(rid, reason, owned=True)
     raise LocalError(f"Can't start the setup of {rid}: {reason}")
+  if fresh:
+    release_installing_launcher(rid)
   say(f"Setting up {rid} in the background; the local models panel shows its progress, or follow it with: journalctl --user -u {unit} -f")
   return 0
 
@@ -5174,7 +5175,7 @@ def status_record(catalog, profile):
   for rid in installing_models():
     record = load_installing(rid)
     if record is not None and rid not in models:
-      row = install_row(rid, record)
+      row = install_row(rid, install_status(rid, record))
       cat = catalog.recipes.get(rid) or {}
       if recipe_kind(cat) == "music" and "vocals" in cat:
         row["vocals"] = bool(cat["vocals"])
@@ -5423,6 +5424,11 @@ def cmd_status(argv):
     return 0
   for rid, model in record["models"].items():
     state = {"active": "running", "activating": "loading", "deactivating": "stopping"}.get(model["unit"], model["unit"])
+    if model.get("install", {}).get("phase") == "failed":
+      say(f"{rid} ({model['name']}): setup failed")
+      if model.get("error"):
+        say(f"  {model['error']}")
+      continue
     say(f"{rid} ({model['name']}) on {model['runtime']}: {state}")
     say(f"  endpoint {model['endpoint']} · model id {rid}" + (f" · context {model['ctx']}" if model["ctx"] else f" · {model['kind']}"))
     if model.get("update"):
@@ -5469,8 +5475,7 @@ def cmd_update(argv):
     # use publishes, then the reload, which activate reports as the model's own.
     marker = f"{os.getpid()}\n"
     write_atomic(updating_path(rid), marker)
-    if installing_idle(rid):
-      begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
+    begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
     write_status(catalog, profile)
     try:
       # One locked step with use's own: whether it runs and which model is the default are read
@@ -5509,8 +5514,7 @@ def detach_update(rid, catalog, profile):
   systemctl("reset-failed", unit)
   # The panel shows it from now on; the unit's own process takes the marker over.
   write_atomic(updating_path(rid), "detached\n")
-  if installing_idle(rid):
-    begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
+  begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Update local model {rid}"]
   env = dict(os.environ)
@@ -5732,7 +5736,8 @@ def cmd_remove(argv):
   if setting_up is not None:
     # Cancel first: the setup holds the lock this removal waits for.
     systemctl("stop", install_unit(rid))
-    stop_setup_process(setting_up.get("pid"))
+    if setup_owner_alive(rid, setting_up):
+      stop_setup_process(setting_up.get("pid"))
   with Lock():
     manifest = load_model(rid)
     if manifest is None and setting_up is not None:
@@ -5807,8 +5812,7 @@ def stop_setup_process(pid):
   pid still belongs to this engine's use command."""
   if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
     return
-  cmdline = _read(f"/proc/{pid}/cmdline").split("\0")
-  if "use" not in cmdline or not any(part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline):
+  if setup_use_args(pid) is None:
     return
   try:
     os.kill(pid, signal.SIGTERM)
@@ -5857,52 +5861,175 @@ def installing_models():
   return [name[:-5] for name in names if name.endswith(".json") and ID_RE.match(name[:-5])]
 
 
-_INSTALLING_LOCK = threading.Lock()
+def _proc_text(pid, name):
+  try:
+    with open(f"/proc/{pid}/{name}", encoding="utf-8", errors="surrogateescape") as handle:
+      return handle.read()
+  except OSError:
+    return ""
 
 
-def begin_installing(rid, recipe, load_seconds=None):
-  """`load_seconds` is how long the catalog measured its start: the panel gives the
-  download and the load that follows their shares of one bar from it."""
-  kind = recipe_kind(recipe)
-  record = {"name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
-            **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
-            "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
-            "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds}
-  with _INSTALLING_LOCK:
-    write_atomic(installing_path(rid), json.dumps(record) + "\n")
-    publish_installing(rid, record)
+def setup_process_start(pid):
+  if type(pid) is not int or pid <= 1:
+    return None
+  # The comm field can contain spaces and parentheses. Start time is field 22.
+  fields = _proc_text(pid, "stat").rpartition(") ")[2].split()
+  return fields[19] if len(fields) >= 20 and fields[0] not in ("Z", "X") and fields[19].isdigit() else None
+
+
+def setup_owner():
+  pid = os.getpid()
+  return {"pid": pid, "boot_id": _read("/proc/sys/kernel/random/boot_id"), "pid_started": setup_process_start(pid)}
+
+
+def setup_use_args(pid):
+  command = _proc_text(pid, "cmdline").rstrip("\0").split("\0")
+  for index, arg in enumerate(command[:-1]):
+    if os.path.basename(arg) in ("omarchy-local-ai", "agent_local.py"):
+      return command[index + 2:] if command[index + 1] == "use" else None
+  return None
+
+
+class _LegacyUseParser(argparse.ArgumentParser):
+  def error(self, message):
+    raise argparse.ArgumentError(None, message)
+
+
+def setup_owner_alive(rid, record):
+  if record.get("boot_id") and record["boot_id"] != _read("/proc/sys/kernel/random/boot_id"):
+    return False
+  pid = record.get("pid")
+  started = setup_process_start(pid)
+  if started is None:
+    return False
+  if record.get("pid_started") is not None:
+    return started == record["pid_started"]
+  # Older records only have a PID. A live unrelated process may have reused it.
+  since = record.get("since_ms")
+  if isinstance(since, int):
+    boot = re.search(r"^btime (\d+)$", _read("/proc/stat"), re.M)
+    if boot and since < int(boot[1]) * 1000:
+      return False
+  args = setup_use_args(pid)
+  if args is None:
+    return False
+  try:
+    parsed = use_parser(_LegacyUseParser, add_help=False).parse_args(args)
+  except argparse.ArgumentError:
+    return False
+  return (parsed.target == rid and parsed.kind is None
+          or parsed.target == "best" and parsed.kind == record.get("kind", "text"))
+
+
+def install_interrupted(rid, record):
+  # A detached setup can be starting under systemd before its worker takes ownership.
+  return (record.get("phase") != "failed" and not setup_owner_alive(rid, record)
+          and not install_unit_busy(rid))
+
+
+def install_unit_busy(rid):
+  result = systemctl("show", "--property=ActiveState", "--value", install_unit(rid))
+  return result.returncode == 0 and result.stdout.strip() in ("active", "activating", "reloading", "refreshing")
+
+
+def install_status(rid, record):
+  if install_interrupted(rid, record):
+    return dict(record, phase="failed", rate_bytes_s=0, error="Setup interrupted. Retry to resume the download.")
   return record
 
 
-def update_installing(rid, **fields):
-  with _INSTALLING_LOCK:
+@contextlib.contextmanager
+def installing_lock():
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "installing.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
+
+
+def new_installing_record(rid, recipe, load_seconds, previous):
+  """`load_seconds` is how long the catalog measured its start: the panel gives the
+  download and the load that follows their shares of one bar from it."""
+  kind = recipe_kind(recipe)
+  return {**{key: previous[key] for key in ("partials", "image", "pull_tmp", "pair") if key in previous},
+          "name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
+          **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
+          "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
+          "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds,
+          **setup_owner()}
+
+
+def save_installing(rid, record):
+  write_atomic(installing_path(rid), json.dumps(record) + "\n")
+  publish_installing(rid, record)
+
+
+def begin_installing(rid, recipe, load_seconds=None):
+  with installing_lock():
+    if not installing_idle(rid):
+      return load_installing(rid)
+    record = new_installing_record(rid, recipe, load_seconds, load_installing(rid) or {})
+    save_installing(rid, record)
+    return record
+
+
+def release_installing_launcher(rid):
+  # The worker's exit hook may have published a waiting row while the launcher was still alive.
+  # Reconcile it now, unless the worker already claimed or finished the setup.
+  with installing_lock():
+    record = load_installing(rid)
+    if record and record.get("phase") == "waiting" and owns_installing(rid, record):
+      record.update(pid=None, pid_started=None)
+      write_atomic(installing_path(rid), json.dumps(record) + "\n")
+      publish_installing(rid, install_status(rid, record))
+
+
+def claim_installing(rid, recipe, load_seconds):
+  """Transfer the record after acquiring the setup lock. A queued retry may
+  have been waiting for an attempt that failed."""
+  with installing_lock():
     record = load_installing(rid)
     if record is None:
+      return False
+    if record.get("phase") == "failed" or (record.get("phase") == "downloading" and not setup_owner_alive(rid, record)):
+      record = new_installing_record(rid, recipe, load_seconds, record)
+    else:
+      record.update(setup_owner())
+    save_installing(rid, record)
+    return True
+
+
+def owns_installing(rid, record):
+  return record.get("pid") == os.getpid() and setup_owner_alive(rid, record)
+
+
+def update_installing(rid, *, owned=False, **fields):
+  with installing_lock():
+    record = load_installing(rid)
+    if record is None or (owned and not owns_installing(rid, record)):
       return
     record.update(fields)
-    write_atomic(installing_path(rid), json.dumps(record) + "\n")
-    publish_installing(rid, record)
-
-
-def owns_installing(rid):
-  return (load_installing(rid) or {}).get("pid") == os.getpid()
+    save_installing(rid, record)
 
 
 def installing_idle(rid):
-  """No setup of this recipe is under way: none listed, or only one that failed,
-  which a new attempt replaces rather than inheriting its error and start."""
+  """A new setup can replace a missing, failed or abandoned record."""
   record = load_installing(rid)
-  return record is None or record.get("phase") == "failed"
+  return record is None or record.get("phase") == "failed" or install_interrupted(rid, record)
 
 
-def fail_installing(rid, reason):
-  update_installing(rid, phase="failed", rate_bytes_s=0, error=reason)
+def fail_installing(rid, reason, *, owned=False):
+  update_installing(rid, owned=owned, phase="failed", rate_bytes_s=0, error=reason)
 
 
-def clear_installing(rid):
-  with _INSTALLING_LOCK:
-    if os.path.exists(installing_path(rid)):
+def clear_installing(rid, *, owned=False):
+  with installing_lock():
+    if owned and not owns_installing(rid, load_installing(rid) or {}):
+      return False
+    try:
       os.unlink(installing_path(rid))
+    except FileNotFoundError:
+      return False
+    return True
 
 
 def install_row(rid, record):

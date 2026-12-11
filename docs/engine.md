@@ -114,9 +114,12 @@ A first setup is listed before it has a manifest: its installing record
 how fast, rewritten twice a second. Once activation begins, the pending row
 of an activating model replaces it, and the record goes when the manifest is
 saved. A failed setup keeps its record, with the reason as `error`, until
-`remove` dismisses it. `use --detach` resolves and checks the recipe, then
+`remove` dismisses it. A refresh shows a setup left behind by a reboot or a dead
+process as interrupted once its transient unit is also gone. Retrying replaces
+the setup record and reuses any valid partial weights. `use --detach` resolves and checks the recipe, then
 runs the setup in the transient user unit `omarchy-agent-local-use-<recipe>`,
-so it outlives the panel or terminal that asked for it. `remove` of a setup in
+so it outlives the panel or terminal that asked for it. That unit refreshes
+status when it stops. `remove` of a setup in
 progress cancels it, stopping that unit or the terminal's `use` process, and
 drops what it fetched.
 
@@ -206,7 +209,7 @@ Paths are relative to the user's home. JSON caches are atomically replaced.
 | `.local/state/omarchy/agent-local/ports.json`, `last` | Stable port assignments and last started text recipe. |
 | `.local/state/omarchy/agent-local/loads/`, `stops/`, `removal_rate` | Measured progress timings. |
 | `.local/state/omarchy/agent-local/errors/`, `removing/` | Per-model error and removal prediction. |
-| `.local/state/omarchy/agent-local/installing/<recipe>.json` | A first setup in progress or failed: name, kind, vendor, phase, bytes, speed, start, error and the `use` process id. |
+| `.local/state/omarchy/agent-local/installing/<recipe>.json` | A first setup in progress or failed: name, kind, vendor, phase, bytes, speed, start, error, and the setup owner’s boot ID, PID and process start time. |
 | `.local/state/omarchy/agent-local/pair.json`, `pair/<recipe>.env` | The detected peer (address, host name, home, RAM); a paired unit's link environment, written at each start. |
 | `.local/state/omarchy/agent-local/lock`, `status.lock` | Lifecycle admission and status snapshot locks. |
 | `.local/share/omarchy/agent-local/blobs/`, `models/` | Shared blob store and immutable file sets. |
