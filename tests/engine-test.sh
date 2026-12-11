@@ -531,7 +531,7 @@ for card, rid, ctx, need, busy, free in (
     (nv_cards[1], "inkling-2-mini-llamacpp-cuda", 131072, 23.3, 17.7, 23.5),
 ):
   simulated = dict(dgpu_profile, ram_gib=32, ram_class=32, gpus=[card])
-  short = f"Needs {need:g} GiB VRAM on {card['family']}, with {busy:g} GiB available after stopping local models"
+  short = f"Needs {need:g} GiB VRAM on {card['family']}, with {busy:g} GiB available for local models"
   with (patch.object(a, "load_catalog", return_value=inkling_catalog),
         patch.object(a, "machine_profile", return_value=simulated),
         patch.object(a, "free_memory", return_value=(25, busy)) as memory,
@@ -608,6 +608,47 @@ for card, rid, roomy_ctx, default_ctx, busy, free in (
           a.cmd_use(spawn.call_args.args[0][-3:]) == 0 and setup.call_args.args[1]["ctx"] == roomy_ctx
           and setup.call_args.args[5] is card)
     a.clear_installing(rid)
+
+rtx4090 = nv_cards[1]
+qwen = "qwen4-35b-a3b-llamacpp-cuda-x86"
+qwen_recipe = inkling_catalog.recipes[qwen]
+qwen_catalog = SimpleNamespace(root=inkling_catalog.root, runtimes=inkling_catalog.runtimes, best={"class": []},
+                               recipes={
+                                   qwen: qwen_recipe,
+                                   "duplicate": dict(qwen_recipe),
+                                   "wrong-platform": dict(qwen_recipe, name="Incompatible", runtime="missing"),
+                               })
+with (patch.object(a, "free_memory", return_value=(50, 22.29)) as memory,
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  simulated = dict(dgpu_profile, gpus=[rtx4090])
+  rows = {row["id"]: row for row in a.recipe_listing(qwen_catalog, simulated)}
+  blocked = [row for row in rows.values() if row.get("setup_blocked_by_vram")]
+  check("a 4090 below the smaller Qwen variant shows one disabled build with its VRAM reason",
+        len(blocked) == 1 and not blocked[0]["available"] and "Needs 22.4 GiB VRAM" in blocked[0]["reason"]
+        and "22.29 GiB available" in blocked[0]["reason"]
+        and not rows["wrong-platform"].get("setup_blocked_by_vram"))
+  memory.return_value = (50, 22.4)
+  rows = a.recipe_listing(qwen_catalog, simulated)
+  check("a build that can be set up wins without leaving a disabled duplicate",
+        sum(row["available"] for row in rows) == 1
+        and next(row for row in rows if row["available"])["context"] == 65536
+        and not any(row.get("setup_blocked_by_vram") for row in rows))
+
+with (patch.object(a, "free_memory", return_value=(100, 9.5)) as memory,
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  rtx5090_laptop = dict(rtx4090, family="nvidia-rtx5090-laptop", compute_cap="12.0")
+  simulated = dict(dgpu_profile, ram_gib=128, ram_class=128, gpus=[rtx5090_laptop])
+  basalt = "inkling-2-mini-basalt-cuda-x86"
+  builds = {"inkling-2-mini-llamacpp-cuda", basalt}
+  rows = [row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] in builds]
+  check("the blocked build that needs the least additional VRAM represents the model",
+        [row["id"] for row in rows if row.get("setup_blocked_by_vram")] == [basalt]
+        and "Needs 10.5 GiB VRAM" in next(row for row in rows if row["id"] == basalt)["reason"])
+  memory.return_value = (100, 10.5)
+  rows = [row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] in builds]
+  check("the same build becomes available at the advertised VRAM threshold",
+        [row["id"] for row in rows if row["available"]] == [basalt]
+        and not any(row.get("setup_blocked_by_vram") for row in rows))
 
 rx9070 = dict(card_16, family="amd-gfx1201")
 mixed_amd = dict(dgpu_profile, gpus=[igpu_big_gtt, rx9070])

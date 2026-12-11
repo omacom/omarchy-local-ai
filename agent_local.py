@@ -1617,9 +1617,10 @@ def vram_room(gpu):
 
 def roomy_variant(recipe, variant, profile, gpu, room_by_gpu, *, allow_shorter_ctx=False):
   """Return the best fitting variant a discrete card has room for, keeping a requested context.
+  When blocked, return the reason and the additional VRAM needed.
   Room includes what local models can give back, but excludes what the desktop and other apps hold."""
   if not discrete_gpu(gpu) or variant["peak_gpu_gib"] <= 0:
-    return variant, ""
+    return variant, "", 0
   # All recipes in a listing or recommendation share one snapshot per physical GPU.
   key = id(gpu)
   if key not in room_by_gpu:
@@ -1630,13 +1631,16 @@ def roomy_variant(recipe, variant, profile, gpu, room_by_gpu, *, allow_shorter_c
     room = vram_room(gpu)
     room_by_gpu[key] = room, True
   if variant["peak_gpu_gib"] <= room:
-    return variant, ""
+    return variant, "", 0
   allow_shorter_ctx = allow_shorter_ctx and recipe_kind(recipe) == "text"
+  minimum = variant["peak_gpu_gib"]
   for other in ordered_variants(recipe, gpu):
-    if ((allow_shorter_ctx or other.get("ctx") == variant.get("ctx")) and 0 < other["peak_gpu_gib"] <= room
+    if ((allow_shorter_ctx or other.get("ctx") == variant.get("ctx")) and other["peak_gpu_gib"] > 0
         and fits(other, profile, gpu)[0]):
-      return other, ""
-  return None, f"Needs {variant['peak_gpu_gib']:g} GiB VRAM on {gpu['family']}, with {room:g} GiB available after stopping local models"
+      if other["peak_gpu_gib"] <= room:
+        return other, "", 0
+      minimum = min(minimum, other["peak_gpu_gib"])
+  return None, f"Needs {minimum:g} GiB VRAM on {gpu['family']}, with {room:g} GiB available for local models", minimum - room
 
 
 def match_class(best, profile, gpu, field="recipes"):
@@ -1717,7 +1721,7 @@ def _resolve_class(catalog, profile, gpu, ctx, field, room_by_gpu, match_default
       # A requested context this recipe has no variant for passes to the next recommendation.
       variant, reason = None, str(error)
     if variant and not recipe_installed(rid):
-      variant, reason = roomy_variant(recipe, variant, profile, setup_gpu, room_by_gpu, allow_shorter_ctx=ctx is None)
+      variant, reason, _ = roomy_variant(recipe, variant, profile, setup_gpu, room_by_gpu, allow_shorter_ctx=ctx is None)
     if variant:
       return rid, variant, skipped, setup_gpu
     skipped.append((rid, reason))
@@ -1745,6 +1749,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     if any(recipe.get(flag) and not shown[flag] for flag in HIDDEN_FLAGS) and not installed:
       continue
     runtime = catalog.runtimes.get(recipe.get("runtime"), {})
+    vram_shortfall = 0
     try:
       own = recipe_gpu(profile, recipe, runtime=runtime)
     except LocalError as error:
@@ -1752,7 +1757,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     else:
       variant, reason = compatibility(catalog, rid, profile, own)
       if variant and not installed:
-        variant, reason = roomy_variant(recipe, variant, profile, own, room_by_gpu, allow_shorter_ctx=True)
+        variant, reason, vram_shortfall = roomy_variant(recipe, variant, profile, own, room_by_gpu, allow_shorter_ctx=True)
     review = load_review(catalog, runtime) if runtime.get("tier") == "third-party" else {}
     measured = load_measurement(catalog, recipe, profile, own) if variant else {}
     kind = recipe_kind(recipe)
@@ -1762,6 +1767,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     cls_rank = len(cls_list) - cls_list.index(rid) if rid in cls_list else 0
     specific_gpu = own is not None and not runtime_is_cpu(runtime) and gpu_class(own["family"]) in runtime.get("gpus", [])
     ranks[rid] = (
+      -vram_shortfall,
       not recipe.get("experimental") and not recipe.get("retired"),
       not runtime_is_cpu(runtime),
       rid in best_ids,
@@ -1788,6 +1794,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
       "retired": bool(recipe.get("retired")),
       "available": variant is not None,
       "reason": "" if variant else reason,
+      **({"setup_blocked_by_vram": True} if vram_shortfall else {}),
       # The recommendation of its kind: the agents' model, or the image model beside it.
       "best": variant is not None and rid in best_ids,
       "active": rid in running,
@@ -1802,21 +1809,26 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
       "decode_tok_s": measured.get("long", {}).get("decode_tok_s"),
       "prefill_tok_s": measured.get("long", {}).get("prefill_tok_s"),
     })
-  # Only offer one build of each (kind, name) on a machine: keep the strongest fitting recipe
+  # Only offer one build of each (kind, name) on a machine: prefer a recipe that can be set up
+  # now over a temporarily VRAM-blocked one. Among blocked builds prefer the smallest
+  # shortfall, then use the existing preferences for fitting recipes
   # (non-hidden over experimental/retired, GPU over CPU, recommended over not, chip-specific
   # runtime over vendor-wide, measured on this chip over unmeasured, then larger context and
   # memory footprint) and hide the smaller/fallback builds unless already installed.
   winners = {}
   for row in rows:
-    if not row["available"]:
+    if not row["available"] and not row.get("setup_blocked_by_vram"):
       continue
     key = (row["kind"], row["name"])
-    rank = ranks[row["id"]]
+    rank = (row["available"], *ranks[row["id"]])
     if key not in winners or rank > winners[key][0]:
       winners[key] = (rank, row)
   for row in rows:
     key = (row["kind"], row["name"])
-    if row["available"] and not row["installed"] and key in winners and winners[key][1]["id"] != row["id"]:
+    if not row["installed"] and key in winners and winners[key][1]["id"] != row["id"]:
+      row.pop("setup_blocked_by_vram", None)
+      if not row["available"]:
+        continue
       winner = winners[key][1]
       row["available"] = False
       if runtime_is_cpu(catalog.runtimes.get(row["runtime"], {})) and not runtime_is_cpu(catalog.runtimes.get(winner["runtime"], {})):
@@ -4547,7 +4559,7 @@ def _lookup_recipe(catalog, target):
 
 
 def setup_variant(recipe, variant, profile, gpu, fresh, ctx):
-  roomy, reason = roomy_variant(recipe, variant, profile, gpu, {}, allow_shorter_ctx=fresh and ctx is None)
+  roomy, reason, _ = roomy_variant(recipe, variant, profile, gpu, {}, allow_shorter_ctx=fresh and ctx is None)
   if roomy is None:
     if fresh:
       raise LocalError(reason)
