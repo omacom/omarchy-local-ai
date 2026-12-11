@@ -16,6 +16,10 @@ measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx5090-laptop.toml"
 gpu = "nvidia-rtx5060-ti"
 measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx5060-ti.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5070-ti"
+measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx5070-ti.toml"
+
 # Hugging Face redirects Comfy-Org/z_image_turbo here.
 [[artifacts]]
 repo = "Comfy-Org/Z-Image-Turbo"

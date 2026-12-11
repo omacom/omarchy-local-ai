@@ -1,0 +1,50 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5070-ti"
+measured = "measurements/qwen4-35b-a3b-iq2xs-llamacpp-cuda-x86-rtx5070-ti.toml"
+
+# Unsloth's Dynamic 2.0 UD-IQ2_XS build of Qwen4-35B-A3B (12.1 GiB main weights + 10.7 GiB
+# Engram n-gram table) and the BF16 vision projector (861 MiB), for 16 GB cards that also drive
+# the desktop. With --lazy-mode on, the Engram table stays on disk and its rows are read on
+# demand, so the whole model runs on the GPU with no experts in system RAM.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+  "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+
+# Measured on an RTX 5070 Ti (16 GB, also driving the desktop, ~15 GiB free): 13.8 GiB VRAM at peak
+# during tools/bench, loaded in 8 s. A 2560x1440 image takes it to 14.0 GiB of VRAM and 4.4 GiB of RAM.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 5
+peak_gpu_gib = 14.5
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# The 24 GB recipe's settings (full GPU offload, one slot, Flash Attention with q8_0 KV cache,
+# lazily read Engram tables, MTP + ngram-mod speculative decoding) with the vision projector on
+# the CPU. On the GPU it loads at 64K with 31 MiB left, then runs out of memory on the first image; at 32K it
+# works with 661 MiB left. On the CPU a 2560x1440 image (3.6K tokens) takes 60 s and a 1280x720 one (0.9K) 9 s.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--no-mmproj-offload"]

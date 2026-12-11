@@ -153,6 +153,14 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
+# On an RTX 5070 Ti (16 GB VRAM, also driving the desktop), FLUX.2 Klein 4B (10.8 GiB, 2.2 s an image) and
+# Z-Image Turbo (7.1 GiB with its weights offloaded to RAM, 3.6 s an image) run via CUDA. Qwen4 35B-A3B's
+# UD-IQ2_XS build also runs there, but only its speed was measured, so it is offered and not recommended.
+[[class]]
+gpu = "nvidia-rtx5070-ti"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+
 # Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
 # Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
 # default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
