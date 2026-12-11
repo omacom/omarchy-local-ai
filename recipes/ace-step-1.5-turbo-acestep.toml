@@ -51,4 +51,4 @@ peak_gpu_gib = 8
 # making a 180 s song in 30 s (35 s on an Arc B580).
 [[variant]]
 peak_ram_gib = 4
-peak_gpu_gib = 8
+peak_gpu_gib = 7

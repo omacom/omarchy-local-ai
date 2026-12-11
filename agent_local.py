@@ -261,6 +261,16 @@ def gib(value):
   return value / 2**30
 
 
+def fmt_short_gib(have, need):
+  """Format a GiB value that fell short of need without rounding it up to or past need."""
+  text = f"{have:.1f}"
+  if have < need <= float(text):
+    text = f"{have:.2f}"
+    if float(text) >= need:
+      text = f"{float(text) - 0.01:.2f}"
+  return text
+
+
 def say(message):
   print(message, flush=True)
 
@@ -630,11 +640,12 @@ def gpu_memory_pending(variant, gpu):
 def gpu_short_error(variant, gpu):
   """Why a variant can't start on what the GPU addresses now: a reboot when a raised cap is
   waiting for it, otherwise the shortfall, and that use raises the cap where it can."""
+  have = fmt_short_gib(gpu["memory_gib"], variant["peak_gpu_gib"])
   if gpu_memory_pending(variant, gpu):
-    return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}, until a reboot raises its memory limit",
+    return LocalError(f"the GPU addresses {have} GiB and the model needs {variant['peak_gpu_gib']:g}, until a reboot raises its memory limit",
                       short=REBOOT_FOR_GPU_MEMORY)
   hint = "; omarchy models use raises its memory limit" if variant["peak_gpu_gib"] <= gpu.get("max_memory_gib", gpu["memory_gib"]) else ""
-  return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}{hint}", short=GPU_TOO_SMALL)
+  return LocalError(f"the GPU addresses {have} GiB and the model needs {variant['peak_gpu_gib']:g}{hint}", short=GPU_TOO_SMALL)
 
 
 def raise_gpu_memory(variant, gpu, detach=False):
@@ -653,7 +664,8 @@ def raise_gpu_memory(variant, gpu, detach=False):
   if pending_pages_limit() >= pages:
     return
   if not shutil.which("limine-mkinitcpio"):
-    raise LocalError(f"The model needs {variant['peak_gpu_gib']:g} GiB of GPU-addressable memory and the kernel lets this GPU map {gpu['memory_gib']:.1f}. "
+    have = fmt_short_gib(gpu["memory_gib"], variant["peak_gpu_gib"])
+    raise LocalError(f"The model needs {variant['peak_gpu_gib']:g} GiB of GPU-addressable memory and the kernel lets this GPU map {have}. "
                      f"Add ttm.pages_limit={pages} to the kernel command line and reboot.")
   say(f"Raising the GPU memory limit to {limit_gib:.0f} GiB from the next boot, which rebuilds the boot image")
   argv = ["pkexec" if detach else "sudo", "/usr/bin/bash", "-c", GPU_MEMORY_SCRIPT, "omarchy-local-ai", GPU_MEMORY_DROP_IN, str(pages)]
@@ -1564,17 +1576,17 @@ def fits(variant, profile, gpu):
   # Judged by the most the GPU can be given: use raises a cap that's lower.
   ceiling = gpu.get("max_memory_gib", gpu["memory_gib"])
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > ceiling:
-    return False, f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {ceiling:.1f}"
+    return False, f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {fmt_short_gib(ceiling, variant['peak_gpu_gib'])}"
   if discrete_variant(variant) and not discrete_gpu(gpu):
     return False, f"sized for a discrete GPU's own {variant['peak_gpu_gib']:g} GiB of VRAM"
   uma = _uma_vram_gib(gpu)
   total_ram = profile["ram_gib"] + uma
   if variant["peak_ram_gib"] + RESERVE_GIB > total_ram:
-    return False, f"needs {variant['peak_ram_gib']:g} GiB RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {total_ram:.1f}"
+    return False, f"needs {variant['peak_ram_gib']:g} GiB RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {fmt_short_gib(total_ram, variant['peak_ram_gib'] + RESERVE_GIB)}"
   if uma > 0:
     host_ram = max(0, variant["peak_ram_gib"] - max(0, variant["peak_gpu_gib"]))
     if host_ram + RESERVE_GIB > profile["ram_gib"]:
-      return False, f"needs {host_ram:g} GiB host RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {profile['ram_gib']:.1f}"
+      return False, f"needs {host_ram:g} GiB host RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {fmt_short_gib(profile['ram_gib'], host_ram + RESERVE_GIB)}"
   return True, ""
 
 
@@ -1595,6 +1607,8 @@ def pick_variant(recipe, profile, gpu, ctx=None):
     variants = [v for v in variants if v.get("ctx") == ctx]
     if not variants:
       raise LocalError(f"No measured variant with ctx {ctx} (have: {', '.join(str(v['ctx']) for v in recipe.get('variant', []) if v.get('ctx')) or 'none'})")
+  if not discrete_gpu(gpu):
+    variants = [v for v in variants if not discrete_variant(v)] or variants
   reasons = []
   for variant in variants:
     ok, reason = fits(variant, profile, gpu)
@@ -3512,11 +3526,12 @@ def check_headroom(variant, gpu):
   if uma_free > 0 and available >= need and host_available < host_need:
     short = f"{NOT_ENOUGH_MEMORY} (needs {host_need:g} GiB host RAM)"
     headline = (f"Not enough free host RAM right now: the model needs {host_need:g} GiB host RAM "
-                f"outside UMA VRAM; {host_available:.1f} GiB host RAM is free.\n")
+                f"outside UMA VRAM; {fmt_short_gib(host_available, host_need)} GiB host RAM is free.\n")
   else:
     short = f"{NOT_ENOUGH_MEMORY} (needs {need:g} GiB)"
-    gpu_detail = (f" and {variant['peak_gpu_gib']:g} GiB GPU-addressable; {available:.1f} GiB RAM and {gpu_free:.1f} GiB GPU are free.\n"
-                  if variant["peak_gpu_gib"] > 0 else f"; {available:.1f} GiB RAM is free.\n")
+    ram_free = fmt_short_gib(available, need)
+    gpu_detail = (f" and {variant['peak_gpu_gib']:g} GiB GPU-addressable; {ram_free} GiB RAM and {fmt_short_gib(gpu_free, variant['peak_gpu_gib'])} GiB GPU are free.\n"
+                  if variant["peak_gpu_gib"] > 0 else f"; {ram_free} GiB RAM is free.\n")
     headline = f"Not enough free memory right now: the model needs {need:g} GiB RAM{gpu_detail}"
   raise LocalError(
     headline
@@ -3614,7 +3629,7 @@ def peer_headroom(peer, variant):
   need = variant["peak_ram_gib"] + RESERVE_GIB
   if available < need:
     raise LocalError(
-      f"Not enough free memory on the peer {node['host']}: rank 1 needs {variant['peak_ram_gib']:g} GiB plus {RESERVE_GIB} GiB, {available:.1f} GiB are free there.",
+      f"Not enough free memory on the peer {node['host']}: rank 1 needs {variant['peak_ram_gib']:g} GiB plus {RESERVE_GIB} GiB, {fmt_short_gib(available, need)} GiB are free there.",
       short=f"{NOT_ENOUGH_MEMORY} on {node['host']} (needs {need:g} GiB)",
     )
   # Rank 1 loads through CUDA too, so the peer's cache goes the same way, as best it can.
