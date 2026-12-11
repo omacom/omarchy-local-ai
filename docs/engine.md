@@ -87,12 +87,21 @@ rejected. `validate <catalog-dir>` checks the records and referenced evidence;
 class's recipes of that kind (`recipes` for text, else `images`, `videos`, `music` or `voice` in `best.toml`)
 in order; `use best` alone lists each kind's pick for this machine and sets nothing up. It checks that the runtime runs on the GPU and that the recipe fits, and
 chooses the largest fitting context, and at the same context the variant with the larger memory peak that fits.
-Fit goes by a card's size, so on a discrete GPU that something else shares, such as the desktop it drives, `use` then checks what the card can give: its free VRAM and what running local models hold. Where the chosen variant needs more, it sets up the next one at the same context that fits that room, and the manifest keeps it (`variant_for_room`) so the larger variant isn't offered as an update.
+On a discrete GPU that something else shares, such as the desktop it drives, `list` and `use` check
+what the card can give a new setup: free VRAM plus what local models would give back if stopped.
+A fresh text setup picks the largest measured context that fits unless you give it an exact `--ctx`.
+The manifest keeps the chosen context and remembers any smaller variant selected at that context
+(`variant_for_room`). For a named recipe, the engine chooses the GPU from hardware compatibility
+or your `--gpu` setting before it checks free VRAM. If no variant fits that card's room, `list`
+reports the shortfall and `use` stops before downloading. The panel recommends recipes that can be
+set up by name, and `use best` reports the GPU it selects for its recommendation.
+For a compatible recipe temporarily blocked by VRAM, `list --json` includes
+`setup_blocked_by_vram: true` and a `reason` so the panel can show why setup is unavailable.
 A GPU class is its family, except that the N1x (`nvidia-n1x`) shares the GB10's (`nvidia-gb10`): the same
 chip, so what either can run depends only on memory. Discrete NVIDIA GPUs are detected through `nvidia-smi` on non-unified platforms and report free VRAM from the driver; an AMD GPU with 4 GiB or more of VRAM is a discrete card, judged by its VRAM alone (what spills into GTT runs from system RAM, too slow to count), with free VRAM from sysfs and the VRAM a model holds from its processes' fdinfo. An Intel Arc card on xe (any xe device but integrated graphics at 00:02.0) is one too: xe gives its VRAM size and use only through its memory-region query (`DRM_XE_DEVICE_QUERY_MEM_REGIONS`), which needs no privilege, and a model's share from `drm-resident-vram0` in fdinfo. A variant whose `peak_ram_gib` is below its `peak_gpu_gib` is sized for a discrete card's own VRAM: unified GPUs, whose GPU memory is RAM, never pick it, and a discrete GPU prefers it at the same context; unified AMD iGPUs with fewer than 8 Compute Units (such as 2-CU display iGPUs like the Radeon 610M) are excluded. When a machine has multiple GPUs, pairs outrank single nodes and discrete GPUs outrank integrated ones regardless of GTT size. Measurements keep the family they ran on. `use <recipe>` supports `--ctx`, `--gpu`,
-`--seed`. Two questions decide which recipes a machine is offered (`list`'s `available`): whether
-the runtime's image works on the GPU (its `gpus`) and whether a variant fits the GPU's memory and
-RAM. A measurement on the machine's class is not needed; it gives the panel speeds to show, and
+`--seed`. A recipe is offered (`list`'s `available`) when the runtime's image works on the GPU (its `gpus`)
+and a variant fits the GPU's memory and RAM, including the discrete VRAM check for new setups.
+A measurement on the machine's class is not needed; it gives the panel speeds to show, and
 `best.toml`, kept by hand and only for measured classes, decides what is recommended. Admission
 also checks current free RAM and GPU memory and reserves 8 GiB for the desktop.
 An Intel GPU is integrated graphics on the `xe` kernel driver (Lunar Lake and newer), named by

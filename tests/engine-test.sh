@@ -335,10 +335,10 @@ full_variant = {"peak_ram_gib": 4, "peak_gpu_gib": 15}
 offload_variant = {"peak_ram_gib": 14, "peak_gpu_gib": 8, "args": ["--offload-to-cpu"]}
 shared_card = {"kind": "image", "variant": [full_variant, offload_variant]}
 card_profile = dict(big_card, gpus=[card_16])
-def roomy(recipe, variant, free_vram, held=0.0, gpu=card_16, profile=card_profile):
+def roomy(recipe, variant, free_vram, held=0.0, gpu=card_16, profile=card_profile, allow_shorter_ctx=False):
   with (patch.object(a, "free_memory", return_value=(40.0, free_vram)),
         patch.object(a, "local_held_vram_gib", return_value=held)):
-    return a.roomy_variant(recipe, variant, profile, gpu)
+    return a.roomy_variant(recipe, variant, profile, gpu, {}, allow_shorter_ctx=allow_shorter_ctx)[0]
 check("a card with room for the largest variant keeps it, counting what running models would free",
       a.pick_variant(shared_card, card_profile, card_16)[0] is full_variant
       and roomy(shared_card, full_variant, 15.2) is full_variant
@@ -346,13 +346,21 @@ check("a card with room for the largest variant keeps it, counting what running 
 check("a card whose desktop leaves less than the largest variant needs takes the next one that fits the room",
       roomy(shared_card, full_variant, 13.6) is offload_variant
       and roomy(shared_card, full_variant, 6.6, held=7.0) is offload_variant)
-check("the largest variant stays where no other fits the room, the RAM, or the same context",
-      roomy(shared_card, full_variant, 5.0) is full_variant
-      and roomy(shared_card, full_variant, 13.6, profile=dict(card_profile, ram_gib=16)) is full_variant
-      and roomy(text_both, text_both["variant"][1], 13.6) is text_both["variant"][1]
-      and roomy({"variant": [dict(full_variant, ctx=65536), dict(offload_variant, ctx=32768)]}, full_variant, 13.6) is full_variant)
+check("no variant is chosen where no other fits the room, the RAM, or the selected context",
+      roomy(shared_card, full_variant, 5.0) is None
+      and roomy(shared_card, full_variant, 13.6, profile=dict(card_profile, ram_gib=16)) is None
+      and roomy(text_both, text_both["variant"][1], 13.6) is None)
+text_contexts = [dict(full_variant, ctx=65536), dict(offload_variant, ctx=16384), dict(offload_variant, ctx=32768)]
+check("automatic text sizing prefers the largest fitting shorter context",
+      roomy({"variant": text_contexts}, text_contexts[0], 13.6, allow_shorter_ctx=True) is text_contexts[2])
+check("media setup preserves the selected context even if a shorter one fits",
+      roomy({"kind": "video", "variant": text_contexts}, text_contexts[0], 13.6, allow_shorter_ctx=True) is None)
 check("a unified GPU, whose desktop shares its RAM by design, is left alone",
       roomy(shared_card, full_variant, 13.6, gpu=found_amd[1], profile=apu_profile) is full_variant)
+with (patch.object(a, "free_memory", side_effect=[(40, 10), (40, 15.2)]),
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  check("VRAM is sampled again if a local model finishes stopping during the check",
+        a.roomy_variant(shared_card, full_variant, card_profile, card_16, {})[0] is full_variant)
 with (patch.object(a, "known_models", return_value=["running", "stopping", "idle"]),
       patch.object(a, "unit_props", side_effect=lambda rid, *_: {
         "running": {"ActiveState": "active", "ControlGroup": "/running"},
@@ -569,6 +577,205 @@ dgpu_cat = SimpleNamespace(
 dgpu_rows = a.recipe_listing(dgpu_cat, dgpu_profile)
 check("recipe_listing reports peak_gpu_gib and memory_kind=vram on a discrete GPU",
       len(dgpu_rows) == 1 and dgpu_rows[0]["memory_gib"] == 8 and dgpu_rows[0]["memory_kind"] == "vram", str(dgpu_rows))
+
+# The shipped Inkling setups on the discrete cards reported in #200 and Omarchy #21729.
+inkling_catalog = a.load_catalog()
+for card, rid, ctx, need, busy, free in (
+    (dict(card_16, family="amd-gfx1201"), "inkling-2-mini-llamacpp", 65536, 15, 13.6, 15.2),
+    (nv_cards[1], "inkling-2-mini-llamacpp-cuda", 131072, 23.3, 17.7, 23.5),
+):
+  simulated = dict(dgpu_profile, ram_gib=32, ram_class=32, gpus=[card])
+  short = f"Needs {need:g} GiB VRAM on {card['family']}, with {busy:g} GiB available for local models"
+  with (patch.object(a, "load_catalog", return_value=inkling_catalog),
+        patch.object(a, "machine_profile", return_value=simulated),
+        patch.object(a, "free_memory", return_value=(25, busy)) as memory,
+        patch.object(a, "local_held_vram_gib", return_value=0) as held,
+        patch.object(a, "raise_gpu_memory"),
+        patch.object(a, "_use_setup", return_value=0) as setup,
+        patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)) as control,
+        patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as spawn):
+    row = next(row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] == rid)
+    check(f"{card['family']} does not offer Inkling with too little VRAM",
+          not row["available"] and not row["best"] and row["reason"] == short)
+    check("a listing reads the selected GPU at most twice",
+          1 <= memory.call_count == held.call_count <= 2
+          and all(call.args[0] is card for call in memory.call_args_list + held.call_args_list))
+    raises(f"{card['family']} rejects a detached setup before spawning", lambda: a.cmd_use([rid, "--detach"]), short)
+    check("a rejected detached setup leaves no install record", not spawn.called and a.load_installing(rid) is None)
+    control.return_value.returncode = 0
+    check("a detached setup already under way keeps running even if room is now low",
+          a.cmd_use([rid, "--detach"]) == 0 and not spawn.called)
+    control.return_value.returncode = 3
+    raises(f"{card['family']} rejects a foreground setup before downloading", lambda: a.cmd_use([rid]), short)
+    check("a rejected foreground setup records the failure and never enters setup",
+          not setup.called and a.load_installing(rid)["error"] == short and a.load_model(rid) is None)
+    a.clear_installing(rid)
+    memory.return_value = (25, free)
+    row = next(row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] == rid)
+    check(f"{card['family']} offers Inkling once it has room", row["available"] and row["context"] == ctx)
+    check("enough free VRAM allows setup to be handed off", a.cmd_use([rid, "--detach"]) == 0 and spawn.called)
+    memory.return_value = (25, busy)
+    held.return_value = free - busy
+    check("reclaimable local-model VRAM allows the setup to proceed",
+          a.cmd_use([rid, "--gpu", card["family"]]) == 0
+          and setup.call_args.args[1]["peak_gpu_gib"] == need and setup.call_args.args[5] is card)
+    a.clear_installing(rid)
+
+# A setup without --ctx can use the largest measured context that fits what the desktop leaves.
+rtx5080 = dict(nv_cards[0], family="nvidia-rtx5080", memory_gib=16, max_memory_gib=16, vram_gib=16, vram_class=16)
+for card, rid, roomy_ctx, default_ctx, busy, free in (
+    (rtx5080, "inkling-2-mini-basalt-cuda-x86", 65536, 262144, 13.6, 15.2),
+    (nv_cards[1], "qwen4-35b-a3b-llamacpp-cuda-x86", 65536, 98304, 22.5, 23.5),
+):
+  simulated = dict(dgpu_profile, gpus=[card])
+  catalog = SimpleNamespace(root=inkling_catalog.root, runtimes=inkling_catalog.runtimes,
+                            recipes={rid: inkling_catalog.recipes[rid]}, best={"class": [
+      {"gpu": card["family"], "vram_class": card["vram_class"], "recipes": [rid]},
+  ]})
+  with (patch.object(a, "load_catalog", return_value=catalog),
+        patch.object(a, "machine_profile", return_value=simulated),
+        patch.object(a, "free_memory", return_value=(50, busy)) as memory,
+        patch.object(a, "local_held_vram_gib", return_value=0),
+        patch.object(a, "_use_setup", return_value=0) as setup,
+        patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+        patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as spawn):
+    row = a.recipe_listing(catalog, simulated)[0]
+    check(f"{rid} is offered and recommended at the smaller fitting context",
+          row["available"] and row["best"] and row["context"] == roomy_ctx)
+    check("a fresh foreground setup uses the smaller context on the same card",
+          a.cmd_use([rid]) == 0 and setup.call_args.args[1]["ctx"] == roomy_ctx and setup.call_args.args[5] is card)
+    a.clear_installing(rid)
+    raises("an explicit larger context fails rather than silently shrinking",
+           lambda: a.cmd_use([rid, "--ctx", str(default_ctx)]), f"with {busy:g} GiB available")
+    a.clear_installing(rid)
+    raises("an explicit zero context is invalid", lambda: a.cmd_use([rid, "--ctx", "0"]), "No measured variant with ctx 0")
+    memory.side_effect = [(50, busy), (50, busy), (50, free)]
+    check("foreground best retries the largest context when VRAM recovers before setup",
+          a.cmd_use(["best", "text"]) == 0 and setup.call_args.args[1]["ctx"] == default_ctx)
+    memory.side_effect = None
+    a.clear_installing(rid)
+    memory.return_value = (50, free)
+    check("a detached setup pins its GPU without turning an automatic context into --ctx",
+          a.cmd_use([rid, "--detach"]) == 0 and spawn.call_args.args[0][-4:] == ["use", rid, "--gpu", card["family"]])
+    memory.return_value = (50, busy)
+    check("the detached worker can pick a smaller context if room drops before setup",
+          a.cmd_use(spawn.call_args.args[0][-3:]) == 0 and setup.call_args.args[1]["ctx"] == roomy_ctx
+          and setup.call_args.args[5] is card)
+    a.clear_installing(rid)
+
+rtx4090 = nv_cards[1]
+qwen = "qwen4-35b-a3b-llamacpp-cuda-x86"
+qwen_recipe = inkling_catalog.recipes[qwen]
+qwen_catalog = SimpleNamespace(root=inkling_catalog.root, runtimes=inkling_catalog.runtimes, best={"class": []},
+                               recipes={
+                                   qwen: qwen_recipe,
+                                   "duplicate": dict(qwen_recipe),
+                                   "wrong-platform": dict(qwen_recipe, name="Incompatible", runtime="missing"),
+                               })
+with (patch.object(a, "free_memory", return_value=(50, 22.29)) as memory,
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  simulated = dict(dgpu_profile, gpus=[rtx4090])
+  rows = {row["id"]: row for row in a.recipe_listing(qwen_catalog, simulated)}
+  blocked = [row for row in rows.values() if row.get("setup_blocked_by_vram")]
+  check("a 4090 below the smaller Qwen variant shows one disabled build with its VRAM reason",
+        len(blocked) == 1 and not blocked[0]["available"] and "Needs 22.4 GiB VRAM" in blocked[0]["reason"]
+        and "22.29 GiB available" in blocked[0]["reason"]
+        and not rows["wrong-platform"].get("setup_blocked_by_vram"))
+  memory.return_value = (50, 22.4)
+  rows = a.recipe_listing(qwen_catalog, simulated)
+  check("a build that can be set up wins without leaving a disabled duplicate",
+        sum(row["available"] for row in rows) == 1
+        and next(row for row in rows if row["available"])["context"] == 65536
+        and not any(row.get("setup_blocked_by_vram") for row in rows))
+
+with (patch.object(a, "free_memory", return_value=(100, 9.5)) as memory,
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  rtx5090_laptop = dict(rtx4090, family="nvidia-rtx5090-laptop", compute_cap="12.0")
+  simulated = dict(dgpu_profile, ram_gib=128, ram_class=128, gpus=[rtx5090_laptop])
+  basalt = "inkling-2-mini-basalt-cuda-x86"
+  builds = {"inkling-2-mini-llamacpp-cuda", basalt}
+  rows = [row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] in builds]
+  check("the blocked build that needs the least additional VRAM represents the model",
+        [row["id"] for row in rows if row.get("setup_blocked_by_vram")] == [basalt]
+        and "Needs 10.5 GiB VRAM" in next(row for row in rows if row["id"] == basalt)["reason"])
+  memory.return_value = (100, 10.5)
+  rows = [row for row in a.recipe_listing(inkling_catalog, simulated) if row["id"] in builds]
+  check("the same build becomes available at the advertised VRAM threshold",
+        [row["id"] for row in rows if row["available"]] == [basalt]
+        and not any(row.get("setup_blocked_by_vram") for row in rows))
+
+rx9070 = dict(card_16, family="amd-gfx1201")
+mixed_amd = dict(dgpu_profile, gpus=[igpu_big_gtt, rx9070])
+rid = "inkling-2-mini-llamacpp"
+mixed_catalog = SimpleNamespace(root=inkling_catalog.root, runtimes=inkling_catalog.runtimes,
+                                recipes={rid: inkling_catalog.recipes[rid]}, best={"class": []})
+with (patch.object(a, "load_catalog", return_value=mixed_catalog),
+      patch.object(a, "machine_profile", return_value=mixed_amd),
+      patch.object(a, "free_memory", return_value=(50, 13.6)),
+      patch.object(a, "local_held_vram_gib", return_value=0),
+      patch.object(a, "raise_gpu_memory"),
+      patch.object(a, "_use_setup", return_value=0) as setup,
+      patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as spawn):
+  row = a.recipe_listing(mixed_catalog, mixed_amd)[0]
+  short = "Needs 15 GiB VRAM on amd-gfx1201"
+  check("a busy discrete card keeps its VRAM shortfall in the listing even with a larger APU",
+        not row["available"] and short in row["reason"])
+  raises("fresh foreground setup does not switch a busy discrete card to the APU", lambda: a.cmd_use([rid]), short)
+  a.clear_installing(rid)
+  raises("fresh detached setup does not switch a busy discrete card to the APU", lambda: a.cmd_use([rid, "--detach"]), short)
+  check("the VRAM gate rejects both implicit setups before downloads or spawning", not setup.called and not spawn.called)
+  check("an explicit APU still works", a.cmd_use([rid, "--gpu", igpu_big_gtt["family"]]) == 0
+        and setup.call_args.args[5] is igpu_big_gtt and setup.call_args.args[1]["ctx"] == 262144)
+  a.clear_installing(rid)
+
+primary_cuda = dict(nv_cards[1], family="nvidia-rtx5090", memory_gib=32, vram_gib=32, vram_class=32, compute_cap="12.0")
+secondary_cuda = dict(nv_cards[1], family="nvidia-rtx5090-laptop", compute_cap="12.0")
+dual_cuda = dict(dgpu_profile, gpus=[primary_cuda, secondary_cuda])
+# Keep both cards' recommendations fixed as best.toml's ranking changes.
+rid = "inkling-2-mini-llamacpp-cuda"
+alt_rid = "secondary-only"
+dual_catalog = SimpleNamespace(
+    root=inkling_catalog.root,
+    recipes={rid: inkling_catalog.recipes[rid],
+             alt_rid: dict(inkling_catalog.recipes[rid], name="Secondary only", runtime=alt_rid)},
+    runtimes=dict(inkling_catalog.runtimes, **{
+        alt_rid: dict(inkling_catalog.runtimes[inkling_catalog.recipes[rid]["runtime"]], gpus=[secondary_cuda["family"]]),
+    }),
+    best={"class": [
+        {"gpu": primary_cuda["family"], "vram_class": primary_cuda["vram_class"], "recipes": [rid]},
+        {"gpu": secondary_cuda["family"], "vram_class": secondary_cuda["vram_class"], "recipes": [rid, alt_rid]},
+    ]})
+with (patch.object(a, "load_catalog", return_value=dual_catalog),
+      patch.object(a, "machine_profile", return_value=dual_cuda),
+      patch.object(a, "free_memory", side_effect=lambda gpu: (25, 20 if gpu is primary_cuda else 23.5)) as memory,
+      patch.object(a, "local_held_vram_gib", return_value=0),
+      patch.object(a, "_use_setup", return_value=0) as setup,
+      patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as spawn):
+  rows = {row["id"]: row for row in a.recipe_listing(dual_catalog, dual_cuda)}
+  short = "Needs 23.3 GiB VRAM on nvidia-rtx5090, with 20 GiB available"
+  check("the named CUDA build reports its selected card's shortfall",
+        not rows[rid]["available"] and rows[rid]["reason"].startswith(short))
+  check("listing and status recommend a recipe that works when requested by name",
+        rows[alt_rid]["available"] and rows[alt_rid]["best"] and a.status_record(dual_catalog, dual_cuda)["best"] == alt_rid)
+  raises("bare use keeps the selected card when another card has room", lambda: a.cmd_use([rid]), short)
+  a.clear_installing(rid)
+  check("use best --detach passes the idle GPU to the worker",
+        a.cmd_use(["best", "text", "--detach"]) == 0 and spawn.call_args.args[0][-2:] == ["--gpu", secondary_cuda["family"]])
+  a.clear_installing(rid)
+  raises("an explicit busy GPU doesn't fall back to another card", lambda: a.cmd_use([rid, "--gpu", primary_cuda["family"]]), short)
+  a.clear_installing(rid)
+  same_family = dict(dual_cuda, gpus=[primary_cuda, dict(secondary_cuda, family=primary_cuda["family"])])
+  with patch.object(a, "machine_profile", return_value=same_family):
+    raises("best cannot hand off an idle same-family GPU that --gpu cannot select",
+           lambda: a.cmd_use(["best", "text", "--detach"]), short)
+  secondary_catalog = SimpleNamespace(**{**vars(dual_catalog), "best": {"class": dual_catalog.best["class"][1:]}})
+  memory.side_effect = lambda gpu: (25, 31.5 if gpu is primary_cuda else 23.5)
+  rows = {row["id"]: row for row in a.recipe_listing(secondary_catalog, dual_cuda)}
+  check("a recommendation from another class stays visible when the named GPU has room",
+        rows[rid]["available"] and rows[rid]["best"] and a.status_record(secondary_catalog, dual_cuda)["best"] == rid)
+
 with patch.object(a, "_nvidia_smi", return_value=["16384"]), patch.object(a, "meminfo", return_value={"MemTotal": 128 * 2**30, "MemAvailable": 100 * 2**30}):
   dgpu_status = a.status_record(dgpu_cat, dgpu_profile)
 check("status_record reports vram_total_gib, vram_free_gib and vram_device on a discrete NVIDIA GPU",
@@ -2100,14 +2307,16 @@ check("removing a model with a cancelled background update drops its pull temp d
 
 # --detach hands the setup to a transient user unit and returns.
 a.clear_installing(rid)
+detached_gpu = a.cpu_device(profile)
+detached_variant = {"peak_gpu_gib": 0}
 with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
-  check("a detached setup returns at once", a.detach_use(rid, SimpleNamespace(ctx=8192, gpu=None, seed=None), cat.recipes[rid]) == 0)
+  check("a detached setup returns at once", a.detach_use(rid, SimpleNamespace(target="best", ctx=8192, gpu=None, seed=None), cat, profile, detached_gpu, detached_variant) == 0)
   argv = run.call_args.args[0]
 check("a detached setup runs use in its own user unit", argv[:3] == ["systemd-run", "--user", "--collect"] and f"--unit={a.install_unit(rid)}" in argv and argv[-4:-2] == ["use", rid] and argv[-2:] == ["--ctx", "8192"], " ".join(argv))
 check("a detached setup is listed before its unit starts", a.load_installing(rid)["phase"] == "waiting")
 a.clear_installing(rid)
 with patch.dict(os.environ, {"HF_TOKEN": "hf_secret_value", "OMARCHY_LOCAL_AI_CATALOG": "relative/catalog"}), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)), patch.object(a, "load_model", return_value=None), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
-  a.detach_use(rid, SimpleNamespace(ctx=None, gpu=None, seed=None), cat.recipes[rid])
+  a.detach_use(rid, SimpleNamespace(target="best", ctx=None, gpu=None, seed=None), cat, profile, detached_gpu, detached_variant)
   argv, env = run.call_args.args[0], run.call_args.kwargs["env"]
 check("a detached setup never puts the token on a command line", not any("hf_secret_value" in arg for arg in argv) and "--setenv=HF_TOKEN" in argv and env["HF_TOKEN"] == "hf_secret_value")
 check("a detached setup gets the catalog as an absolute path", env["OMARCHY_LOCAL_AI_CATALOG"] == os.path.abspath("relative/catalog"))
@@ -3150,6 +3359,16 @@ check("resolve_best falls back to cpu voice model when a GPU class lists no voic
 voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only_profile)}
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
+
+voice_cat.recipes["voice-dgpu"] = dict(dgpu_cat.recipes["music-dgpu"], kind="voice")
+voice_cat.runtimes.update(dgpu_cat.runtimes)
+voice_cat.best["class"].append({"gpu": nv_cards[1]["family"], "vram_class": 24, "voice": ["voice-dgpu"]})
+voice_profile = dict(dgpu_profile, ram_class=32)
+with (patch.object(a, "free_memory", return_value=(25, 7)),
+      patch.object(a, "local_held_vram_gib", return_value=0)):
+  voice_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, voice_profile)}
+  check("a CPU recommendation takes over when the GPU recipe is short on VRAM",
+        not voice_rows["voice-dgpu"]["available"] and voice_rows["parakeet-kokoro-voice"]["best"], repr(voice_rows))
 
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
