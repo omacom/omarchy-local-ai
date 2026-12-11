@@ -153,6 +153,14 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
+# Qualcomm SM8550 / QCS8550 (Adreno 740 Turnip Vulkan, 15.14 GiB LPDDR5X, 11.36 GiB Turnip heap):
+# Qwen4 35B-A3B UD-IQ1_S fits 24+ GB unified machines, while Gemma 4 E4B Q4_K_M fits 16 GB
+# handhelds inside omarchy-local-ai's 8 GiB desktop reserve at 32K context.
+[[class]]
+gpu = "qualcomm-adreno-740"
+ram_class = 32
+recipes = ["qwen4-35b-a3b-llamacpp-turnip", "gemma-4-e4b-llamacpp-turnip"]
+
 # Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
 # Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
 # default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.

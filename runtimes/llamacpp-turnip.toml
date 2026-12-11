@@ -1,0 +1,26 @@
+# llama.cpp's llama-server (v1.1.1, official upstream release with Qwen4, Inkling 2 Mini and
+# DFlash2 speculative decoding, no patches), built for Qualcomm Adreno ARM64 GPUs from
+# images/llamacpp-turnip with Mesa 26.3.1 Turnip (vulkan-freedreno) and Arm KleidiAI.
+# WIP: pins the locally built Portal digest until omacom/omarchy-local-ai#232 merges and publishes
+# ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip@sha256:...
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip@sha256:5b1a38b341bfabe6286fe4a23df31fcdefef4e4da967f335f0bae57504e62d6c"
+tier = "third-party"
+review = "reviews/llamacpp-turnip-5b1a38b341bf.toml"
+port = 8080
+command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all", "--device", "Vulkan0"]
+# Healthy once the model has loaded: /health answers 503 until then.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
+# Its image carries Mesa's Turnip (freedreno) ICD, so it runs on Qualcomm Adreno GPUs.
+gpus = ["qualcomm"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+draft = { arg = "--model-draft" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { env = "LLAMA_API_KEY" }
+temperature = { arg = "--temp" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

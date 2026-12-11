@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip@sha256:5b1a38b341bfabe6286fe4a23df31fcdefef4e4da967f335f0bae57504e62d6c"
+publisher = "WIP local ARM64 build from TechLuddite/omarchy-local-ai feat/llamacpp-turnip-image (omacom/omarchy-local-ai#232); re-pin and re-review once Omacom publishes ghcr.io/omacom/omarchy-local-ai/llamacpp-turnip"
+reviewer = "TechLuddite"
+date = "2026-12-08"
+version = "llama.cpp v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0), staged onto scratch with Fedora Rawhide Mesa 26.3.1 Turnip (vulkan-freedreno) and KleidiAI"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp-turnip/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT (the LICENSE at 1579b025 hashes as above); ggml is MIT; third-party and Fedora package licenses ship under /usr/share/licenses",
+  "build: images/llamacpp-turnip/Containerfile builds ggml-org/llama.cpp at commit 1579b02545274244eb159d204218d8dfab37baf0 with no patches on Fedora Rawhide arm64 (-DGGML_VULKAN=ON -DGGML_CPU_KLEIDIAI=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DLLAMA_OPENSSL=OFF) and stages stripped llama-server, all eight ARMv8/v9 libggml-cpu-*.so variants, libggml-vulkan.so, Mesa 26.3.1 Turnip (libvulkan_freedreno.so and freedreno_icd.aarch64.json), vulkan-loader, curl, busybox and exact shared libs onto scratch (113 MB uncompressed)",
+  "behavior: loads the model from the local path given as an argument; carries no weights; runs with --offline, --no-webui and --device Vulkan0; reserves download, tool, agent, MCP, RPC and web UI flags; built without OpenSSL",
+  "acceptance (2026-12-08): built and verified live on an AYN Odin 2 Portal (Qualcomm SM8550, Adreno 740, mainline Linux 7.4-rc4, host Mesa 26.3.1, rootless Podman 6.2.1 + crun 1.31) under read-only root, --tmpfs /tmp, --cap-drop ALL, --security-opt no-new-privileges and /dev/dri/renderD128: enumerates Vulkan0 Turnip Adreno 740 (11630 MiB), rejects requests without/wrong key (401) and serves with LLAMA_API_KEY (200), generates coherent completions with Qwen3.5-4B-Q4_0, LFM2.5-8B-A1B-Q4_0 (15.46 tok/s) and Qwen4-35B-A3B-UD-IQ1_S (--lazy-mode on, 32K ctx, 5.55 tok/s), exits cleanly on SIGTERM (236 to 721 ms), and triggers zero Adreno GPU hangs or faults in dmesg",
+]

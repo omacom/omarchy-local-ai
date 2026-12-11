@@ -28,6 +28,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -134,14 +135,24 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
-# Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
-# (half of RAM unless raised) caps what the driver may map of it.
+VENDORS = ("amd", "intel", "nvidia", "qualcomm")
+# Mesa's default Turnip unified heap heuristic is 75% of RAM above 4 GiB (an estimate for
+# supported Adreno hardware; Turnip can also cap further by GPU VA size or heap config). On
+# Intel, the kernel's ttm.pages_limit (half of RAM unless raised) caps what the driver may map.
 INTEL_MEMORY_SHARE = 0.75
+QUALCOMM_MEMORY_SHARE = 0.75
 # NVIDIA platforms whose GPU shares the system's memory. The N1x is the GB10's GPU in a
 # laptop: it keeps its own family name so a measurement records which machine it came from,
 # but it runs what a GB10 with the same memory runs.
 NVIDIA_UNIFIED_FAMILIES = {"aarch64-gb10": "nvidia-gb10", "aarch64-n1x": "nvidia-n1x"}
+# Qualcomm SoCs with unified memory, matched by Linux device-tree compatible string so different
+# Adreno generations stay distinct across both UEFI Snapdragon laptops (aarch64-qualcomm) and
+# non-UEFI device-tree Snapdragon handhelds/boards (aarch64).
+QUALCOMM_SOC_FAMILIES = {
+  "qcom,glymur": "qualcomm-x2-elite",
+  "qcom,sm8550": "qualcomm-adreno-740",
+  "qcom,qcs8550": "qualcomm-adreno-740",
+}
 # Families that share recipes, qualification and recommendations: only memory sets them apart.
 GPU_CLASSES = {"nvidia-n1x": "nvidia-gb10"}
 
@@ -547,6 +558,53 @@ def nvidia_gpus():
   return gpus
 
 
+def qualcomm_gpus(platform, ram_gib, compatible_path="/proc/device-tree/compatible", drm_root="/sys/class/drm", dev_root="/dev/dri"):
+  """Unified Qualcomm Adreno GPU exposed through msm/msm_dpu DRM and Mesa Turnip.
+
+  Accepts both aarch64-qualcomm (UEFI Snapdragon laptops) and plain aarch64 (non-UEFI
+  device-tree Snapdragon handhelds and boards, per omacom/omarchy#17977). Requires both a
+  known device-tree compatible token and a present msm/msm_dpu DRM character device."""
+  if platform not in ("aarch64", "aarch64-qualcomm"):
+    return []
+  try:
+    with open(compatible_path, "rb") as handle:
+      tokens = [tok.decode("ascii", "ignore") for tok in handle.read().split(b"\x00") if tok]
+  except OSError:
+    return []
+  family = next((QUALCOMM_SOC_FAMILIES[tok] for tok in tokens if tok in QUALCOMM_SOC_FAMILIES), None)
+  if not family:
+    return []
+  render_node = ""
+  try:
+    renders = sorted(name for name in os.listdir(drm_root) if name.startswith("renderD"))
+  except OSError:
+    renders = []
+  for render in renders:
+    driver = os.path.basename(os.path.realpath(os.path.join(drm_root, render, "device", "driver")))
+    if driver in ("msm", "msm_dpu"):
+      candidate = os.path.join(dev_root, render)
+      try:
+        if stat.S_ISCHR(os.stat(candidate).st_mode):
+          render_node = f"/dev/dri/{render}"
+          break
+      except OSError:
+        continue
+  if not render_node:
+    return []
+  memory = round(ram_gib * QUALCOMM_MEMORY_SHARE, 2)
+  return [{
+    "vendor": "qualcomm",
+    "family": family,
+    "render_node": render_node,
+    "vram_gib": 0,
+    "gtt_gib": 0,
+    "unified": True,
+    "memory_gib": memory,
+    "max_memory_gib": memory,
+    "sysfs": "",
+  }]
+
+
 def gpu_rank(gpu):
   """Ordering key for GPU selection: pairs outrank single nodes, discrete GPUs outrank
   integrated ones (whose GTT share of system RAM can exceed a card's VRAM), and larger
@@ -687,6 +745,7 @@ def machine_profile():
     gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": ""})
   else:
     gpus.extend(nvidia_gpus())
+  gpus.extend(qualcomm_gpus(platform, ram))
   uma_vram = sum(_uma_vram_gib(gpu) for gpu in gpus)
   profile = {"platform": platform, "ram_gib": round(ram, 2), "ram_class": ram_class(ram + uma_vram), "gpus": gpus}
   pair = cached_pair(profile)
@@ -1016,7 +1075,7 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor in ("intel", "qualcomm") and "kfd" in devices):
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]

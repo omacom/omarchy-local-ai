@@ -1,0 +1,47 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-turnip"
+vendor = "qwen"
+architecture = "moe"
+input = ["text"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "qualcomm-adreno-740"
+measured = "measurements/qwen4-35b-a3b-llamacpp-turnip-adreno-740.toml"
+
+# Unsloth's Dynamic v3.1 UD-IQ1_S build of Qwen4-35B-A3B (9.08 GiB active weights + 10.73 GiB
+# IQ4_NL Engram n-gram table). With --lazy-mode on, the Engram table stays lazily mapped from
+# storage while active experts and attention run on Adreno 740 Turnip Vulkan, fitting inside a
+# 16 GB Qualcomm device's ~11.36 GiB Turnip heap beside the desktop.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
+  "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
+]
+model = "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf"
+
+# For 16 GB Qualcomm unified-memory devices: measured on an AYN Odin 2 Portal (SM8550, 15.14 GiB
+# LPDDR5X, 11.36 GiB Turnip Vulkan heap) with q8_0 KV cache and --lazy-mode on at 32K context:
+# ~9.3 GiB model footprint (~9.4 GiB shared GPU heap, 12.51 GiB total used beside the desktop,
+# 2.99 GiB available).
+[[variant]]
+ctx = 32768
+peak_ram_gib = 10
+peak_gpu_gib = 10
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# One slot with Flash Attention, lazy-mapped Engram tables (--lazy-mode on), and q8_0 KV cache.
+# Embedded MTP speculative decoding is omitted on Adreno 740 because multi-token verification
+# loads extra routed experts per step and lowers decode speed on bandwidth-limited ARM64.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "512", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
