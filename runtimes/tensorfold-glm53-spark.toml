@@ -1,0 +1,24 @@
+# GLM-5.3-Flash on one DGX Spark: upstream TensorFold (ashhart/TensorFold at 81de26f6, tensorfold-native 1.3.0) with
+# MiaAI-Lab's GLM-5.3-Flash-Single-DGX-Spark patches (58, at 6b32fca8), unpacked onto debian:trixie-slim by
+# images/tensorfold-glm53-spark. Configured by `tensorfold-native serve` arguments, with the model directory bare and
+# the key in TENSORFOLD_API_KEY. The image sets MiaAI-Lab's single-Spark serving environment (config.sh's TP=1
+# defaults), including a 6.5 GiB reserve.
+image = "localhost/tensorfold-glm53-spark@sha256:31ff5a2c5dd39e0548d0f90ab83e1aaa943c3be9adb609fef06eb96945b6a189"
+tier = "third-party"
+review = "reviews/tensorfold-glm53-spark-31ff5a2c5dd3.toml"
+port = 8888
+command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check", "--chat-template", "/opt/omarchy/chat_template.jinja"]
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", tmpfs = "/tmp" }
+# Its CUDA kernels are built for the GB10's sm_121 (the N1x shares its class).
+gpus = ["nvidia-gb10"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--vision-urls", "--chat-template", "--drafter", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "TENSORFOLD_MEMORY_RESERVE_GIB", "HF_HUB_OFFLINE", "HF_TOKEN"]
+
+[inputs]
+model = { positional = true }
+ctx = { arg = "--context" }
+alias = { arg = "--name" }
+key = { env = "TENSORFOLD_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

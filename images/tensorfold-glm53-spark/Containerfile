@@ -1,0 +1,277 @@
+# TensorFold native (Zig) CUDA server for GLM-5.3-Flash EXL3 on one NVIDIA DGX Spark (GB10, sm_121, aarch64).
+#
+# One rank on one Spark (TF_GLM_WORLD=1): no ConnectX-7 link, so no rdma-core or ibverbs. The engine still opens
+# libnccl at world 1 for its one-rank communicator, so NCCL stays.
+#
+# Built with CUDA 13.3's nvcc and Zig 0.17.0, then unpacked onto debian:trixie-slim with only the runtime libraries
+# the server dlopens (libcublasLt 13 and libnccl 2, pinned by SHA-256 from NVIDIA's debian13/sbsa packages, plus
+# libturbojpeg and libwebpdecoder). No CUDA runtime/toolkit bloat.
+#
+#   podman build --format docker -t tensorfold-glm53-spark images/tensorfold-glm53-spark   (on an aarch64 machine)
+
+ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# nvidia/cuda:13.3.1-devel-ubuntu24.04 for arm64
+ARG CUDA_DEVEL=docker.io/nvidia/cuda@sha256:afc92f9727f96346f2912934f11e5a43aa0581aca4a826bd5c8fd4ab6b152bcc
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Toolchain: CUDA devel (nvcc 13.3, g++ 13 as nvcc's host compiler) plus git/curl/xz-utils and Zig.
+FROM ${CUDA_DEVEL} AS toolchain
+ARG ZIG_VERSION=0.17.0
+ARG ZIG_SHA256=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
+ARG ZIG_ARCH=aarch64
+ARG ZIG_URL=https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_ARCH}-linux-${ZIG_VERSION}.tar.xz
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+RUN test -n "${ZIG_SHA256}" || { echo "ZIG_SHA256 build arg is required" >&2; exit 1; } \
+ && curl -fsSL --retry 3 -o /tmp/zig.tar.xz "${ZIG_URL}" \
+ && echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - \
+ && mkdir -p /opt/zig \
+ && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
+ && rm /tmp/zig.tar.xz \
+ && ln -s /opt/zig/zig /usr/local/bin/zig \
+ && test "$(zig version)" = "${ZIG_VERSION}"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Pinned image decoders for --vision: built on Debian trixie-slim so their libc matches the runtime stage.
+FROM ${DEBIAN} AS codecs
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG JPEG_TURBO_VERSION=3.1.4.1
+ARG JPEG_TURBO_SHA256=ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022
+ARG WEBP_VERSION=1.6.0
+ARG WEBP_SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+WORKDIR /build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl cmake gcc libc6-dev make \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 -o jpeg.tar.gz \
+      "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${JPEG_TURBO_VERSION}/libjpeg-turbo-${JPEG_TURBO_VERSION}.tar.gz" \
+ && echo "${JPEG_TURBO_SHA256}  jpeg.tar.gz" | sha256sum -c - \
+ && mkdir jpeg && tar -xzf jpeg.tar.gz -C jpeg --strip-components=1 \
+ && cmake -S jpeg -B jpeg/out -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/codecs -DCMAKE_INSTALL_LIBDIR=lib \
+      -DENABLE_SHARED=ON -DENABLE_STATIC=OFF -DWITH_TURBOJPEG=ON -DWITH_JAVA=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF \
+ && cmake --build jpeg/out -j"$(nproc)" --target turbojpeg \
+ && install -D -m 0755 "$(readlink -f jpeg/out/libturbojpeg.so.0)" /codecs/lib/libturbojpeg.so.0 \
+ && install -D -m 0644 jpeg/LICENSE.md /codecs/LICENSES/libjpeg-turbo-LICENSE.md \
+ && install -D -m 0644 jpeg/README.ijg /codecs/LICENSES/libjpeg-turbo-README.ijg
+RUN curl -fsSL --retry 3 -o webp.tar.gz \
+      "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${WEBP_VERSION}.tar.gz" \
+ && echo "${WEBP_SHA256}  webp.tar.gz" | sha256sum -c - \
+ && mkdir webp && tar -xzf webp.tar.gz -C webp --strip-components=1 \
+ && cmake -S webp -B webp/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+      -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF \
+      -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
+      -DWEBP_BUILD_EXTRAS=OFF -DWEBP_BUILD_LIBWEBPMUX=OFF \
+ && cmake --build webp/out -j"$(nproc)" --target webpdecoder \
+ && install -D -m 0755 "$(readlink -f webp/out/libwebpdecoder.so.3)" /codecs/lib/libwebpdecoder.so.3 \
+ && install -D -m 0644 webp/COPYING /codecs/LICENSES/libwebp-COPYING \
+ && install -D -m 0644 webp/PATENTS /codecs/LICENSES/libwebp-PATENTS \
+ && ldd /codecs/lib/libturbojpeg.so.0 /codecs/lib/libwebpdecoder.so.3
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Runtime CUDA libraries: only libcublasLt.so.13 and libnccl.so.2, pinned by SHA-256 from NVIDIA's debian13/sbsa repo.
+FROM ${DEBIAN} AS cublas
+ARG CUBLAS_DEB=libcublas-13-4_13.8.0.4-1_arm64.deb
+ARG CUBLAS_SHA256=f4ae349c93e30bee37e2a667f5c98336ccb3bfae27c90b6a4b1228b5141f44aa
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSLo "/tmp/${CUBLAS_DEB}" "https://developer.download.nvidia.com/compute/cuda/repos/debian13/sbsa/${CUBLAS_DEB}" && \
+    echo "${CUBLAS_SHA256}  /tmp/${CUBLAS_DEB}" | sha256sum -c - && \
+    dpkg-deb -x "/tmp/${CUBLAS_DEB}" /tmp/cublas && \
+    mkdir -p /opt/cuda/lib && \
+    cp -a /tmp/cublas/usr/local/cuda-*/targets/*/lib/libcublasLt.so.13* /opt/cuda/lib/ && \
+    cp /tmp/cublas/usr/share/doc/libcublas-13-4/copyright /opt/cuda/NVIDIA-CUDA-EULA.txt && \
+    rm -rf "/tmp/${CUBLAS_DEB}" /tmp/cublas
+
+FROM ${DEBIAN} AS nccl
+ARG NCCL_DEB=libnccl2_2.30.7-1+cuda13.3_arm64.deb
+ARG NCCL_SHA256=4b7d0e71ecacbdc9fa7a153dd7b7a03eba65b3a8f5e6b79e199faed4d27af3e1
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    curl -fsSLo "/tmp/${NCCL_DEB}" "https://developer.download.nvidia.com/compute/cuda/repos/debian13/sbsa/${NCCL_DEB}" && \
+    echo "${NCCL_SHA256}  /tmp/${NCCL_DEB}" | sha256sum -c - && \
+    dpkg-deb -x "/tmp/${NCCL_DEB}" /tmp/nccl && \
+    mkdir -p /opt/nccl/lib && \
+    cp -a /tmp/nccl/usr/lib/*/libnccl.so.2* /opt/nccl/lib/ && \
+    cp /tmp/nccl/usr/share/doc/libnccl2/copyright /opt/nccl/NCCL-LICENSE.txt && \
+    rm -rf "/tmp/${NCCL_DEB}" /tmp/nccl
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Engine build: TensorFold at TF_REF, patches/engine/*.patch applied in filename order, kernels for SM only.
+FROM toolchain AS build
+ARG XGRAMMAR_REPO=https://github.com/mlc-ai/xgrammar.git
+ARG XGRAMMAR_TAG=v0.2.8
+ARG XGRAMMAR_COMMIT=97787376faee5ed8466cfad57c99855e4ce2f6aa
+RUN git clone -q --depth 1 --branch "${XGRAMMAR_TAG}" --recurse-submodules "${XGRAMMAR_REPO}" /src/xgrammar \
+ && test "$(git -C /src/xgrammar rev-parse HEAD)" = "${XGRAMMAR_COMMIT}" \
+ && test "$(git -C /src/xgrammar describe --tags --exact-match)" = "${XGRAMMAR_TAG}"
+
+ARG TF_REPO=https://github.com/ashhart/TensorFold.git
+ARG TF_REF=81de26f649677aa72ae0034d4af6e010cd947038
+WORKDIR /src/tensorfold
+RUN test -n "${TF_REF}" || { echo "TF_REF build arg is required" >&2; exit 1; } \
+ && git init -q . \
+ && git remote add origin "${TF_REPO}" \
+ && git fetch -q --depth 1 origin "${TF_REF}" \
+ && git checkout -q --detach FETCH_HEAD \
+ && commit="$(git rev-parse HEAD)" \
+ && if [[ "${TF_REF}" =~ ^[0-9a-f]{40}$ ]] && [[ "${commit}" != "${TF_REF}" ]]; then \
+      echo "fetched ${commit}, expected ${TF_REF}" >&2; exit 1; fi \
+ && echo "TensorFold ${TF_REPO} ${TF_REF} -> ${commit}"
+
+# MiaAI-Lab's single-Spark recipe: its engine patches and chat template.
+ARG RECIPE_REPO=https://github.com/MiaAI-Lab/GLM-5.3-Flash-Single-DGX-Spark.git
+ARG RECIPE_REF=6b32fca881327d7c3cf2a1a3b8400109429b5ddf
+COPY effort-line.patch /opt/effort-line.patch
+RUN git init -q /src/recipe && cd /src/recipe && git remote add origin "${RECIPE_REPO}" \
+ && git fetch -q --depth 1 origin "${RECIPE_REF}" && git checkout -q --detach FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "${RECIPE_REF}" \
+ && git apply /opt/effort-line.patch \
+ && install -D -m 0644 templates/glm-5.3-flash-vision.jinja /opt/omarchy/chat_template.jinja \
+ && mkdir -p /opt/tf-patches /opt/recipe-licenses && cp -r patches/engine /opt/tf-patches/ \
+ && for f in LICENSE NOTICE.md CREDITS.md; do if [ -e "$f" ]; then cp "$f" /opt/recipe-licenses/; fi; done \
+ && rm -rf /src/recipe
+RUN shopt -s nullglob \
+ && patches=(/opt/tf-patches/engine/*.patch) \
+ && for p in "${patches[@]}"; do \
+      echo "apply ${p##*/}"; git apply --check "${p}" && git apply "${p}" || exit 1; \
+    done \
+ && echo "${#patches[@]} engine patch(es) applied" \
+ && git status --short | sed -n '1,50p'
+
+ARG ZIG_VERSION=0.17.0
+ARG SM=121
+ARG ZIG_CPU=cortex_x925
+ARG ZIG_JOBS=
+ARG STRIP=true
+ARG TOOLS=0
+ARG PREFIX=/opt/tensorfold
+RUN --mount=type=cache,id=tensorfold-zig-global,target=/root/.cache/zig \
+    test "$(cat .zig-version)" = "${ZIG_VERSION}" \
+      || { echo "TensorFold needs Zig $(cat .zig-version), ZIG_VERSION=${ZIG_VERSION}" >&2; exit 1; } \
+ && steps="native grammar" && if [[ "${TOOLS}" == 1 ]]; then steps="install ${steps}"; fi \
+ && start=${SECONDS} \
+ && zig build ${steps} --prefix "${PREFIX}" --summary failures \
+      ${ZIG_JOBS:+-j${ZIG_JOBS}} -Doptimize=fast -Dcpu="${ZIG_CPU}" -Dstrip="${STRIP}" \
+      -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm="${SM}" -Dxgrammar=/src/xgrammar \
+ && echo "zig build ${steps}: $((SECONDS - start)) s" \
+ && rm -f "${PREFIX}"/bin/tf-qwen35-* \
+ && "${PREFIX}/native/bin/tensorfold-native" --version
+
+COPY --from=codecs /codecs/lib/ ${PREFIX}/native/lib/
+COPY --from=codecs /codecs/LICENSES/ ${PREFIX}/LICENSES/
+RUN shopt -s nullglob \
+ && mkdir -p "${PREFIX}/LICENSES/tensorfold" "${PREFIX}/LICENSES/recipe" \
+ && cp -r LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES "${PREFIX}/LICENSES/tensorfold/" \
+ && cp -a /opt/recipe-licenses/. "${PREFIX}/LICENSES/recipe/" \
+ && cp /src/xgrammar/LICENSE "${PREFIX}/LICENSES/xgrammar-Apache-2.0.txt" \
+ && cp /src/xgrammar/NOTICE "${PREFIX}/LICENSES/xgrammar-NOTICE.txt" \
+ && cp /src/xgrammar/3rdparty/dlpack/LICENSE "${PREFIX}/LICENSES/dlpack-Apache-2.0.txt" \
+ && patches=(/opt/tf-patches/engine/*.patch) \
+ && { echo "tf_repo=${TF_REPO}"; echo "tf_ref=${TF_REF}"; echo "tf_commit=$(git rev-parse HEAD)"; \
+      echo "tf_version=$("${PREFIX}/native/bin/tensorfold-native" --version)"; \
+      echo "zig=${ZIG_VERSION} cpu=${ZIG_CPU} sm=${SM} optimize=fast strip=${STRIP}"; \
+      echo "arch=$(uname -m)"; \
+      echo "nvcc=$(nvcc --version | grep -o 'V[0-9][0-9.]*' | head -1)"; echo "xgrammar=${XGRAMMAR_TAG} ${XGRAMMAR_COMMIT}"; \
+      echo "patches=${#patches[@]}"; for p in "${patches[@]}"; do sha256sum "${p}"; done; \
+    } > "${PREFIX}/BUILD-INFO" \
+ && cat "${PREFIX}/BUILD-INFO"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Video input (WITH_VIDEO=1, off by default).
+FROM build AS video
+ARG WITH_VIDEO=0
+ARG ZIG_CPU=cortex_x925
+RUN --mount=type=cache,id=tensorfold-zig-global,target=/root/.cache/zig \
+    mkdir -p /video \
+ && if [[ "${WITH_VIDEO}" == 1 ]]; then \
+      apt-get update && apt-get install -y --no-install-recommends make perl && rm -rf /var/lib/apt/lists/* \
+      && bash tools/zig/build_ffmpeg.sh /ffmpeg \
+      && zig build video -Dffmpeg=/ffmpeg --prefix /video -Doptimize=fast -Dcpu="${ZIG_CPU}" --summary failures \
+      && test -f /video/native/lib/libtfvideo.so \
+      && mkdir -p /video/LICENSES \
+      && cp /ffmpeg/src/ffmpeg-*/COPYING.LGPLv2.1 /video/LICENSES/ffmpeg-COPYING.LGPLv2.1 \
+      && ls -l /video/native/lib; \
+    fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Runtime: debian:trixie-slim with only libcublasLt.so.13, libnccl.so.2, and curl.
+FROM ${DEBIAN} AS runtime
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+ARG PREFIX=/opt/tensorfold
+ARG TF_REPO
+ARG TF_REF=81de26f649677aa72ae0034d4af6e010cd947038
+ARG SM=121
+ARG ZIG_VERSION=0.17.0
+ARG PATCHES_HASH=dev
+ARG NCCL_MIN=2.30.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build ${PREFIX}/ ${PREFIX}/
+COPY --from=video /video/ ${PREFIX}/
+COPY --from=cublas /opt/cuda/lib /opt/cuda/lib
+COPY --from=cublas /opt/cuda/NVIDIA-CUDA-EULA.txt ${PREFIX}/LICENSES/NVIDIA-CUDA-EULA-cuBLAS.txt
+COPY --from=nccl /opt/nccl/lib /opt/cuda/nccl
+COPY --from=nccl /opt/nccl/NCCL-LICENSE.txt ${PREFIX}/LICENSES/NCCL-LICENSE.txt
+RUN shopt -s nullglob \
+ && so=$(find /opt/cuda/nccl -name 'libnccl.so.2*' -type f | head -1) \
+ && test -n "${so}" || { echo "no libnccl.so.2 in the runtime image" >&2; exit 1; } \
+ && ver=$( { grep -aoE '[0-9]+\.[0-9]+\.[0-9]+' "${so}" || true; } | { grep -xE '2\.[0-9]+\.[0-9]+' || true; } \
+           | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -1 ) \
+ && echo "libnccl: ${so} (${ver:-unknown}), engine minimum ${NCCL_MIN}" \
+ && if [ -n "${ver}" ]; then \
+      printf '%s\n%s\n' "${NCCL_MIN}" "${ver}" | sort -C -t. -k1,1n -k2,2n -k3,3n \
+        || { echo "libnccl ${ver} is older than ${NCCL_MIN}" >&2; exit 1; }; \
+    fi
+RUN shopt -s nullglob \
+ && ln -s "${PREFIX}/native/bin/tensorfold-native" /usr/local/bin/tensorfold-native \
+ && ln -s "${PREFIX}/native/bin/tensorfold-native" /usr/local/bin/tensorfold \
+ && for exe in "${PREFIX}"/bin/*; do \
+      name="${exe##*/}"; [[ "${name}" == tensorfold ]] && name=tensorfold-cuda; ln -s "${exe}" "/usr/local/bin/${name}"; \
+    done \
+ && tensorfold-native --version
+LABEL tf.patches="${PATCHES_HASH}" \
+      tf.engine="zig" \
+      tf.ref="${TF_REF}" \
+      tf.repo="${TF_REPO}" \
+      tf.sm="${SM}" \
+      tf.zig="${ZIG_VERSION}" \
+      org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT AND BSD-3-Clause AND IJG AND Zlib AND LicenseRef-NVIDIA-CUDA-EULA"
+# omarchy-local-ai: the recipe's vision chat template with its effort line set from reasoning_effort, and HOME on the
+# tmpfs /tmp, since the root is read only. The rest is MiaAI-Lab's single-Spark serving environment (config.sh's
+# defaults at TP=1): 6.5 GiB kept free, q8 dense and head, FP8 KV on shared pages with the prompt cache funded first,
+# absorb on tensor cores, L2 prefetch of the router only, and <|assistant|> ending a reply.
+COPY --from=build /opt/omarchy/chat_template.jinja /opt/omarchy/chat_template.jinja
+ENV HOME=/tmp \
+    LD_LIBRARY_PATH=/opt/cuda/lib:/opt/cuda/nccl \
+    TENSORFOLD_NO_UPDATE_CHECK=1 \
+    TENSORFOLD_NO_LIVE=1 \
+    HF_HUB_OFFLINE=1 \
+    CUDA_DEVICE_ORDER=PCI_BUS_ID \
+    TENSORFOLD_MEMORY_RESERVE_GIB=6.5 \
+    TENSORFOLD_PREFILL_SHARE=0.68 \
+    TF_CUDA_DEVICE=0 \
+    TF_GLM_RANK=0 \
+    TF_GLM_WORLD=1 \
+    TF_GLM_DENSE_BITS=8 \
+    TF_GLM_HEAD_BITS=8 \
+    TF_GLM_CLEAR_THINKING=1 \
+    TF_GLM_CE_EXCHANGE=0 \
+    TF_GLM_ABSORB_MMA=1 \
+    TF_GLM_W8A8=0 \
+    TF_GLM_HOST_CACHE_GIB=0 \
+    TF_GLM_L2PF=1 \
+    TF_GLM_L2PF_SITES=f \
+    TF_KV_PAGES=on \
+    TF_PROMPT_CACHE_FIRST=1 \
+    TF_ROCE=0 \
+    TF_EXTRA_EOS="<|assistant|>"
+WORKDIR /tmp
+CMD ["tensorfold-native", "--help"]

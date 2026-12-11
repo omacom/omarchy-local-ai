@@ -1,0 +1,49 @@
+recipe = "glm-5.3-flash-tensorfold"
+measured_at = "2026-12-09"
+image = "localhost/tensorfold-glm53-spark@sha256:31ff5a2c5dd39e0548d0f90ab83e1aaa943c3be9adb609fef06eb96945b6a189"
+ctx = 262144
+load_seconds = 89.0
+fileset = "780c56bb515f383a"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.6-32-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 107.5
+min_available_during_bench_gib = 9.1
+total_gib = 121.9
+
+[short]
+prompt_tokens = 34
+completion_tokens = 50
+ttft_s = 0.22
+prefill_tok_s = 152.2
+decode_tok_s = 19.0
+total_s = 2.8
+
+[long]
+prompt_tokens = 30225
+completion_tokens = 512
+ttft_s = 21.65
+prefill_tok_s = 1395.8
+decode_tok_s = 18.7
+total_s = 48.93
+
+[edit]
+prompt_tokens = 2109
+completion_tokens = 512
+ttft_s = 1.78
+prefill_tok_s = 1182.9
+decode_tok_s = 18.8
+total_s = 28.91
+
+[[artifacts]]
+repo = "Mia-AiLab/GLM-5.3-Flash-EXL3-2.33bpw"
+revision = "e6fd4917c3bf778c82a1b80d40fa4acf806d6b28"

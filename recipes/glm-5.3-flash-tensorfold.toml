@@ -1,0 +1,42 @@
+name = "GLM-5.3 Flash"
+runtime = "tensorfold-glm53-spark"
+vendor = "zai"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, with MiaAI-Lab's vision chat template.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/glm-5.3-flash-tensorfold-gb10.toml"
+
+# Mia's AI Lab's EXL3 quantization for one Spark: routed experts at 2.33 bits a weight on average, the rest BF16
+# (100.8 GiB). It has no MTP layer, so nothing drafts (see [server]). The card declares MIT, Z.AI's licence for the
+# base model; the repository also carries an Apache-2.0 LICENSE for the quantization.
+[[artifacts]]
+repo = "Mia-AiLab/GLM-5.3-Flash-EXL3-2.33bpw"
+revision = "e6fd4917c3bf778c82a1b80d40fa4acf806d6b28"
+license = "mit"
+files = ["*.safetensors", "*.json", "*.jinja"]
+dest = "model"
+model = "."
+
+# The engine loads 95.3 GiB of weights, keeps its 6.5 GiB reserve free, and sizes one shared FP8 KV pool for the four
+# streams' 256K windows (6.2 GiB of pages) beside a 1 GiB prompt cache, so a headless Spark gets the same pool.
+# Measured on a Spark running the Omarchy desktop, which left 117 GiB free: 107.5 GiB in use at load and 9.1 GiB
+# free at the lowest, so the model held about 108.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 110
+peak_gpu_gib = 110
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# MiaAI-Lab's single-Spark settings: four streams, replies up to 32K tokens, FP8 KV, thinking off by default with the
+# checkpoint's "Max" effort line when it's on, 50 pictures a request and the smallest video budget, since the build
+# has no video decoder. The checkpoint's MTP head isn't in it and MiaAI's DFlash2 drafter is non-commercial, so
+# --no-drafts.
+[server]
+args = ["--parallel", "4", "--max-tokens", "32768", "--kv-cache", "fp8", "--no-thinking", "--reasoning-effort", "xhigh", "--vision", "--vision-max-images", "50", "--vision-video-tokens", "64", "--no-drafts", "--prompt-cache-gib", "1"]
