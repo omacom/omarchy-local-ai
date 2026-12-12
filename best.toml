@@ -20,8 +20,8 @@ images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
 # 128 and 192 GB get Flash Next first with Inkling 2 Mini as the fast secondary option (192 GB inherits
-# from 128 GB). At 64 GB Inkling 2 Mini leads: on Gufo 0.39 with DFlash2 and two sessions it loads in
-# 33.6 GiB with a 256K window. Qwen4 35B-A3B follows, with a 4 GiB prompt cache to fit beside the desktop.
+# from 128 GB). At 64 GB Inkling 2 Mini leads: on Gufo with DFlash2 and two sessions it loads in
+# 33.6-36.5 GiB with a 256K window. Qwen4 35B-A3B follows, with a 4 GiB prompt cache to fit beside the desktop.
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 128

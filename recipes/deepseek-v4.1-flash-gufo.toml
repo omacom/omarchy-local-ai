@@ -1,0 +1,62 @@
+name = "DeepSeek V4.1 Flash"
+runtime = "gufo"
+vendor = "deepseek"
+architecture = "moe"
+# For 192 GB Strix/Gorgon Halo only: the 154 GiB backbone stays resident there. On 128 GB Gufo would have to stream
+# the routed experts from the SSD, decoding at about a third of the speed, so the variant below is sized not to fit.
+
+# What a setup downloads: the six target shards (the last one the 126 GiB Q5_K Engram table), the DSpark drafter and
+# the vision projector.
+download_gib = 285.33
+# Screenshots and photos through its vision projector, which loads on first use.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/deepseek-v4.1-flash-gufo-strix-halo.toml"
+
+# Unsloth's UD-IQ2_XXS GGUF, served by Gufo's in-tree deepseek41 model since 0.41 (no extension), at the revision
+# Gufo's own model lock pins. The Engram shard's rows are read from the SSD, a few per token, and take no model memory.
+[[artifacts]]
+repo = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
+revision = "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+license = "mit"
+files = [
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00002-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00003-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00004-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00005-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf"
+
+# Lucebox's Q2_K/Q4_K DSpark drafter (4.6 GiB), passed through --dspark-model below: the runtime's `draft` input is
+# DFlash2's --dflash-model.
+[[artifacts]]
+repo = "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF"
+revision = "ba58445f0818edfc69e680390bc9b4873af8a621"
+license = "mit"
+files = ["DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"]
+
+# One session with the native 1M window, every expert resident. Measured with ds41-gufo-extension 0.7.0 on a 192 GB
+# Gorgon Halo (omacom/omarchy-local-ai#182): 161.7 GiB of GPU memory in use, 10-12 GiB of host RAM still available,
+# loaded in 27 s. peak_ram_gib plus the engine's 8 GiB desktop reserve exceeds any 128 GB machine, so only the 192 GB
+# class is offered it.
+[[variant]]
+ctx = 1048576
+peak_ram_gib = 166
+peak_gpu_gib = 162
+
+# DeepSeek's recommended defaults (temperature 1.0, no top-p or top-k cut), which also keep Gufo's DSpark
+# verification on its plain-sampling path.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# DSpark takes its drafter through --dspark-model and images their projector through --mmproj, which the runtime has
+# no inputs for; the paths are where the recipe's files are mounted.
+[server]
+args = ["--sessions", "1", "--speculative", "dspark", "--dspark-model", "/models/DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf", "--mmproj", "/models/mmproj-BF16.gguf"]

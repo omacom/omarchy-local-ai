@@ -10,7 +10,7 @@ gpu = "amd-strix-halo"
 measured = "measurements/inkling-2-mini-gufo-strix-halo.toml"
 
 # Unsloth's UD-Q4_K_XL target (which preserves the checkpoint's native NVFP4 experts)
-# and BF16 vision projector, paired with Gufo 0.39's pinned Q4_K_M DFlash2 drafter.
+# and BF16 vision projector, paired with the Q4_K_M DFlash2 drafter Gufo's own model lock pins.
 [[artifacts]]
 repo = "unsloth/Inkling-2-Mini-GGUF"
 revision = "8078d149286eec7193795413b9e0643da6d11fa1"

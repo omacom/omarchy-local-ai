@@ -1,0 +1,53 @@
+# Pre-publication measurement using the locally built Gufo 0.41.0 container image.
+recipe = "qwen4-35b-a3b-curv-gufo"
+measured_at = "2026-12-11"
+image = "localhost/halo-gufo@sha256:4cd7e46681fc2f828e6368c46fb6138d26370d6414ec433ca6fe7a880242e85e"
+ctx = 262144
+load_seconds = 11.0
+fileset = "0452bbeb89dac888"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 128
+system = "Micro Computer (HK) Tech Limited N5 MAX"
+kernel = "7.3.6-15-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+
+[memory]
+observed_at_load_gib = 38.7
+min_available_during_bench_gib = 74.5
+total_gib = 124.4
+
+[short]
+prompt_tokens = 52
+completion_tokens = 144
+ttft_s = 0.1
+prefill_tok_s = 499.7
+decode_tok_s = 109.6
+total_s = 1.41
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 11.53
+prefill_tok_s = 2750.9
+decode_tok_s = 108.8
+total_s = 16.22
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 0.97
+prefill_tok_s = 2378.8
+decode_tok_s = 336.2
+total_s = 2.49
+
+[[artifacts]]
+repo = "curv-institute/Qwen4-35B-A3B-GGUF"
+revision = "c8b4d190b7686106aab4a79e5e14549d4878760d"
+
+[[artifacts]]
+repo = "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "66d7eb473e4a26ce6331e7cf78a2551b439e341a"

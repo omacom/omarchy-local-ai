@@ -1,48 +1,53 @@
+# Pre-publication measurement using the locally built Gufo 0.41.0 container image.
 recipe = "qwen4-35b-a3b-gufo"
-measured_at = "2026-12-04"
-image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:56c59c2a7646a097f25be7cae89e8e41530e382c59b39af008588e31f15a009b"
+measured_at = "2026-12-11"
+image = "localhost/halo-gufo@sha256:4cd7e46681fc2f828e6368c46fb6138d26370d6414ec433ca6fe7a880242e85e"
 ctx = 262144
-load_seconds = 11.0
-fileset = "43d8a05655f40e48"
+load_seconds = 9.0
+fileset = "1f403ebbb495fe7b"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "x86"
 gpu = "amd-strix-halo"
-ram_class = 192
-system = "HP HP ZBook Ultra G3a 16 inch Mobile Workstation PC"
-kernel = "7.3.6-11-omarchy"
-cpu = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+ram_class = 128
+system = "Micro Computer (HK) Tech Limited N5 MAX"
+kernel = "7.3.6-15-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
 
 [memory]
-observed_at_load_gib = 41.7
-min_available_during_bench_gib = 123.3
-total_gib = 188.0
+observed_at_load_gib = 38.3
+min_available_during_bench_gib = 68.4
+total_gib = 124.4
 
 [short]
 prompt_tokens = 52
-completion_tokens = 233
-ttft_s = 0.1
-prefill_tok_s = 499.8
-decode_tok_s = 89.3
-total_s = 2.7
+completion_tokens = 137
+ttft_s = 0.09
+prefill_tok_s = 586.8
+decode_tok_s = 112.4
+total_s = 1.3
 
 [long]
 prompt_tokens = 31716
 completion_tokens = 512
-ttft_s = 11.89
-prefill_tok_s = 2666.6
-decode_tok_s = 125.9
-total_s = 15.95
+ttft_s = 11.58
+prefill_tok_s = 2738.2
+decode_tok_s = 102.7
+total_s = 16.56
 
 [edit]
 prompt_tokens = 2317
 completion_tokens = 512
-ttft_s = 0.92
-prefill_tok_s = 2518.9
-decode_tok_s = 254.0
-total_s = 2.93
+ttft_s = 0.95
+prefill_tok_s = 2440.3
+decode_tok_s = 280.7
+total_s = 2.77
 
 [[artifacts]]
 repo = "unsloth/Qwen4-35B-A3B-GGUF"
-revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+revision = "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+
+[[artifacts]]
+repo = "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
