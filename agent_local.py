@@ -22,6 +22,7 @@ import math
 import os
 import posixpath
 import pty
+import pwd
 import random
 import re
 import select
@@ -4780,6 +4781,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   say(f"Manifest: {path}")
   if manifest_kind(manifest) == "text":
     say(f"Launch an agent against it with: omarchy agent --local-model {rid}")
+  hint_keep()
   return 0
 
 
@@ -5621,6 +5623,62 @@ def cmd_hold(argv):
   return 0
 
 
+# Models run as units of the user's systemd manager, which logind stops with the user's last
+# session unless the user lingers. On a desktop that is the logout the panel promises; on a
+# machine reached over SSH it is every disconnect, so a model started there dies with the shell.
+LINGER_DIR = "/var/lib/systemd/linger"
+KEEP_HINT = "This model stops when you log out. Run 'omarchy models keep' to keep models running with nobody logged in."
+
+
+def login_user():
+  return pwd.getpwuid(os.getuid()).pw_name
+
+
+def lingering(user=None):
+  return os.path.exists(os.path.join(LINGER_DIR, user or login_user()))
+
+
+def graphical_session():
+  return bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+
+
+def hint_keep():
+  """After a start from SSH or a console, say that the model ends with this login unless kept."""
+  if not graphical_session() and not lingering():
+    say(KEEP_HINT)
+
+
+def set_linger(enable):
+  """Turns lingering on or off for this user: through logind's own policy first, which lets a user
+  in an active local session change their own without a password, then through sudo."""
+  verb = "enable-linger" if enable else "disable-linger"
+  user = login_user()
+  if subprocess.run(["loginctl", "--no-ask-password", verb, user], capture_output=True).returncode != 0:
+    if subprocess.run(["sudo", "loginctl", verb, user]).returncode != 0:
+      raise LocalError(f"Couldn't {'turn on' if enable else 'turn off'} lingering for {user} (loginctl {verb} {user})")
+  if lingering(user) != enable:
+    raise LocalError(f"loginctl {verb} {user} succeeded but {os.path.join(LINGER_DIR, user)} {'is missing' if enable else 'remains'}")
+
+
+def cmd_keep(argv):
+  parser = argparse.ArgumentParser(prog="omarchy models keep", description="Keep models running with nobody logged in, for a machine reached over SSH")
+  group = parser.add_mutually_exclusive_group()
+  group.add_argument("--off", action="store_true", help="let running models stop with your last session again")
+  group.add_argument("--active", action="store_true", help="succeed when models are kept running")
+  args = parser.parse_args(argv)
+  if args.active:
+    return 0 if lingering() else 1
+  if args.off:
+    if lingering():
+      set_linger(False)
+    say("Running models now stop when your last session ends.")
+    return 0
+  if not lingering():
+    set_linger(True)
+  say("Models keep running with nobody logged in. They still don't start on their own after a reboot: start them with 'omarchy models start'.")
+  return 0
+
+
 def cmd_start(argv):
   parser = argparse.ArgumentParser(prog="omarchy models start")
   parser.add_argument("recipe", nargs="?", help="the model to start (default: the last one started)")
@@ -5703,6 +5761,7 @@ def _start(args, catalog, profile):
   write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
   write_status(catalog, profile)
   say(f"Started {rid} at {endpoint(rid)}")
+  hint_keep()
   return 0
 
 
@@ -7628,6 +7687,7 @@ COMMANDS = {
   "start": cmd_start,
   "stop": cmd_stop,
   "hold": cmd_hold,
+  "keep": cmd_keep,
   "update": cmd_update,
   "remove": cmd_remove,
   "share": cmd_share,
@@ -7657,6 +7717,7 @@ SUMMARIES = {
   "start": "Start a model that's set up, the last one started by default",
   "stop": "Stop a model, or every running one",
   "hold": "Hold models as in use until standard input closes",
+  "keep": "Keep models running with nobody logged in, or stop with --off",
   "update": "Update a model that's set up to the catalog's runtime, weights and settings",
   "remove": "Remove a model's weights, manifests and unused image",
   "share": "Share a model with the other machines on your tailnet, or stop with --off",

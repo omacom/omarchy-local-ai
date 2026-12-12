@@ -128,6 +128,8 @@ flag for a retry. Autostart cannot be enabled before that first checked start.
 models. Image models are set up, started and stopped like any other, but never become `last`,
 the agents' default or an overlay, pi provider or tailnet share.
 
+Model units belong to the user's systemd manager, which logind stops with the user's last session unless the user lingers. On a desktop that ends the models at logout; on a machine reached over SSH it ends them at every disconnect. `keep` turns lingering on for the user (`loginctl enable-linger`, through logind's policy without a password where it allows, else sudo), so models keep running with nobody logged in; `keep --off` turns it off and `keep --active` succeeds while it is on. It starts nothing after a reboot. `use` and `start` say so after starting a model when there is no graphical session (`WAYLAND_DISPLAY` or `DISPLAY`) and the user doesn't linger.
+
 A model that failed to start, or stopped on its own, keeps its reason as its `error` until its
 next start. `dismiss <recipe>` forgets it sooner, and resets the failed unit: the panel runs it
 once the model's logs have been opened, so an error that has been read leaves the model's line.
