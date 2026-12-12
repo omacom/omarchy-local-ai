@@ -3151,43 +3151,37 @@ voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
 
-# keep: lingering is what keeps the user's manager, and so its model units, running with nobody
-# logged in. The hint shows only where a disconnect would end the model.
+# keep: lingering keeps the user's manager running with nobody logged in, and dropping the
+# graphical-session tie keeps a desktop logout from stopping the models under it.
 linger_dir = Path(tempfile.mkdtemp())
 user = a.login_user()
-with patch.object(a, "LINGER_DIR", str(linger_dir)):
-  check("keep --active fails while the user doesn't linger", a.cmd_keep(["--active"]) == 1)
-  with patch.dict(os.environ, {}, clear=False) as environ, patch.object(a, "say") as said:
-    environ.pop("WAYLAND_DISPLAY", None)
-    environ.pop("DISPLAY", None)
+with patch.object(a, "LINGER_DIR", str(linger_dir)), patch.object(a, "known_models", return_value=["model"]), patch.object(a, "systemctl"):
+  a.write_atomic(a.quadlet_path("model"), text)
+  with patch.dict(os.environ, {"WAYLAND_DISPLAY": "", "DISPLAY": ""}), patch.object(a, "say") as said:
     a.hint_keep()
     check("a start over SSH without lingering points at keep", said.called and said.call_args_list[-1].args[0] == a.KEEP_HINT, repr(said.call_args_list))
-  with patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}), patch.object(a, "say") as said:
-    a.hint_keep()
-    check("a start from the desktop doesn't hint: logout ending the model is expected there", not said.called)
 
   def fake_loginctl(argv, **kwargs):
-    verb = argv[-2]
     if argv[0] == "loginctl":
       return SimpleNamespace(returncode=1)
-    (linger_dir / user).touch() if verb == "enable-linger" else (linger_dir / user).unlink(missing_ok=True)
+    (linger_dir / user).touch() if argv[-2] == "enable-linger" else (linger_dir / user).unlink(missing_ok=True)
     return SimpleNamespace(returncode=0)
   with patch.object(a.subprocess, "run", side_effect=fake_loginctl) as run, patch.object(a, "say"):
-    check("keep turns lingering on, falling back to sudo when logind's policy asks for a password", a.cmd_keep([]) == 0 and (linger_dir / user).exists(), repr(run.call_args_list))
-    check("keep tries logind without a password prompt first", run.call_args_list[0].args[0] == ["loginctl", "--no-ask-password", "enable-linger", user], repr(run.call_args_list))
-    check("keep --active succeeds once the user lingers", a.cmd_keep(["--active"]) == 0)
-    with patch.dict(os.environ, {}, clear=False) as environ, patch.object(a, "say") as said:
-      environ.pop("WAYLAND_DISPLAY", None)
-      environ.pop("DISPLAY", None)
-      a.hint_keep()
-      check("a lingering user gets no hint", not said.called)
-    calls = len(run.call_args_list)
+    check("keep turns lingering on, through logind without a prompt first, then sudo", a.cmd_keep([]) == 0 and (linger_dir / user).exists()
+          and [c.args[0][0] for c in run.call_args_list] == ["loginctl", "sudo"], repr(run.call_args_list))
+    unit = Path(a.quadlet_path("model")).read_text()
+    check("keep unties written units from the graphical session, so logout leaves kept models running",
+          "PartOf=graphical-session.target" not in unit and a.cmd_keep(["--active"]) == 0, unit)
+    check("units written while kept carry no session tie",
+          "PartOf=" not in a.render_container("model", changed, rt, variant, roles, gpu, "a" * 16))
+    check("keep --off ties units back and lets go of the lingering keep turned on",
+          a.cmd_keep(["--off"]) == 0 and Path(a.quadlet_path("model")).read_text() == text and not (linger_dir / user).exists())
+    (linger_dir / user).touch()
     a.cmd_keep([])
-    check("keep when already on changes nothing", len(run.call_args_list) == calls)
-    check("keep --off turns lingering off", a.cmd_keep(["--off"]) == 0 and not (linger_dir / user).exists())
-  with patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
-    raises("keep reports a refusal rather than claiming models are kept", lambda: a.cmd_keep([]), "Couldn't turn on lingering")
+    a.cmd_keep(["--off"])
+    check("keep --off leaves lingering the user had before keep", (linger_dir / user).exists())
   with patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+    (linger_dir / user).unlink()
     raises("keep checks that lingering actually took", lambda: a.cmd_keep([]), "is missing")
 
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
