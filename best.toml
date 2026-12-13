@@ -153,6 +153,14 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
+# RTX 4080 SUPER with 32 GB of system RAM. FLUX.2 Klein took 1.91 s per image,
+# Z-Image Turbo with CPU offload 3.18 s, and ACE-Step 17.38 s for a 180 s song.
+[[class]]
+gpu = "nvidia-rtx4080-super"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
 # Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
 # Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
 # default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
