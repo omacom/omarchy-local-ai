@@ -3859,12 +3859,17 @@ def post_start_checks(rid, key, runtime=None):
     raise LocalError(f"Port {port_for(rid)} is serving {', '.join(map(str, ids)) or 'an unknown model'}, not {rid}")
 
 
-def answer_check(rid, key, runtime):
+def answer_check(rid, key, runtime, publish=None):
   """A runtime with health.prompt has its every start answer one short prompt before it counts as
   running. Its health route can pass while it can't compute: llama.cpp on the NPU keeps serving
   after the NPU fails to map a buffer, and answers each prompt with an error."""
   if not (runtime or {}).get("health", {}).get("prompt"):
     return
+  with held_starting(rid, publish):
+    _send_answer_check(rid, key)
+
+
+def _send_answer_check(rid, key):
   body = json.dumps({"model": rid, "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1,
                      "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}).encode()
   request = urllib.request.Request(f"{endpoint(rid)}/chat/completions", data=body, headers={
@@ -3876,11 +3881,11 @@ def answer_check(rid, key, runtime):
   except urllib.error.HTTPError as error:
     try:
       message = json.loads(error.read(HTTP_MAX_BYTES)).get("error", {}).get("message", "")
-    except (ValueError, AttributeError, OSError):
+    except (ValueError, AttributeError, OSError, http.client.HTTPException):
       message = ""
     raise LocalError(f"The model loaded but answered a prompt with {error.code}{': ' + message if message else ''}",
                      "Loaded but can't answer: omarchy models logs shows why") from None
-  except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as error:
     raise LocalError(f"The model loaded but didn't answer a prompt: {error}",
                      "Loaded but can't answer: omarchy models logs shows why") from None
 
@@ -3920,6 +3925,20 @@ def warming(rid):
   return True
 
 
+@contextlib.contextmanager
+def held_starting(rid, publish=None):
+  """Its unit is already active: the marker keeps status showing it loading until the block is done."""
+  ensure_dir(os.path.dirname(warming_path(rid)))
+  write_atomic(warming_path(rid), f"{os.getpid()}\n")
+  if publish:
+    publish()
+  try:
+    yield
+  finally:
+    with contextlib.suppress(FileNotFoundError):
+      os.unlink(warming_path(rid))
+
+
 def warm_up(rid, fileset, key, runtime, publish=None):
   """Some servers run their first prompts slowly while they settle in, by what the prompts route
   through: DeepSeek's pair ran a quarter of its speed until it had met most of its experts. A
@@ -3935,16 +3954,8 @@ def warm_up(rid, fileset, key, runtime, publish=None):
     return
   say("Warming up")
   started = time.time()
-  # Its unit is already active: the marker keeps status showing it loading until this is done.
-  ensure_dir(os.path.dirname(warming_path(rid)))
-  write_atomic(warming_path(rid), f"{os.getpid()}\n")
-  if publish:
-    publish()
-  try:
+  with held_starting(rid, publish):
     send_warmup(rid, key, warmup, pieces)
-  finally:
-    with contextlib.suppress(FileNotFoundError):
-      os.unlink(warming_path(rid))
   say(f"Warmed up in {time.time() - started:.0f}s")
 
 
@@ -5349,7 +5360,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
     write_status(catalog, profile, {rid: "activating"}, pending={rid: manifest})
     load_seconds = start_unit(rid)
     post_start_checks(rid, key, runtime)
-    answer_check(rid, key, runtime)
+    answer_check(rid, key, runtime, publish=lambda: write_status(catalog, profile, pending={rid: manifest}))
   except (LocalError, subprocess.CalledProcessError) as error:
     if not setting_up:
       raise
@@ -5930,6 +5941,7 @@ def pending_update(manifest, catalog, profile):
                             # What starting it asks of the machine's memory.
                             or variant != manifest["variant"]
                             or runtime.get("warmup") != manifest["runtime"].get("warmup")
+                            or runtime.get("health", {}).get("prompt") != manifest["runtime"].get("health", {}).get("prompt")
                             # What the agent overlays are written from, beside the server's own settings.
                             or recipe.get("reasoning_efforts") != manifest["recipe"].get("reasoning_efforts")
                             or render_container(rid, recipe, dict(runtime, image=manifest["image"]), variant, *setup)
@@ -6647,7 +6659,7 @@ def _start(args, catalog, profile):
     record_error(rid, "Didn't start: omarchy models status shows why")
   else:
     try:
-      answer_check(rid, ensure_key(), manifest.get("runtime"))
+      answer_check(rid, ensure_key(), manifest.get("runtime"), publish=lambda: write_status(catalog, profile))
     except LocalError as error:
       stop_unit(rid)
       record_error(rid, error.short)

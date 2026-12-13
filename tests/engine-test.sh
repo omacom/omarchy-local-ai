@@ -2352,6 +2352,7 @@ lighter = dict(manifest["variant"], peak_ram_gib=manifest["variant"]["peak_ram_g
 with patch.object(a, "choose_gpu", return_value=gpu), patch.object(a, "compatibility", return_value=(lighter, "")):
   check("a variant that now asks for less memory is an update",
         a.pending_update(manifest, SimpleNamespace(recipes={"current": recipe}, runtimes={recipe["runtime"]: runtime}), profile)["settings"])
+check("turning health.prompt on is an update", (update_for(recipe, dict(runtime, health=dict(runtime.get("health", {}), prompt=True))) or {}).get("settings") is True)
 check("a recipe the catalog dropped has no update", a.pending_update(manifest, SimpleNamespace(recipes={}, runtimes={}), profile) is None)
 # A variant set up for the room a shared card had is kept: the larger one the catalog picks is no
 # update, until the recipe stops listing the one that was set up.
@@ -2558,6 +2559,20 @@ with patch.object(a.urllib.request, "urlopen", return_value=Answered()) as opene
   sent = opened.call_args.args[0]
   check("the prompt asks for one token with the model's key",
         json.loads(sent.data)["max_tokens"] == 1 and sent.unredirected_hdrs.get("Authorization") == "Bearer test-key")
+with patch.object(a.urllib.request, "urlopen", side_effect=a.http.client.BadStatusLine("")):
+  raises("a broken HTTP answer to the prompt fails the start too", lambda: a.answer_check(rid, "test-key", prompt_rt), "didn't answer")
+class CutShort:
+  def read(self, *rest): raise a.http.client.IncompleteRead(b"")
+  def close(self): pass
+with patch.object(a.urllib.request, "urlopen", side_effect=a.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, CutShort())):
+  raises("an error answer cut short still fails the start with its status", lambda: a.answer_check(rid, "test-key", prompt_rt), "answered a prompt with 500")
+held, published = [], []
+def answering(request, timeout=None):
+  held.append(a.warming(rid))
+  return Answered()
+with patch.object(a.urllib.request, "urlopen", side_effect=answering):
+  a.answer_check(rid, "test-key", prompt_rt, publish=lambda: published.append(a.warming(rid)))
+check("the model shows as starting until it has answered the prompt", held == [True] and published == [True] and not a.warming(rid))
 check("health.prompt must be a boolean", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": "yes"}))))
 check("health.prompt is only for an OpenAI API", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, api="sdcpp", health={"probe": ["true"], "prompt": True}))))
 check("health.prompt = true validates", not a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": True})))
