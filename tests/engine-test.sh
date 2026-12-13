@@ -146,6 +146,12 @@ for name, mutate, fragment in (
   ("command line key without opt-in", lambda r: r["inputs"].update(key={"arg": "--key"}), "key_on_cmdline = true"),
   ("a positional input other than the model", lambda r: r["inputs"].update(alias={"positional": True}), "only the model can be positional"),
   ("command line key without shell", lambda r: (r.update(key_on_cmdline=True), r["inputs"].update(key={"arg": "--key"})), "needs shell"),
+  ("an env that isn't a table", lambda r: r.update(env=["A=1"]), ".env: must be a table"),
+  ("an env setting the engine's key", lambda r: r.update(env={a.KEY_ENV: "x"}), "not an allowed variable name"),
+  ("an env setting an input's variable", lambda r: r.update(env={"API_KEY": "x"}), "not an allowed variable name"),
+  ("an env with a bad name", lambda r: r.update(env={"lower": "x"}), "not an allowed variable name"),
+  ("an env with an empty value", lambda r: r.update(env={"BACKEND_DEVICES": ""}), "must be a non-empty string"),
+  ("an env setting a reserved name", lambda r: r.update(reserved=r.get("reserved", []) + ["HF_TOKEN"], env={"HF_TOKEN": "x"}), "not an allowed variable name"),
 ):
   changed = copy.deepcopy(runtime)
   mutate(changed)
@@ -255,6 +261,9 @@ check("at the same context a smaller machine takes the smaller setup", a.resolve
 check("at the same context a larger machine takes the larger setup", a.resolve_best(catalog, dict(profile, ram_gib=128), dict(gpu, memory_gib=96))[1]["args"] == ["--parallel", "3"])
 _, argv, _, _ = a.server_invocation(runtime, dict(recipe, server={"args": ["--vision"]}), picked, {"model": "w"}, "model")
 check("a variant's args follow the shared server args", argv[-3:] == ["--vision", "--parallel", "1"])
+check("a runtime's fixed env is valid", not a.validate_runtime("server", dict(runtime, env={"BACKEND_DEVICES": "2"})))
+_, _, fixed_env, _ = a.server_invocation(dict(runtime, env={"BACKEND_DEVICES": "2"}), recipe, picked, {"model": "w"}, "model")
+check("a runtime's fixed env reaches the server", fixed_env.get("BACKEND_DEVICES") == "2")
 for reason, bad in (("non-fitting variants", dict(recipe, variant=[dict(variant, peak_gpu_gib=100)])),
                     ("a runtime that doesn't run on this GPU", dict(recipe, runtime="nvidia-only"))):
   catalog.runtimes["nvidia-only"] = dict(runtime, run={"devices": ["cdi-nvidia"]}, gpus=["nvidia"])
@@ -531,6 +540,127 @@ check("integrated graphics on xe with no name of its own is named by its device 
 (drm / "devices" / "0000:00:02.0" / "driver").unlink()
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
+
+# The Hexagon NPU of a Snapdragon X laptop: its SoC from the device tree, the FastRPC node and DMA
+# heap it opens, and the DSP shell folder a conf.d file names for the machine's model.
+qcom = Path(os.environ["HOME"]) / "qcom"
+qdt, qconf = qcom / "dt", qcom / "share"
+qdt.mkdir(parents=True)
+(qdt / "compatible").write_bytes(b"microsoft,denali\0qcom,x1p64100\0qcom,x1e80100\0")
+(qdt / "model").write_bytes(b"Microsoft Surface Pro 11th Edition (LCD)\0")
+(qconf / "conf.d").mkdir(parents=True)
+(qconf / "conf.d" / "surface.yaml").write_text('machines:\n  "Microsoft Surface Pro 11th Edition (LCD)":\n    DSP_LIBRARY_PATH: "x1e80100/microsoft/Denali/dsp"\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "x1e80100/other/dsp"\n')
+(qconf / "x1e80100/microsoft/Denali/dsp/cdsp").mkdir(parents=True)
+(qconf / "x1e80100/microsoft/Denali/dsp/cdsp/fastrpc_shell_unsigned_3").write_bytes(b"")
+qnode, qheap = qcom / "fastrpc-cdsp", qcom / "dma-heap"
+qnode.write_bytes(b""); qheap.write_bytes(b"")
+with patch.object(a, "FASTRPC_NODE", str(qnode)), patch.object(a, "DMA_HEAP_NODE", str(qheap)):
+  npus = a.qualcomm_npus(str(qdt), str(qconf))
+  check("a Snapdragon X NPU with its DSP shell is found", [(n["vendor"], n["family"], n["memory_gib"], n["dsp_dir"]) for n in npus]
+        == [("qualcomm", "qualcomm-x1", 3.5, str(qconf / "x1e80100/microsoft/Denali/dsp"))], npus)
+  check("an NPU ready to run reports no issue", npus[0]["issue"] == "", npus)
+  def issue():
+    found = a.qualcomm_npus(str(qdt), str(qconf))
+    return (found[0]["dsp_dir"], found[0]["issue"]) if found else None
+  (qdt / "model").write_bytes(b"Other Laptop\0")
+  check("a machine whose DSP folder has no shell has the NPU, but says the DSP firmware is missing",
+        issue()[0] == "" and "No DSP firmware" in issue()[1] and "Other Laptop" in issue()[1], issue())
+  # Each escape leads to a folder that does hold a shell, so only the containment check refuses it.
+  (qcom / "outside/cdsp").mkdir(parents=True)
+  (qcom / "outside/cdsp/fastrpc_shell_3").write_bytes(b"")
+  (qconf / "x1e80100/link").symlink_to(qcom / "outside")
+  for name, path in (("a relative path", "../outside"), ("an absolute path", str(qcom / "outside")), ("a symlink", "x1e80100/link")):
+    (qconf / "conf.d" / "surface.yaml").write_text(f'machines:\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "{path}"\n')
+    check(f"{name} out of the firmware tree is no DSP folder", issue()[0] == "" and "No DSP firmware" in issue()[1], issue())
+  (qconf / "conf.d" / "surface.yaml").write_text('machines:\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "x1e80100/../x1e80100/microsoft/Denali/dsp"\n')
+  check("a path that stays in the firmware tree is resolved", issue() == (str(qconf / "x1e80100/microsoft/Denali/dsp"), ""), issue())
+  (qconf / "conf.d" / "surface.yaml").write_text('other:\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "x1e80100/microsoft/Denali/dsp"\n')
+  check("a model outside the machines mapping is no DSP folder", issue()[0] == "", issue())
+  # FastRPC reads conf.d in name order and keeps the last file that names the model.
+  (qconf / "conf.d" / "surface.yaml").write_text('machines:\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "x1e80100/microsoft/Denali/dsp"\n')
+  (qconf / "conf.d" / "zz-later.yaml").write_text('machines:\n  "Other Laptop":\n    DSP_LIBRARY_PATH: "x1e80100/other/dsp"\n')
+  check("the last conf.d file to name the model wins, as in FastRPC", issue()[0] == "" and "No DSP firmware" in issue()[1], issue())
+  (qconf / "conf.d" / "zz-later.yaml").unlink()
+  check("an earlier file counts once no later one names the model", issue() == (str(qconf / "x1e80100/microsoft/Denali/dsp"), ""), issue())
+  check("conf.d files are read as FastRPC's YAML reads them",
+        a.qualcomm_machines('# c\nmachines:\n  "A: B":  # c\n      DSP_LIBRARY_PATH: a/dsp  # c\n  C:\n    OTHER: x\n    DSP_LIBRARY_PATH: \'c/dsp\'\n'
+                            '  D: value\n    DSP_LIBRARY_PATH: d/dsp\nother:\n  E:\n    DSP_LIBRARY_PATH: e/dsp\n')
+        == {"A: B": "a/dsp", "C": "c/dsp"})
+  check("conf.d entries with FastRPC's CDSP_ARCH beside the path, quoted or not, are read",
+        a.qualcomm_machines('machines:\n  "ASUS Zenbook A14 (UX3407QA)":\n    DSP_LIBRARY_PATH: x1p42100/ASUSTeK/zenbook-a14/dsp\n    CDSP_ARCH: v73\n'
+                            '  "Microsoft Surface Pro 11th Edition (LCD)":\n    DSP_LIBRARY_PATH: "x1e80100/microsoft/Denali/dsp"\n    CDSP_ARCH: v73\n')
+        == {"ASUS Zenbook A14 (UX3407QA)": "x1p42100/ASUSTeK/zenbook-a14/dsp",
+            "Microsoft Surface Pro 11th Edition (LCD)": "x1e80100/microsoft/Denali/dsp"})
+  (qdt / "compatible").write_bytes(b"qcom,sm8650\0")
+  check("a SoC without a supported NPU has none", a.qualcomm_npus(str(qdt), str(qconf)) == [])
+with patch.object(a, "FASTRPC_NODE", str(qcom / "missing")), patch.object(a, "DMA_HEAP_NODE", str(qheap)):
+  (qdt / "compatible").write_bytes(b"qcom,x1e80100\0")
+  (qdt / "model").write_bytes(b"Microsoft Surface Pro 11th Edition (LCD)\0")
+  missing = a.qualcomm_npus(str(qdt), str(qconf))
+  check("an NPU whose node doesn't exist says the DSP hasn't started", "hasn't started" in missing[0]["issue"]
+        and str(qcom / "missing") in missing[0]["issue"], missing)
+qshut = qcom / "shut"
+qshut.write_bytes(b""); qshut.chmod(0)
+with patch.object(a, "FASTRPC_NODE", str(qshut)), patch.object(a, "DMA_HEAP_NODE", str(qheap)):
+  closed = a.qualcomm_npus(str(qdt), str(qconf))
+  check("an NPU this user can't open says who Omarchy opens it to", os.geteuid() == 0 or ("logged in at the machine" in closed[0]["issue"]
+        and str(qshut) in closed[0]["issue"] and "hasn't started" not in closed[0]["issue"]), closed)
+npu = {"vendor": "qualcomm", "family": "qualcomm-x1", "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True,
+       "memory_gib": 3.5, "max_memory_gib": 3.5, "dsp_dir": "/usr/share/qcom/x1e80100/microsoft/Denali/dsp", "issue": "", "sysfs": ""}
+with patch.object(a, "platform_name", return_value="aarch64-qualcomm"), patch.object(a, "amd_gpus", return_value=[]), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), \
+     patch.object(a, "qualcomm_npus", return_value=[dict(npu)]), patch.object(a, "meminfo", return_value={"MemTotal": 15 * 2**30}):
+  check("a Snapdragon X machine offers its NPU", [g["family"] for g in a.machine_profile()["gpus"]] == ["qualcomm-x1"])
+npu_runtime = dict(runtime, gpus=["qualcomm-x1"], run={"devices": ["fastrpc"], "group_add": "keep-groups"})
+check("an NPU runtime reaches the NPU through fastrpc", not a.validate_runtime("server", npu_runtime))
+check("an NPU runtime can't take a GPU's devices", bool(a.validate_runtime("server", dict(npu_runtime, run={"devices": ["fastrpc", "render"]}))))
+check("an NPU runtime needs the fastrpc device", bool(a.validate_runtime("server", dict(npu_runtime, run={"devices": []}))))
+check("a GPU runtime can't take the NPU's device", bool(a.validate_runtime("server", dict(runtime, run={"devices": ["render", "fastrpc"]}))))
+check("an NPU runtime runs on the NPU and not on a GPU", a.runtime_supports(npu_runtime, npu) and not a.runtime_supports(npu_runtime, gpu) and not a.runtime_supports(runtime, npu))
+check("the NPU gets its node, the DMA heap and the DSP folder read-only at /vendor/dsp",
+      a.device_lines(npu_runtime, npu) == ["AddDevice=/dev/fastrpc-cdsp", "AddDevice=/dev/dma_heap/system",
+                                           "Volume=/usr/share/qcom/x1e80100/microsoft/Denali/dsp:/vendor/dsp:ro"])
+try:
+  a.device_lines(npu_runtime, dict(npu, dsp_dir="/a b:/etc"))
+  check("an unsafe DSP folder is refused", False)
+except a.LocalError:
+  pass
+subids = Path(os.environ["HOME"]) / "subids"
+subids.write_text(f"{os.environ.get('USER') or Path(os.environ['HOME']).name}:100000:65536\n")
+qnode.chmod(0o444); qheap.chmod(0o444)
+with patch.object(a, "FASTRPC_NODE", str(qnode)), patch.object(a, "DMA_HEAP_NODE", str(qheap)), \
+     patch.object(a, "device_lines", return_value=[f"AddDevice={qnode}", f"AddDevice={qheap}", f"Volume={qconf}:/vendor/dsp:ro"]), \
+     patch.object(a, "_read", side_effect=lambda path, default="": subids.read_text() if path in ("/etc/subuid", "/etc/subgid") else default):
+  def preflight(gpu):
+    try:
+      a.preflight(npu_runtime, gpu)
+      return True
+    except a.LocalError as error:
+      return str(error)
+  check("the NPU's nodes need only read access, as FastRPC opens them", preflight(dict(npu, dsp_dir=str(qconf))) is True, preflight(dict(npu, dsp_dir=str(qconf))))
+  check("preflight reports why the NPU can't run yet", preflight(dict(npu, issue="update Omarchy")) == "update Omarchy")
+  check("preflight reports a DSP folder removed since detection", "is gone" in str(preflight(dict(npu, dsp_dir=str(qcom / "removed")))))
+# The NPU's buffers come from the system DMA heap: pinned, charged to no cgroup, one per buffer
+# however many descriptors share it.
+dma_root, dma_proc = Path(os.environ["HOME"]) / "dma-cg", Path(os.environ["HOME"]) / "dma-proc"
+(dma_root / "npu.service").mkdir(parents=True)
+(dma_root / "npu.service" / "memory.stat").write_text(f"anon {2**27}\nfile {2**30}\n")
+(dma_root / "npu.service" / "cgroup.procs").write_text("4242\n")
+(dma_proc / "4242" / "fdinfo").mkdir(parents=True)
+for fd, ino, size, exporter in ((3, 11, 2**30, "system"), (4, 11, 2**30, "system"), (5, 12, 2**29, "system"), (6, 13, 2**30, "amdgpu")):
+  (dma_proc / "4242" / "fdinfo" / str(fd)).write_text(f"pos:\t0\nflags:\t02\nsize:\t{size}\ncount:\t2\nexp_name:\t{exporter}\nino:\t{ino}\n")
+with patch.object(a, "_nvidia_compute_vram_bytes", return_value=0):
+  check("a model's DMA heap buffers count as held, once per buffer, and other exporters' don't",
+        a.held_bytes("/npu.service", str(dma_root), str(dma_proc)) == 2**27 + 2**30 + 2**29,
+        a.held_bytes("/npu.service", str(dma_root), str(dma_proc)))
+npu_catalog = SimpleNamespace(recipes={"npu-model": {"runtime": "npu", "variant": [{"ctx": 4096, "peak_ram_gib": 4, "peak_gpu_gib": 3}]}},
+                              runtimes={"npu": npu_runtime})
+check("a model for an NPU that isn't ready is unavailable, and says why",
+      a.compatibility(npu_catalog, "npu-model", {"ram_gib": 15, "ram_class": 32}, dict(npu, issue="update Omarchy"))
+      == (None, "update Omarchy")
+      and a.compatibility(npu_catalog, "npu-model", {"ram_gib": 15, "ram_class": 32}, npu)[0] is not None)
+check("a variant bigger than the NPU's window doesn't fit it", not a.fits({"ctx": 4096, "peak_ram_gib": 5, "peak_gpu_gib": 3.8}, {"ram_gib": 15, "ram_class": 32}, npu)[0]
+      and a.fits({"ctx": 4096, "peak_ram_gib": 5, "peak_gpu_gib": 3.2}, {"ram_gib": 15, "ram_class": 32}, npu)[0])
 
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
@@ -1412,6 +1542,8 @@ env_rt = copy.deepcopy(rt)
 env_rt["inputs"]["model"] = {"env": "MODEL_PATH"}
 env_text = a.render_container("model", changed, env_rt, variant, roles, gpu, "a" * 16)
 check("environment values are quoted and escaped", 'Environment="MODEL_PATH=/models/50%% $$HOME \\"quoted space\\" \\\\tail"' in env_text)
+fixed_text = a.render_container("model", changed, dict(rt, env={"BACKEND_DEVICES": "2"}), variant, roles, gpu, "a" * 16)
+check("a runtime's fixed env becomes an Environment= line of the unit", 'Environment="BACKEND_DEVICES=2"' in fixed_text)
 positional_rt = copy.deepcopy(runtime)
 positional_rt["command"] = ["server", "serve"]
 positional_rt["inputs"]["model"] = {"positional": True}
@@ -2401,6 +2533,37 @@ for response, succeeds in (([(200, b"")], False),
     else:
       raises("first start refuses failed authentication or wrong model ID", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile))
       check("failed first check stops the model and retains its check obligation", ("stop", a.unit_name(rid)) in [call.args for call in systemctl.call_args_list] and a.load_model(rid)["unchecked"])
+with patch.object(a, "unit_active", return_value=False), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), patch.object(a, "manifest_gpu", return_value=dict(npu, issue="The NPU can't be opened")), patch.object(a, "check_headroom") as headroom, patch.object(a, "systemctl") as systemctl:
+  raises("a start reports why the NPU can't run now", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile))
+  check("a start the NPU can't take starts nothing", not headroom.called and not systemctl.called)
+  check("the panel greys out a model the NPU can't take, with the reason",
+        a.start_fit(a.load_model(rid), profile) == (False, "The NPU can't be opened"))
+# health.prompt: a start isn't done until the model answers one short prompt.
+prompt_rt = {"health": {"probe": ["true"], "prompt": True}}
+with patch.object(a.urllib.request, "urlopen") as opened:
+  a.answer_check(rid, "test-key", {"health": {"probe": ["true"]}})
+  check("a runtime without health.prompt sends no prompt", not opened.called)
+broken = a.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, io.BytesIO(b'{"error":{"code":500,"message":"Compute error.","type":"server_error"}}'))
+with patch.object(a.urllib.request, "urlopen", side_effect=broken):
+  raises("a model that loads but can't compute fails its start, with the server's reason",
+         lambda: a.answer_check(rid, "test-key", prompt_rt), "500: Compute error.")
+with patch.object(a.urllib.request, "urlopen", side_effect=a.urllib.error.URLError("refused")):
+  raises("a model that doesn't answer the prompt fails its start", lambda: a.answer_check(rid, "test-key", prompt_rt), "didn't answer")
+class Answered:
+  def __enter__(self): return self
+  def __exit__(self, *rest): return False
+  def read(self, limit=None): return b'{"choices":[]}'
+with patch.object(a.urllib.request, "urlopen", return_value=Answered()) as opened:
+  a.answer_check(rid, "test-key", prompt_rt)
+  sent = opened.call_args.args[0]
+  check("the prompt asks for one token with the model's key",
+        json.loads(sent.data)["max_tokens"] == 1 and sent.unredirected_hdrs.get("Authorization") == "Bearer test-key")
+check("health.prompt must be a boolean", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": "yes"}))))
+check("health.prompt is only for an OpenAI API", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, api="sdcpp", health={"probe": ["true"], "prompt": True}))))
+check("health.prompt = true validates", not a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": True})))
+with patch.object(a, "unit_active", return_value=False), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), patch.object(a, "check_headroom", return_value=(100.0, 90.0)), patch.object(a, "free_memory", return_value=(52.0, 64.0)), patch.object(a, "ensure_image"), patch.object(a, "ensure_key", return_value="test-key"), patch.object(a, "answer_check", side_effect=a.LocalError("The model loaded but answered a prompt with 500", "Loaded but can't answer")), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")) as systemctl:
+  raises("a start whose model can't answer fails", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile), "answered a prompt")
+  check("and stops the model it started", ("stop", a.unit_name(rid)) in [call.args for call in systemctl.call_args_list])
 check("a pair's memory is both ranks'", a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, 120.0, 29.0) == 181.0 and a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, None, 29.0) == 180.0 and a.ram_used_gib({}, 100.0, 10.0, None, None) == 90.0)
 check("a pair's memory is shown against both machines", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 243.6 and a.nodes_ram_gib({}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 121.9)
 check("a pair's memory total is its own peer's, not a later link's", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}, "profile": {"pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.3", "ram_gib": 60.0}}) == 243.6)
