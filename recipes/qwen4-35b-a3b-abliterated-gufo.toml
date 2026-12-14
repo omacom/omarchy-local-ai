@@ -1,0 +1,71 @@
+# Abliterated (refusal-removed) Qwen4 35B-A3B, served on the Gufo engine (Strix Halo).
+# Loopback only: never put on the tailnet (no `omarchy models share`) without a deliberate
+# decision to expose it. Publishing this recipe (configuration) does not expose the endpoint.
+#
+# Why UD-Q4_K_XL and NOT the orcarouter Mix-33G (finding 2026-12-10):
+#   Gufo's qwen4exp text provider validates the GGUF's tensors, not just general.architecture.
+#   It ACCEPTS the Dynamic UD-Q4_K_XL layout (the official qwen4-35b-a3b-gufo uses it) and
+#   REJECTS the orcarouter Mix-33G mixed quant with "No text provider found for model architecture".
+#   The SC117 build is base_model unsloth/Qwen4-35B-A3B-GGUF re-quantized UD-Q4_K_XL with the
+#   abliterate applied, so it keeps the UD layout + the embedded blk.40 MTP head the provider
+#   expects. Verified on a Strix Halo host 2026-12-10: loads in 11 s at ctx 262144 with
+#   --speculative mtp, serves uncensored, decode ~75-100 tok/s.
+name = "Qwen4 35B-A3B abliterated UD-Q4_K_XL"
+runtime = "gufo"
+vendor = "qwen"
+architecture = "moe"
+# The source repository publishes a BF16 vision projector; images go through it.
+input = ["text", "image"]
+# The GGUF's embedded chat template refuses any reasoning effort but these with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+experimental = true
+download_gib = 34.7
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/qwen4-35b-a3b-abliterated-gufo-strix-halo.toml"
+
+# SC117's Unsloth-Dynamic UD-Q4_K_XL abliterated build (two shards, with the built-in blk.40 MTP
+# head Gufo drives through --speculative mtp) plus the BF16 vision projector. base_model
+# unsloth/Qwen4-35B-A3B-GGUF, apache-2.0. Sizes/sha256 as Hugging Face lists them at this revision.
+[[artifacts]]
+repo = "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF"
+revision = "8e83888d9935112e126c806a859fa32c17a6cba7"
+license = "apache-2.0"
+files = [
+  "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+  "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf"
+
+# Full 256K window, one preallocated session, RAM prompt cache capped at 4 GiB (the official 64 GB
+# variant's cap) so it fits a 60 GiB host beside the desktop. Measured 2026-12-10 (sessions=1,
+# --speculative mtp): GTT peak 38.0 GiB, RAM peak 50.5 GiB with the auto cache; the 4 GiB cap keeps
+# it under that. NOTE: on a 60 GiB host with the desktop up (~51 free) the 256K footprint is right
+# at the edge: free RAM or use the smaller-context variant if admission is refused.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 51
+peak_gpu_gib = 40
+args = ["--cache-ram-bytes", "4294967296"]
+
+# Half-context variant for 64 GB hosts running the desktop: same 4 GiB cache-ram cap,
+# smaller KV cache. Peaks measured 2026-12-11 on a 64 GB Strix Halo (load + probe under ctx
+# 131072, --speculative mtp --sessions 1): RAM peak 46.0 GiB, GTT peak 35.5 GiB.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 46
+peak_gpu_gib = 36
+args = ["--cache-ram-bytes", "4294967296"]
+
+# Qwen4's recommended thinking-mode defaults (embedded in the GGUF / model card).
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# Built-in MTP drafting from the target GGUF's blk.40 (--speculative mtp). One session for the RAM
+# budget (the official uses 2 on 192 GB). Images load their projector through --mmproj.
+[server]
+args = ["--speculative", "mtp", "--sessions", "1", "--mmproj", "/models/mmproj-BF16.gguf"]
