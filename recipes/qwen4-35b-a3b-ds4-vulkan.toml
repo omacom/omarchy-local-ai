@@ -9,6 +9,10 @@ input = ["text", "image"]
 reasoning_efforts = ["low", "high", "xhigh"]
 
 [[hardware]]
+gpu = "apple-m1-max"
+measured = "measurements/qwen4-35b-a3b-ds4-vulkan-apple-m1-max.toml"
+
+[[hardware]]
 gpu = "apple-m2-max"
 measured = "measurements/qwen4-35b-a3b-ds4-vulkan-apple-m2-max.toml"
 

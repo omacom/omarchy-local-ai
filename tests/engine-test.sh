@@ -734,11 +734,12 @@ check("bench system_name falls back to device-tree model when DMI strings are em
       == "Apple MacBook Pro (14-inch, M2 Max)")
 real_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
 qw4_apple_recipe = real_cat.recipes["qwen4-35b-a3b-ds4-vulkan"]
-def _apple_prof(ram_gib, family="apple-m2-max"):
+def _apple_prof(ram_gib, family="apple-m2-max", memory_gib=None, sysfs=""):
+  mem = round(min(ram_gib * a.APPLE_MEMORY_SHARE, a.APPLE_LEGACY_SYSMEM_MAX_GIB), 2) if memory_gib is None else memory_gib
   gpu = {"vendor": "apple", "family": family, "render_node": "/dev/dri/renderD128", "unified": True,
-         "memory_gib": round(min(ram_gib * a.APPLE_MEMORY_SHARE, a.APPLE_LEGACY_SYSMEM_MAX_GIB), 2)}
+         "memory_gib": mem, "apple_memory_sysfs": sysfs}
   gpu["max_memory_gib"] = a.gpu_memory_ceiling_gib(gpu, ram_gib)
-  return {"platform": "aarch64-apple", "ram_gib": ram_gib, "gpus": [gpu]}, gpu
+  return {"platform": "aarch64-apple", "ram_gib": ram_gib, "ram_class": a.ram_class(ram_gib), "gpus": [gpu]}, gpu
 p16, g16 = _apple_prof(15.1, "apple-m4")
 v16, r16 = a.pick_variant(qw4_apple_recipe, p16, g16)
 p24, g24 = _apple_prof(23.1, "apple-m4")
@@ -753,6 +754,16 @@ check("qwen4-35b-a3b-ds4-vulkan variant selection fits 36/96 GB resident 64K and
       and v36 is not None and v36["ctx"] == 65536 and v36["peak_ram_gib"] == 26 and v36["peak_gpu_gib"] == 25
       and v96 is not None and v96["ctx"] == 65536,
       repr({"v16": (v16, r16), "v24": (v24, r24), "v36": v36, "v96": v96}))
+m1_sysfs_prof, m1_sysfs_gpu = _apple_prof(62.8, "apple-m1-max", memory_gib=47.08, sysfs="/sys/class/drm/renderD128/device/gpu_memory")
+m1_legacy_prof, m1_legacy_gpu = _apple_prof(62.8, "apple-m1-max")
+m1_best_sysfs = a.resolve_best(real_cat, m1_sysfs_prof, m1_sysfs_gpu)
+m1_best_legacy = a.resolve_best(real_cat, m1_legacy_prof, m1_legacy_gpu)
+m1_measured = a.load_measurement(real_cat, qw4_apple_recipe, m1_sysfs_prof, m1_sysfs_gpu)
+check("apple-m1-max 64 GB resolves best to qwen4-35b-a3b-ds4-vulkan under both gpu_memory sysfs (47.08 GiB) and legacy ceiling",
+      m1_best_sysfs[0] == "qwen4-35b-a3b-ds4-vulkan" and m1_best_sysfs[1]["ctx"] == 65536
+      and m1_best_legacy[0] == "qwen4-35b-a3b-ds4-vulkan" and m1_best_legacy[1]["ctx"] == 65536
+      and m1_measured.get("short", {}).get("decode_tok_s") == 45.9,
+      repr({"sysfs": m1_best_sysfs[:2], "legacy": m1_best_legacy[:2], "measured": m1_measured}))
 
 # Discrete vram_class matching, measurement lookup and validation.
 vram_entry = {"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dgpu-model"]}
