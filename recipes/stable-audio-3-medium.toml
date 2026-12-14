@@ -20,6 +20,11 @@ measured = "measurements/stable-audio-3-medium-xps14.toml"
 gpu = "intel-arc-b390"
 measured = "measurements/stable-audio-3-medium-xps14.toml"
 
+# CPU run on a Ryzen 7 7800X3D. The GPU identifies the host.
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/stable-audio-3-medium-ryzen7800x3d.toml"
+
 [[artifacts]]
 repo = "stabilityai/stable-audio-3-optimized"
 revision = "30cb2644da54bfa63275d1bc7f1fa67fc718680f"

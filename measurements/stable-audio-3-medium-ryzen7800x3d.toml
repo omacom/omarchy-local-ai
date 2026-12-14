@@ -1,0 +1,29 @@
+recipe = "stable-audio-3-medium"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/stable-audio-3@sha256:1e97e09f1c7f9259a9f74512f2cfa8523f3c9f933d407cfb6b58ecfb244d1ba8"
+load_seconds = 3.0
+fileset = "78e3b6d370406792"
+method = "CPU only. One 60 s and one 180 s instrumental through /synth, seed 4080, 8 steps, 192 kbit/s MP3. Timed from submission through retrieval. Decoded with ffmpeg to check durations. Memory peak from the systemd user unit, including file cache."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4080-super"
+ram_class = 32
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 7 7800X3D 8-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+peak_ram_gib = 3.0
+total_gib = 30.5
+peak_gpu_gib = 0.0
+
+[music]
+song_60s_rendered_s = 25.07
+song_180s_rendered_s = 69.92
+
+[[artifacts]]
+repo = "stabilityai/stable-audio-3-optimized"
+revision = "30cb2644da54bfa63275d1bc7f1fa67fc718680f"

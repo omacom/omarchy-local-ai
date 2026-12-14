@@ -12,6 +12,11 @@ download_gib = 0.97
 gpu = "cpu"
 measured = "measurements/parakeet-kokoro-voice-ryzen9955hx.toml"
 
+# CPU run on a Ryzen 7 7800X3D. The GPU identifies the host.
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/parakeet-kokoro-voice-ryzen7800x3d.toml"
+
 [[artifacts]]
 repo = "onnx-community/silero-vad"
 revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
