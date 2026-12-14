@@ -1,0 +1,583 @@
+From 44fbee7af54142952c271f20e11f6607bf36b5c4 Mon Sep 17 00:00:00 2001
+From: drowzeys <264866615+drowzeys@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:34:58 -0500
+Subject: [PATCH 1/4] flashnext cuda: a build-time checkpoint shape, with
+ Qwen4-35B-A3B's beside Flash Next's
+
+-Dflashnext-shape=a3b builds the Flash Next CUDA engine and its kernels for
+2048 columns, 40 layers, 16 query heads, 256 experts (top-8) and 32 DeltaNet
+value heads. The default build keeps Flash Next's constants.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01HnVsffUcNvizabndiZ5V3Y
+---
+ build.zig                                     |  8 +++-
+ zig/build/cuda.zig                            |  2 +-
+ zig/build/cuda_kernels.zig                    |  8 ++++
+ zig/build/options.zig                         |  2 +
+ zig/kernels/cuda/flashnext_batch.cu           | 23 ++++++----
+ zig/kernels/cuda/flashnext_gdn.cu             |  7 ++-
+ zig/kernels/cuda/flashnext_gdn_fused.cuh      |  6 +--
+ zig/kernels/cuda/flashnext_gdn_tpr.cuh        |  4 +-
+ zig/kernels/cuda/flashnext_hc.cu              | 11 +++--
+ zig/kernels/cuda/flashnext_hcn.cu             |  7 ++-
+ zig/src/families/flashnext/cuda_batch_hc.zig  |  2 +-
+ .../families/flashnext/cuda_batch_lanes.zig   |  2 +-
+ .../families/flashnext/cuda_batch_state.zig   |  2 +-
+ zig/src/families/flashnext/cuda_gdn.zig       |  2 +-
+ zig/src/families/flashnext/cuda_glue.zig      |  2 +-
+ zig/src/families/flashnext/cuda_heads.zig     |  6 +--
+ zig/src/families/flashnext/cuda_prompt_wt.zig | 27 ++++++------
+ zig/src/families/flashnext/cuda_shape.zig     | 43 +++++++++++++++++++
+ .../families/flashnext/cuda_tile_kernels.zig  |  5 ++-
+ zig/src/families/flashnext/cuda_tiles.zig     |  2 +-
+ zig/src/families/flashnext/cuda_widths.zig    |  2 +-
+ zig/src/families/flashnext/hybrid_sources.zig |  2 +-
+ zig/src/server/main.zig                       |  3 ++
+ 23 files changed, 131 insertions(+), 47 deletions(-)
+ create mode 100644 zig/src/families/flashnext/cuda_shape.zig
+
+diff --git a/build.zig b/build.zig
+index c1d9d7d7..4630da20 100644
+--- a/build.zig
++++ b/build.zig
+@@ -97,6 +97,11 @@ pub fn build(b: *std.Build) void {
+     const slide_test_hooks = b.option(bool, "slide-test-hooks", "Living Weights test hooks, such as TF_SLIDE_FORGET_FAIL (never in a release)") orelse false;
+     if (slide_test_hooks and release_version != null) @panic("-Dslide-test-hooks is for test builds: a -Dversion release never carries it");
+     build_options.addOption(bool, "slide_test_hooks", slide_test_hooks);
++    // The Flash Next CUDA engine holds one checkpoint shape a build (families/flashnext/cuda_shape.zig).
++    const flashnext_shape = b.option([]const u8, "flashnext-shape", "Flash Next CUDA shape: flashnext (default) or a3b (Qwen4-35B-A3B)") orelse "flashnext";
++    const flashnext_a3b = std.mem.eql(u8, flashnext_shape, "a3b");
++    if (!flashnext_a3b and !std.mem.eql(u8, flashnext_shape, "flashnext")) @panic("-Dflashnext-shape takes flashnext or a3b");
++    build_options.addOption(bool, "flashnext_a3b", flashnext_a3b);
+     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "debug, safe, fast or small (default fast)") orelse .fast;
+     // Nemotron's draft vocabulary (zig/src/families/nemotron/draft_ids.txt), for every backend
+     const ids_files = b.addWriteFiles();
+@@ -220,7 +225,8 @@ pub fn build(b: *std.Build) void {
+     const dashboard = b.createModule(.{ .root_source_file = b.path("zig/src/server/dashboard_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
+     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dashboard })).step);
+     // the backend options are declared for every target, so one build script may pass the same flags on every OS
+-    const cuda_options = @import("zig/build/options.zig").cuda(b);
++    var cuda_options = @import("zig/build/options.zig").cuda(b);
++    cuda_options.flashnext_a3b = flashnext_a3b;
+     // their selftests read checkpoints through mmap, which Windows lacks
+     if (target.result.os.tag != .windows) {
+         @import("zig/build/h3_image_decoder_cuda.zig").steps(b, target, optimize, cuda_options, test_step);
+diff --git a/zig/build/cuda.zig b/zig/build/cuda.zig
+index e35b975b..8a3e220d 100644
+--- a/zig/build/cuda.zig
++++ b/zig/build/cuda.zig
+@@ -77,7 +77,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
+         if (prebuilt) |dir| {
+             image.* = b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) }));
+         } else if (nvcc) |tool| {
+-            image.* = fatbin(b, tool, version.?, catalog.nativeFp(b.allocator, k, opts.native_fp_decode), sms);
++            image.* = fatbin(b, tool, version.?, catalog.flashnextShape(b.allocator, catalog.nativeFp(b.allocator, k, opts.native_fp_decode), opts.flashnext_a3b), sms);
+         }
+         if (image.*) |file| fatbin_step.dependOn(&b.addInstallFile(file, b.fmt("fatbin/{s}.fatbin", .{k.name})).step);
+     }
+diff --git a/zig/build/cuda_kernels.zig b/zig/build/cuda_kernels.zig
+index 85e64d3a..f00b3546 100644
+--- a/zig/build/cuda_kernels.zig
++++ b/zig/build/cuda_kernels.zig
+@@ -46,6 +46,14 @@ pub fn nativeFp(gpa: std.mem.Allocator, k: Kernel, on: bool) Kernel {
+     return out;
+ }
+ 
++/// `k` as -Dflashnext-shape=a3b builds it: Flash Next's units take Qwen4-35B-A3B's 32 value heads, 8 column slices and 256 low-rank columns.
++pub fn flashnextShape(gpa: std.mem.Allocator, k: Kernel, a3b: bool) Kernel {
++    if (!a3b or !std.mem.startsWith(u8, k.name, "flashnext_")) return k;
++    var out = k;
++    out.flags = std.mem.concat(gpa, []const u8, &.{ k.flags, &.{ "-DTF_FLASHNEXT_NV=32", "-DTF_FLASHNEXT_NC=8", "-DTF_FLASHNEXT_LOWG=4" } }) catch @panic("OOM");
++    return out;
++}
++
+ /// Whether `sms` leaves at least one of `ks` a real image: every target below every kernel's min_sm embeds nothing.
+ pub fn anyImage(ks: []const Kernel, sms: []const u8) bool {
+     var it = std.mem.tokenizeScalar(u8, sms, ',');
+diff --git a/zig/build/options.zig b/zig/build/options.zig
+index 8b7f55bc..c516854b 100644
+--- a/zig/build/options.zig
++++ b/zig/build/options.zig
+@@ -17,6 +17,8 @@ pub const Cuda = struct {
+     flashnext_ids: ?[]const u8,
+     flashnext_count: []const u8,
+     flashnext_fixtures: ?[]const u8,
++    /// -Dflashnext-shape=a3b: the Flash Next kernels take Qwen4-35B-A3B's DeltaNet heads (set by build.zig).
++    flashnext_a3b: bool = false,
+ };
+ 
+ /// The CUDA options for every target: a script that passes them where no CUDA step runs is not refused.
+diff --git a/zig/kernels/cuda/flashnext_batch.cu b/zig/kernels/cuda/flashnext_batch.cu
+index c52f1833..5df3294f 100644
+--- a/zig/kernels/cuda/flashnext_batch.cu
++++ b/zig/kernels/cuda/flashnext_batch.cu
+@@ -46,7 +46,12 @@ template <int NK, int NV> struct G {
+ };
+ 
+ // The whole layer's heads, for the pending-row kernels that have no _h8 twin (a template's own NK, NV hide these).
+-constexpr int NK = 16, NV = 48;
++// One build holds one checkpoint shape (-Dflashnext-shape): Flash Next's 48 value heads, 10 column slices and 320
++// low-rank columns, or Qwen4-35B-A3B's 32, 8 and 256.
++#ifndef TF_FLASHNEXT_NV
++#define TF_FLASHNEXT_NV 48
++#endif
++constexpr int NK = 16, NV = TF_FLASHNEXT_NV;
+ 
+ static __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
+ 
+@@ -124,7 +129,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front(
+         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
+         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
+         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
+-    gdn_front<16, 48, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
++    gdn_front<16, TF_FLASHNEXT_NV, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+ }
+ 
+ // fn_gdn_front (whole heads) with the window's k, v and gates into the log after its pending rows (q as there).
+@@ -142,7 +147,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_h8(
+         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
+         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
+         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
+-    gdn_front<8, 24, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
++    gdn_front<8, TF_FLASHNEXT_NV / 2, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+ }
+ 
+ // The chain through the chunk from state_in to state_out (in place, or apart for a rollback): a warp 4 state rows.
+@@ -216,13 +221,13 @@ static __device__ __forceinline__ void gdn_rows(
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows(
+         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+         const float* __restrict__ gb, float* state, int rows, float* __restrict__ ys_out) {
+-    gdn_rows<16, 48>(qn, kn, v, gb, state, state, rows, ys_out);
++    gdn_rows<16, TF_FLASHNEXT_NV>(qn, kn, v, gb, state, state, rows, ys_out);
+ }
+ 
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
+         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+         const float* __restrict__ gb, const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
+-    gdn_rows<16, 48>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
++    gdn_rows<16, TF_FLASHNEXT_NV>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+ }
+ 
+ // A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
+@@ -326,13 +331,13 @@ extern "C" __global__ void fn_late_roll(const fn_roll::Jobs t, int keep) {
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_h8(
+         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+         const float* __restrict__ gb, float* state, int rows, float* __restrict__ ys_out) {
+-    gdn_rows<8, 24>(qn, kn, v, gb, state, state, rows, ys_out);
++    gdn_rows<8, TF_FLASHNEXT_NV / 2>(qn, kn, v, gb, state, state, rows, ys_out);
+ }
+ 
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to_h8(
+         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
+         const float* __restrict__ gb, const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
+-    gdn_rows<8, 24>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
++    gdn_rows<8, TF_FLASHNEXT_NV / 2>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+ }
+ 
+ template <int NK, int NV>
+@@ -368,14 +373,14 @@ static __device__ __forceinline__ void gdn_norm(
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm(
+         const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ norm_w,
+         float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs) {
+-    gdn_norm<16, 48>(ys_in, P, norm_w, eps, out, xs);
++    gdn_norm<16, TF_FLASHNEXT_NV>(ys_in, P, norm_w, eps, out, xs);
+ }
+ 
+ // fn_gdn_norm on one rank's 24 value heads (z read from its 8,240-wide projection rows).
+ extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm_h8(
+         const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ norm_w,
+         float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs) {
+-    gdn_norm<8, 24>(ys_in, P, norm_w, eps, out, xs);
++    gdn_norm<8, TF_FLASHNEXT_NV / 2>(ys_in, P, norm_w, eps, out, xs);
+ }
+ 
+ // ---- sparse attention (QSA): each row's blocks ----------------------------------------------------------------------
+diff --git a/zig/kernels/cuda/flashnext_gdn.cu b/zig/kernels/cuda/flashnext_gdn.cu
+index 040d708c..6e160b57 100644
+--- a/zig/kernels/cuda/flashnext_gdn.cu
++++ b/zig/kernels/cuda/flashnext_gdn.cu
+@@ -5,7 +5,12 @@
+ #include "common/reduce.cuh"
+ #include "common/act.cuh"
+ 
+-constexpr int NK = 16, NV = 48, DK = 128, DV = 128, TAPS = 4;
++// One build holds one checkpoint shape (-Dflashnext-shape): Flash Next's 48 value heads, 10 column slices and 320
++// low-rank columns, or Qwen4-35B-A3B's 32, 8 and 256.
++#ifndef TF_FLASHNEXT_NV
++#define TF_FLASHNEXT_NV 48
++#endif
++constexpr int NK = 16, NV = TF_FLASHNEXT_NV, DK = 128, DV = 128, TAPS = 4;
+ 
+ static __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
+ 
+diff --git a/zig/kernels/cuda/flashnext_gdn_fused.cuh b/zig/kernels/cuda/flashnext_gdn_fused.cuh
+index 97443c36..847e31fa 100644
+--- a/zig/kernels/cuda/flashnext_gdn_fused.cuh
++++ b/zig/kernels/cuda/flashnext_gdn_fused.cuh
+@@ -241,9 +241,9 @@ extern "C" __global__ void __launch_bounds__(gdn_fused::THREADS) fn_gdn_fused(
+         float* __restrict__ ys_out, int cut0, float* cut0_state, int cut1, float* cut1_state) {
+     // a pass without a mark inside (nearly all) runs the chain without the per-row check
+     if (cut0 == 0 && cut1 == 0)
+-        gdn_fused::run<16, 48, false>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, 0, nullptr, 0, nullptr);
++        gdn_fused::run<16, TF_FLASHNEXT_NV, false>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, 0, nullptr, 0, nullptr);
+     else
+-        gdn_fused::run<16, 48, true>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, cut0, cut0_state, cut1, cut1_state);
++        gdn_fused::run<16, TF_FLASHNEXT_NV, true>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, cut0, cut0_state, cut1, cut1_state);
+ }
+ 
+ // fn_gdn_fused on one rank's 8 key and 24 value heads (8,240-wide projection rows, a 5,120-channel conv window).
+@@ -253,5 +253,5 @@ extern "C" __global__ void __launch_bounds__(gdn_fused::THREADS) fn_gdn_fused_h8
+         const __nv_bfloat16* __restrict__ norm_w, float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs,
+         float* __restrict__ ys_out) {
+     // the marks run with whole heads only: a rank's half set never cuts
+-    gdn_fused::run<8, 24, false>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, 0, nullptr, 0, nullptr);
++    gdn_fused::run<8, TF_FLASHNEXT_NV / 2, false>(P, cs, cw, a_log, dt_bias, state_in, state_out, rows, norm_w, eps, out, xs, ys_out, 0, nullptr, 0, nullptr);
+ }
+diff --git a/zig/kernels/cuda/flashnext_gdn_tpr.cuh b/zig/kernels/cuda/flashnext_gdn_tpr.cuh
+index 777d8567..547acc7f 100644
+--- a/zig/kernels/cuda/flashnext_gdn_tpr.cuh
++++ b/zig/kernels/cuda/flashnext_gdn_tpr.cuh
+@@ -118,12 +118,12 @@ __device__ __forceinline__ void chain(const float* __restrict__ qn, const float*
+ extern "C" __global__ void __launch_bounds__(256) fn_gdn_chain_tpr(const float* qn, const float* kn, const float* v,
+                                                                  const float* gb, const float* state_in, float* state_out,
+                                                                  int rows, float* ys_out) {
+-    gdn_tpr::chain<16, 48, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
++    gdn_tpr::chain<16, TF_FLASHNEXT_NV, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+ }
+ 
+ // fn_gdn_chain_tpr on one rank's 8 key and 24 value heads.
+ extern "C" __global__ void __launch_bounds__(256) fn_gdn_chain_tpr_h8(const float* qn, const float* kn, const float* v,
+                                                                     const float* gb, const float* state_in,
+                                                                     float* state_out, int rows, float* ys_out) {
+-    gdn_tpr::chain<8, 24, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
++    gdn_tpr::chain<8, TF_FLASHNEXT_NV / 2, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+ }
+diff --git a/zig/kernels/cuda/flashnext_hc.cu b/zig/kernels/cuda/flashnext_hc.cu
+index 928e6fdc..96e80b2b 100644
+--- a/zig/kernels/cuda/flashnext_hc.cu
++++ b/zig/kernels/cuda/flashnext_hc.cu
+@@ -177,19 +177,22 @@ __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_b
+         }
+ }
+ 
+-// Flash Next's shape: 2560 columns (10 slices), 4 streams.
++// The build's shape: 2560 columns (10 slices) or, with -Dflashnext-shape=a3b, 2048 (8); 4 streams.
++#ifndef TF_FLASHNEXT_NC
++#define TF_FLASHNEXT_NC 10
++#endif
+ extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm0(const __nv_bfloat16* H, float* PSS, const float* SCALE, __nv_bfloat16* NORM, float eps) {
+-    hc_writeback_norm<0, 10, 4>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1);
++    hc_writeback_norm<0, TF_FLASHNEXT_NC, 4>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1);
+ }
+ 
+ extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_moe(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const __nv_bfloat16* INJ,
+     const float* Y, const float* WTS, const float* SCALE, __nv_bfloat16* NORM, float eps, int TOPK, int SLOTS) {
+-    hc_writeback_norm<2, 10, 4>(H, HOUT, PSS, nullptr, INJ, Y, WTS, SCALE, NORM, 0, eps, TOPK, SLOTS, 1);
++    hc_writeback_norm<2, TF_FLASHNEXT_NC, 4>(H, HOUT, PSS, nullptr, INJ, Y, WTS, SCALE, NORM, 0, eps, TOPK, SLOTS, 1);
+ }
+ 
+ extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_slices(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* BR,
+     const __nv_bfloat16* INJ, long long RS, const float* SCALE, __nv_bfloat16* NORM, float eps, int WORLD) {
+-    hc_writeback_norm<4, 10, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD);
++    hc_writeback_norm<4, TF_FLASHNEXT_NC, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD);
+ }
+ 
+ // qmm._qmm_hcdown, block (16 rows, 64 columns, K slice): the slice's normed rows times the down rows, fp32 to PART.
+diff --git a/zig/kernels/cuda/flashnext_hcn.cu b/zig/kernels/cuda/flashnext_hcn.cu
+index 70c2be9a..c14ea59b 100644
+--- a/zig/kernels/cuda/flashnext_hcn.cu
++++ b/zig/kernels/cuda/flashnext_hcn.cu
+@@ -1,6 +1,11 @@
+ // Flash Next's BF16 read-out prompt tiles: the down at three row tiles and the up+mix (flashnext_hcn.cuh's bodies).
+ #include "flashnext_hcn.cuh"
+ 
++// The up tile's K in 64-column groups: the build's low-rank width (320, or 256 with -Dflashnext-shape=a3b).
++#ifndef TF_FLASHNEXT_LOWG
++#define TF_FLASHNEXT_LOWG 5
++#endif
++
+ #define HCN_DOWN(NAME, MT)                                                                                                 \
+     extern "C" __global__ void __launch_bounds__(hcn::DN_THREADS) NAME(                                                   \
+         const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS, const float* __restrict__ SCALE,              \
+@@ -17,5 +22,5 @@ extern "C" __global__ void __launch_bounds__(256) fn_hcn_up3(const __nv_bfloat16
+                                                              const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
+                                                              const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ MIXED,
+                                                              float* __restrict__ XSM, int M, int D, int NC, float eps) {
+-    hcn::upmix_body<3, 5>(ACT, W, H, PSS, SCALE, MIXED, XSM, M, D, NC, eps);
++    hcn::upmix_body<3, TF_FLASHNEXT_LOWG>(ACT, W, H, PSS, SCALE, MIXED, XSM, M, D, NC, eps);
+ }
+diff --git a/zig/src/families/flashnext/cuda_batch_hc.zig b/zig/src/families/flashnext/cuda_batch_hc.zig
+index 4d81fada..22649ed4 100644
+--- a/zig/src/families/flashnext/cuda_batch_hc.zig
++++ b/zig/src/families/flashnext/cuda_batch_hc.zig
+@@ -19,7 +19,7 @@ pub fn on() bool {
+ 
+ /// Whether hc_w's read-out takes its normed rows from the writeback: native, nothing kept, 64 rows or more, unfused.
+ pub fn fuses(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) bool {
+-    return n >= 64 and hc_w.down.native != null and std.meta.eql(keep, parts.HcKeep{}) and dims == 2560 and
++    return n >= 64 and hc_w.down.native != null and std.meta.eql(keep, parts.HcKeep{}) and
+         streams == 4 and pass.tri.writebackOwned() and pass.k.forms.hc_fuse and !promptFused(pass, hc_w, n);
+ }
+ 
+diff --git a/zig/src/families/flashnext/cuda_batch_lanes.zig b/zig/src/families/flashnext/cuda_batch_lanes.zig
+index b5dfb8d7..6e52a1d2 100644
+--- a/zig/src/families/flashnext/cuda_batch_lanes.zig
++++ b/zig/src/families/flashnext/cuda_batch_lanes.zig
+@@ -73,7 +73,7 @@ pub fn useAttn(pass: anytype, n: usize) bool {
+     if (!pass.m.layers[0].heads.eql(.full)) return false;
+     for (pass.lanes) |l| {
+         if (l.seq.media != null or l.seq.pg.pt != 0 or l.rows == 0 or l.rows > glue.ahead_rows) return false;
+-        if (l.seq.kc.len > wt.layers_n / 4 or l.seq.scores != pass.lanes[0].seq.scores or l.pos + l.rows > l.seq.cap) return false;
++        if (l.seq.kc.len > wt.attn_n or l.seq.scores != pass.lanes[0].seq.scores or l.pos + l.rows > l.seq.cap) return false;
+     }
+     return true;
+ }
+diff --git a/zig/src/families/flashnext/cuda_batch_state.zig b/zig/src/families/flashnext/cuda_batch_state.zig
+index 67ad1d8e..15cf514f 100644
+--- a/zig/src/families/flashnext/cuda_batch_state.zig
++++ b/zig/src/families/flashnext/cuda_batch_state.zig
+@@ -51,7 +51,7 @@ pub const pocket_stride: usize = 128;
+ pub const fused_rows: usize = 1024;
+ /// Lanes one attention launch takes at once (fn_lanes MAX); the table: [lane][4] cache addresses, ints, row lanes.
+ pub const attn_lanes: usize = 32;
+-pub const lanes_ptrs: usize = (wt.layers_n / 4) * attn_lanes * 4 * 8;
++pub const lanes_ptrs: usize = wt.attn_n * attn_lanes * 4 * 8;
+ pub const lanes_bytes: usize = lanes_ptrs + (4 * attn_lanes + att_rows) * 4;
+ /// Rows a pass holds at most unless asked for more.
+ pub const default_chunk: usize = 3072;
+diff --git a/zig/src/families/flashnext/cuda_gdn.zig b/zig/src/families/flashnext/cuda_gdn.zig
+index 9eb79e3b..0d469c77 100644
+--- a/zig/src/families/flashnext/cuda_gdn.zig
++++ b/zig/src/families/flashnext/cuda_gdn.zig
+@@ -7,7 +7,7 @@ const hc = @import("cuda_hc.zig");
+ const qmm = @import("cuda_qmm.zig");
+ 
+ pub const nk: usize = 16;
+-pub const nv: usize = 48;
++pub const nv: usize = @import("cuda_shape.zig").shape.gdn_nv;
+ pub const dk: usize = 128;
+ pub const dv: usize = 128;
+ pub const taps: usize = 4;
+diff --git a/zig/src/families/flashnext/cuda_glue.zig b/zig/src/families/flashnext/cuda_glue.zig
+index 764aea34..ffc5893d 100644
+--- a/zig/src/families/flashnext/cuda_glue.zig
++++ b/zig/src/families/flashnext/cuda_glue.zig
+@@ -463,7 +463,7 @@ pub const Glue = struct {
+ 
+     /// hcWriteback then hcNormalize with `scale` into `norm`, one block a row: Flash Next's 2560 columns and 4 streams.
+     pub fn hcWritebackNorm(g: *const Glue, s: cuda.Stream, h: u64, hout: u64, pss: u64, branch: u64, inj: u64, y: u64, wts: u64, scale: u64, norm: u64, eps: f32, rs: usize, rows: usize, dims: usize, streams: usize, mode: usize, topk: usize, slots: usize, world: usize) !void {
+-        if (dims != 2560 or streams != 4) return error.RowShape;
++        if (dims != wt.dims or streams != 4) return error.RowShape;
+         var a: cuda.Args = .{};
+         const grid: [3]usize = .{ rows, 1, 1 };
+         switch (mode) {
+diff --git a/zig/src/families/flashnext/cuda_heads.zig b/zig/src/families/flashnext/cuda_heads.zig
+index 79846c16..5975ed94 100644
+--- a/zig/src/families/flashnext/cuda_heads.zig
++++ b/zig/src/families/flashnext/cuda_heads.zig
+@@ -11,9 +11,9 @@ pub const Heads = struct {
+     kv: u32,
+ 
+     /// The checkpoint's whole layer: what one rank holds today, and the MTP head always.
+-    pub const full: Heads = .{ .nk = 16, .nv = 48, .q = 24, .kv = 2 };
++    pub const full: Heads = .{ .nk = gdn.nk, .nv = gdn.nv, .q = wt.q_heads, .kv = wt.kv_heads };
+     /// One rank's half under the head split: key and value heads halved (1:3 kept), one KV head and its 12 queries.
+-    pub const half: Heads = .{ .nk = 8, .nv = 24, .q = 12, .kv = 1 };
++    pub const half: Heads = .{ .nk = gdn.nk / 2, .nv = gdn.nv / 2, .q = wt.q_heads / 2, .kv = wt.kv_heads / 2 };
+ 
+     pub fn eql(a: Heads, b: Heads) bool {
+         return a.nk == b.nk and a.nv == b.nv and a.q == b.q and a.kv == b.kv;
+@@ -59,7 +59,7 @@ comptime {
+     std.debug.assert(f.nk == gdn.nk and f.nv == gdn.nv and f.q == wt.q_heads and f.kv == wt.kv_heads);
+     std.debug.assert(f.convDim() == gdn.conv_dim and f.projWidth() == gdn.proj_width and f.valueDim() == gdn.value_dim);
+     std.debug.assert(f.projN() == wt.proj_n and f.kvRow() == wt.kv_heads * wt.head_dim * 2);
+-    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv == 3 * h.nk);
++    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv % h.nk == 0);
+ }
+ 
+ test "the full heads' widths are the checkpoint constants they replace" {
+diff --git a/zig/src/families/flashnext/cuda_prompt_wt.zig b/zig/src/families/flashnext/cuda_prompt_wt.zig
+index dd53e72c..54a389b2 100644
+--- a/zig/src/families/flashnext/cuda_prompt_wt.zig
++++ b/zig/src/families/flashnext/cuda_prompt_wt.zig
+@@ -7,28 +7,31 @@ const hc = @import("cuda_hc.zig");
+ const qmm = @import("cuda_qmm.zig");
+ const gdn = @import("cuda_gdn.zig");
+ 
+-pub const layers_n: usize = 48;
+-pub const linear_n: usize = 36;
+-pub const attn_n: usize = 12;
+-pub const dims: usize = 2560;
++const shape = @import("cuda_shape.zig").shape;
++
++pub const layers_n: usize = shape.layers;
++pub const linear_n: usize = layers_n - attn_n;
++pub const attn_n: usize = layers_n / 4;
++pub const dims: usize = shape.dims;
+ pub const streams: usize = 4;
+ pub const wide: usize = streams * dims;
+-pub const low: usize = 320;
++pub const low: usize = shape.low;
+ pub const eps: f32 = 1e-6;
+ pub const vocab: usize = 248320;
+-pub const experts_n: usize = 512;
+-pub const slots: usize = 11;
+-pub const moe_w: usize = 640;
++pub const experts_n: usize = shape.experts;
++pub const slots: usize = shape.top_k + 1;
++pub const moe_w: usize = shape.moe_w;
+ pub const block_bytes: usize = 160 * 4;
+ pub const tile: usize = 16;
+-pub const q_heads: usize = 24;
++pub const q_heads: usize = shape.q_heads;
+ pub const kv_heads: usize = 2;
+ pub const head_dim: usize = 256;
+ pub const index_heads: usize = 4;
+ pub const index_dim: usize = 128;
+ pub const half: usize = 32;
+-pub const proj_n: usize = 13952;
+-pub const out_k: usize = 6144;
++/// An attention projection row: q and gate of every query head, k and v of the KV heads, the indexer's 5 x 128.
++pub const proj_n: usize = (2 * q_heads + 2 * kv_heads) * head_dim + index_heads * index_dim + index_dim;
++pub const out_k: usize = q_heads * head_dim;
+ /// Chunks of 512 keys a row's attention reads at most: 2,048 selected keys plus a tail, or 2,051 dense keys.
+ pub const nch: usize = 5;
+ pub const dense_nch: usize = 3;
+@@ -40,7 +43,7 @@ pub const index_idw: usize = index_top * index_ratio + index_ratio;
+ /// Keys a dense row reads at most before selection starts: (top + 1) x ratio - 1.
+ pub const dense_keys: usize = (index_top + 1) * index_ratio - 1;
+ /// The model's window (config max_position_embeddings).
+-pub const window: usize = 262144;
++pub const window: usize = shape.window;
+ pub const ple_layer: usize = 1;
+ pub const inj_stride: usize = 16;
+ pub const wts_stride: usize = 48;
+diff --git a/zig/src/families/flashnext/cuda_shape.zig b/zig/src/families/flashnext/cuda_shape.zig
+new file mode 100644
+index 00000000..6a7bd172
+--- /dev/null
++++ b/zig/src/families/flashnext/cuda_shape.zig
+@@ -0,0 +1,43 @@
++//! The checkpoint shape one build's Flash Next CUDA engine holds: Flash Next's own, or Qwen4-35B-A3B's.
++//! The executable's root names the second one (`pub const flashnext_a3b = true`, from -Dflashnext-shape=a3b).
++
++const std = @import("std");
++const root = @import("root");
++
++pub const Kind = enum { flash_next, a3b };
++
++pub const kind: Kind = if (@hasDecl(root, "flashnext_a3b") and root.flashnext_a3b) .a3b else .flash_next;
++
++/// What differs between the two checkpoints; every other constant follows from these or is common to both.
++pub const Shape = struct {
++    layers: usize,
++    dims: usize,
++    low: usize,
++    experts: usize,
++    /// Routed experts a token takes; its slots add the shared expert.
++    top_k: usize,
++    moe_w: usize,
++    q_heads: usize,
++    /// DeltaNet value heads (16 key heads either way).
++    gdn_nv: usize,
++    window: usize,
++};
++
++pub const flash_next: Shape = .{ .layers = 48, .dims = 2560, .low = 320, .experts = 512, .top_k = 10, .moe_w = 640, .q_heads = 24, .gdn_nv = 48, .window = 262144 };
++pub const a3b: Shape = .{ .layers = 40, .dims = 2048, .low = 256, .experts = 256, .top_k = 8, .moe_w = 512, .q_heads = 16, .gdn_nv = 32, .window = 1048576 };
++
++pub const shape: Shape = switch (kind) {
++    .flash_next => flash_next,
++    .a3b => a3b,
++};
++
++test "both shapes keep the layer pattern, the 256-column blocks and whole value heads a key head" {
++    for ([_]Shape{ flash_next, a3b }) |s| {
++        try std.testing.expectEqual(@as(usize, 0), s.layers % 4);
++        try std.testing.expectEqual(@as(usize, 0), s.dims % 256);
++        try std.testing.expectEqual(@as(usize, 0), s.low % 32);
++        try std.testing.expectEqual(@as(usize, 0), s.moe_w % 32);
++        try std.testing.expectEqual(@as(usize, 0), s.gdn_nv % 16);
++        try std.testing.expectEqual(s.q_heads * 256, s.gdn_nv * 128);
++    }
++}
+diff --git a/zig/src/families/flashnext/cuda_tile_kernels.zig b/zig/src/families/flashnext/cuda_tile_kernels.zig
+index 4ebebc61..d2078e32 100644
+--- a/zig/src/families/flashnext/cuda_tile_kernels.zig
++++ b/zig/src/families/flashnext/cuda_tile_kernels.zig
+@@ -1,5 +1,6 @@
+ //! The prompt tiles' modules (flashnext_fact, _hcf, _hcn and _fexp): their instances' names, shared bytes and loading.
+ const cuda = @import("cuda");
++const wt = @import("cuda_prompt_wt.zig");
+ 
+ /// Prompt rows on qmm.cu's arithmetic (flashnext_fact.cu): 64 x 128 tiles, two groups a stage, the lane tile's bits.
+ pub const cubin_fact: [:0]const u8 = "_ZN4fact11fact_kernelILi64ELi128ELi2ELi4ELi3ELi2ELb0ELi2ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
+@@ -26,9 +27,9 @@ pub fn hcnDownSmem(mt: usize) u32 {
+     return @intCast(3 * 16 * mt * 128 + 16 * mt * 8 * 4);
+ }
+ 
+-/// hcn::UpShape's shared bytes at K = 320: the act rows (later the terms), the streams' columns and the rows' scales.
++/// hcn::UpShape's shared bytes at K = low: the act rows (later the terms), the streams' columns and the rows' scales.
+ pub fn hcnUpSmem(mt: usize) u32 {
+-    return @intCast(16 * mt * (640 + 256 + 16));
++    return @intCast(16 * mt * (@max(2 * wt.low, 640) + 256 + 16));
+ }
+ 
+ pub const TileKernels = struct {
+diff --git a/zig/src/families/flashnext/cuda_tiles.zig b/zig/src/families/flashnext/cuda_tiles.zig
+index bd517194..91c994d8 100644
+--- a/zig/src/families/flashnext/cuda_tiles.zig
++++ b/zig/src/families/flashnext/cuda_tiles.zig
+@@ -99,7 +99,7 @@ pub fn nativeFused(hc_w: HcW) bool {
+     const up = hc_w.up.native orelse return false;
+     return down.mode == .bf16 and up.mode == .bf16 and down.scale == 1.0 and up.scale == 1.0 and streams == 4 and
+         dims % 64 == 0 and down.k == wide and down.n == hc_w.n_down and down.n <= 336 and down.n % 2 == 0 and
+-        up.k == low and low == 320 and up.n == wide;
++        up.k == low and low % 64 == 0 and up.n == wide;
+ }
+ 
+ /// The down tile (16 * mt rows a CTA, two CTAs a row tile) whose CTAs take the fewest waves over `sms` times mt.
+diff --git a/zig/src/families/flashnext/cuda_widths.zig b/zig/src/families/flashnext/cuda_widths.zig
+index 856f91a5..bcc82244 100644
+--- a/zig/src/families/flashnext/cuda_widths.zig
++++ b/zig/src/families/flashnext/cuda_widths.zig
+@@ -59,7 +59,7 @@ pub fn mtp(main: Widths, shared_rows: usize) ?Widths {
+ 
+ /// Whether a captured kernel set can serve the shape: its `_topk_rows` is built for the default only.
+ pub fn capturedServes(w: Widths) bool {
+-    return w.isDefault();
++    return w.isDefault() and @import("cuda_shape.zig").kind == .flash_next;
+ }
+ 
+ test "the default shape is the constants' and a top-5 checkpoint selects a 1280-wide shared expert" {
+diff --git a/zig/src/families/flashnext/hybrid_sources.zig b/zig/src/families/flashnext/hybrid_sources.zig
+index 12f9f96f..d996bc03 100644
+--- a/zig/src/families/flashnext/hybrid_sources.zig
++++ b/zig/src/families/flashnext/hybrid_sources.zig
+@@ -38,7 +38,7 @@ pub const Gdn = struct {
+         var arena: std.heap.ArenaAllocator = .init(a);
+         defer arena.deinit();
+         const mem = arena.allocator();
+-        var text = try once(mem, source, "constexpr int NK = 16, NV = 48, DK = 128, DV = 128, TAPS = 4;", "constexpr int DK = 128, DV = 128, TAPS = 4;");
++        var text = try once(mem, source, "constexpr int NK = 16, NV = TF_FLASHNEXT_NV, DK = 128, DV = 128, TAPS = 4;", "constexpr int DK = 128, DV = 128, TAPS = 4;");
+         text = try once(mem, text, "flashnext_gdn_chain(", "qwen4_gdn_chain(");
+         text = try once(mem, text, "using tf_common::sigmoidf_;", "static __device__ __forceinline__ float sigmoidf_(float x) { const float e = expf(-fabsf(x)); return (x < 0 ? e : 1.0f) / (1.0f + e); }\nstatic __device__ __forceinline__ float siluf_(float x) { const float e = expf(-fabsf(x)); return (x < 0 ? x * e : x) / (1.0f + e); }");
+         text = try once(mem, text, "const __nv_bfloat16* __restrict__ cw,", "const void* __restrict__ cw,");
+diff --git a/zig/src/server/main.zig b/zig/src/server/main.zig
+index be0ea1bf..67a45b12 100644
+--- a/zig/src/server/main.zig
++++ b/zig/src/server/main.zig
+@@ -25,6 +25,9 @@ const chat_cli = @import("chat_cli.zig");
+ const launch_cli = @import("launch_cli.zig");
+ const device_cli = @import("device_cli.zig");
+ 
++/// The Flash Next CUDA engine's checkpoint shape for this executable (families/flashnext/cuda_shape.zig reads it).
++pub const flashnext_a3b = @hasDecl(@import("build_options"), "flashnext_a3b") and @import("build_options").flashnext_a3b;
++
+ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
+     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--dashboard] [--log-json]" ++
+     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N]" ++
+-- 
+2.43.0
+
