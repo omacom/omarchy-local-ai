@@ -28,7 +28,8 @@ Every other restriction holds on both machines: read-only root and model mounts,
 capabilities dropped, `NoNewPrivileges`, and only the GPU and `/dev/infiniband`.
 
 The host key is mode 0600 and passed as a Podman secret, never embedded in a unit.
-Runtimes taking a key argument must explicitly opt in and use the engine's Bash
+Runtimes with a `key = { file_arg = "--api-key-file" }` input receive the secret as a 0600 mount at `/tmp/omarchy-local-api-key` and get its path as the argument.
+Runtimes taking the key itself as an argument must explicitly opt in and use the engine's Bash
 substitution inside the container; installation warns that local process listings
 can expose it. Post-start checks require the server to reject an unauthenticated
 request, accept the key and serve the recipe: for an OpenAI runtime (`api = "openai"`, the
@@ -57,9 +58,10 @@ The real records are the examples and source of values:
 | [runtimes/](../runtimes/) | Digest-pinned image, `gpus` (the vendors, `amd`, `intel` or `nvidia`, GPU classes such as `amd-strix-halo`, `nvidia-discrete` for discrete NVIDIA GPUs, or `["cpu"]` for CPU-only runtimes with no GPU devices, each reachable through its devices), optional `compute_caps` (e.g. `["8.6", "8.9", "12.0+"]`, gating CUDA images to the compute capabilities their kernels were built for), tier, port, command, standard input mappings, reserved options, nonempty `health.probe` argv and `api` (`openai`, the default, `sdcpp`, `acestep`, `sa3` or `voice`), which selects the post-start check; an `openai` runtime must map `alias`. A paired runtime adds `listen` (its bind flags), `@PORT@` in its probe and a `[pair]` table: `nodes = 2`, `master_port`, optional `prepare` and `worker` commands (without one, rank 1 runs the head's own invocation, for servers that compare the ranks' arguments), an optional served `model` under `/prepared`, an optional `state` path where each rank's folder is mounted writable for the server's caches (else read-only at `/prepared`), and `env`, `head_env` and `worker_env` (any names but the link's `NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA` and `NCCL_IB_GID_INDEX`, which the engine sets), whose values may hold `@RANK@`, `@WORLD@`, `@MASTER_ADDR@`, `@MASTER_PORT@`, `@CTX@`, `@RDMA_DEVICES@`, `@GID_INDEX@` and `@SOCKET_IFNAME@`. |
 | [reviews/](../reviews/) | Third-party image digest, publisher, reviewer, date, license URL/hash and checked properties. |
 | [measurements/](../measurements/) | Speed and memory per chip, the evidence `best.toml` recommends by, artifact identities, context, memory, load time and short, long and code-edit prompt timings; for an image model, seconds per image at a size and step count instead. |
-| [best.toml](../best.toml) | Unique classes requiring `gpu` (or `"cpu"` for CPU-universal fallbacks) and exactly one of `ram_class` (unified GPUs and CPU) or `vram_class` (discrete GPUs), with ordered lists of models measured on that GPU class, each holding only its kind: text recipes (`recipes`), image models (`images`), video models (`videos`), music models (`music`) and voice models (`voice`). A class needs at least one; a machine too small for any text model may list only the others. A machine with no list of a kind at its own class takes it from the nearest smaller class of the same GPU that has one, or from the `cpu` class when `best.toml` lists one for that kind. |
+| [best.toml](../best.toml) | Unique classes requiring `gpu` (or `"cpu"` for CPU-universal fallbacks) and exactly one of `ram_class` (unified GPUs and CPU) or `vram_class` (discrete GPUs), with ordered lists of models measured on that GPU class. `recipes` holds text models for agents, `voice_brains` holds text models for Voice replies, and `images`, `videos`, `music` and `voice` hold their respective recipe kinds. A class needs at least one list. A machine with no list at its own class takes it from the nearest smaller class of the same GPU that has one, or from the `cpu` class when `best.toml` lists one for that use. |
 
 IDs contain lowercase alphanumeric components separated by single dots or hyphens.
+A runtime pinned to a single CPU architecture can set `arch = "x86_64"` or `arch = "aarch64"`.
 Artifact repositories are `owner/name`, revisions are 40-hex commits, and files,
 destinations and role paths must be relative without empty, `.` or `..` components.
 File globs expand against the pinned Hugging Face tree. LFS files verify by SHA256;
@@ -71,8 +73,7 @@ except in image recipes, where `ctx` may be left out.
 A variant may add `args` after the recipe's server arguments, for settings sized to its memory such as streams
 and caches; they follow the same rules and may not repeat a flag the server arguments already set.
 
-Runtime inputs map exactly one argument or environment variable per supported
-standard input (`model`, `draft`, `text_encoder`, `vae`, `ctx`, `alias`, `key`, `temperature`, `top_p`, `top_k`); the model may instead be `{ positional = true }`, placed right after
+Runtime inputs specify one mapping per supported standard input (`model`, `draft`, `text_encoder`, `vae`, `ctx`, `alias`, `key`, `temperature`, `top_p`, `top_k`). They take an argument or environment variable, with `file_arg` also available for the key on a single-node runtime. The model can be `{ positional = true }`, placed right after
 the command for servers that take it bare (`serve <dir>`). Run options support a `devices` list (`render`, `kfd`,
 `cdi-nvidia`), scalar `group_add = "keep-groups"`, scalar `memlock = "unlimited"`,
 numeric `shm_size_gib` greater than zero and at most 16, scalar `tmpfs = "/tmp"` for a writable
@@ -83,8 +84,8 @@ rejected. `validate <catalog-dir>` checks the records and referenced evidence;
 
 ## Lifecycle
 
-`use best <kind>` (`text`, `image`, `video`, `music` or `voice`) matches the GPU class and memory class (`ram_class` for unified GPUs, `vram_class` for discrete GPUs; or, for a kind that class doesn't list, the nearest smaller memory class that does, falling back to `gpu = "cpu"` when listed), tries the
-class's recipes of that kind (`recipes` for text, else `images`, `videos`, `music` or `voice` in `best.toml`)
+`use best <kind>` (`text`, `image`, `video`, `music`, `voice` or `voice-brain`) matches the GPU class and memory class (`ram_class` for unified GPUs, `vram_class` for discrete GPUs; or, for a kind that class doesn't list, the nearest smaller memory class that does, falling back to `gpu = "cpu"` when listed), tries the
+class's list in `best.toml`
 in order; `use best` alone lists each kind's pick for this machine and sets nothing up. It checks that the runtime runs on the GPU and that the recipe fits, and
 chooses the largest fitting context, and at the same context the variant with the larger memory peak that fits.
 Fit goes by a card's size, so on a discrete GPU that something else shares, such as the desktop it drives, `use` then checks what the card can give: its free VRAM and what running local models hold. Where the chosen variant needs more, it sets up the next one at the same context that fits that room, and the manifest keeps it (`variant_for_room`) so the larger variant isn't offered as an update.
@@ -102,6 +103,8 @@ holds in its pool (`GPUReclaim` in `/proc/meminfo`) counts as free RAM: the next
 Clean page cache counts as free too (`MemAvailable`). A start that needs more than is free outside it first asks the kernel to reclaim the shortfall, plus a 2 GiB margin, from the user's own cgroups: it writes `<bytes> swappiness=0` to `user@<uid>.service/memory.reclaim`, which the user owns, so no privilege is needed and only file pages go. The model then gets that memory rather than the kernel compressing apps into zram or, on unified NVIDIA memory, CUDA failing to reclaim it. A paired start does the same on the peer. Cache charged outside the user's cgroups (system services) stays. If the kernel refuses the write (an older one has no `swappiness=` key), the start goes ahead with the cache in place.
 Use, start and removal are serialized. Several models can run at once on distinct,
 stable loopback ports, beginning at 11435.
+
+`use best voice-brain` reuses an existing setup or installs the first hardware-compatible recommendation. Voice can try the ordered recommendations individually with `use --for-voice <recipe>`. This path checks current headroom before downloading, chooses the largest setup that fits the memory available and preserves the agents' default. Running models keep their memory.
 
 Downloads share verified blobs. Each setup materializes an immutable
 `models/<recipe>/<fileset>` directory, always mounted read-only at `/models`.
@@ -214,8 +217,8 @@ Paths are relative to the user's home. JSON caches are atomically replaced.
 | `.config/omarchy/agent-local/key`, `overlays/` | Private API key and per-recipe client overlays. |
 | `.pi/agent/extensions/omarchy-local.ts` | Pi's standing providers for every model set up or paired, where pi is installed. |
 
-`status.json` is `{models: {<recipe>: <model>}, last, ram_total_gib, best,
-link}`. `last` and `best` may be null, and name text models only. `link` is what the
+`status.json` is `{models: {<recipe>: <model>}, last, ram_total_gib, best, voice_brains,
+link}`. `last` and `best` may be null, and name text models only. `voice_brains` is an ordered array of hardware-compatible text recipe IDs, including recipes that still need to be installed or lack free memory to load. `link` is what the
 ConnectX-7 cable shows: `{state: "none"}`, `{state: "linked", host}`, or, for another
 Spark answering on the cable's IPv6 link-local all-nodes address before `link setup`,
 `{state: "available", address, host}` (`host` from mDNS, may be null). `refresh` and

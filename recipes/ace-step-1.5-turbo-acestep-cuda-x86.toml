@@ -22,6 +22,10 @@ measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx5060-ti.toml"
 gpu = "nvidia-rtx4080-super"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4080-super.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4090.toml"
+
 [[artifacts]]
 repo = "Serveurperso/ACE-Step-1.5-GGUF"
 revision = "666ac70204440867d8c01ba4b119cc79c95b370a"

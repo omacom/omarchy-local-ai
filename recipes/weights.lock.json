@@ -2511,6 +2511,13 @@
         "size": 7470294
       }
     ],
+    "ggml-org/Qwen4-35B-A3B-GGUF@3491e7cd686ae33d406931faf76db98fc6cb9c06": [
+      {
+        "path": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491",
+        "size": 614194208
+      }
+    ],
     "gufo-org/Inkling-2-Mini-DFlash2-GGUF@96e03104870e60b3ac1220ed24150bba9c4eb5a6": [
       {
         "path": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf",

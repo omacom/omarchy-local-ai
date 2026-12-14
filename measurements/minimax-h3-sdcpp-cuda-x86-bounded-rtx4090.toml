@@ -1,0 +1,48 @@
+recipe = "minimax-h3-sdcpp-cuda-x86-bounded"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+load_seconds = 4.0
+fileset = "74f340a66930dc5c"
+method = "one first and three warm 864x480 clips with sound, 56 frames at 24 fps and four steps with the recipe's turbo LoRA, through /sdcpp/v1/vid_gen with flash attention, VAE tiling, mmap and an 18 GiB CUDA budget; driver GPU memory for the server's processes sampled every half second; bounded variant also confirmed through normal setup with the desktop active"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.3
+min_available_during_bench_gib = 51.1
+total_gib = 62.4
+peak_gpu_gib = 21.1
+
+# With 21.7 GiB free VRAM, the setup offered a 3 s clip and the server padded its 72-frame request to 73 decoded frames.
+[[clip]]
+frames = 73
+peak_gpu_gib = 20.4
+seconds = 29.12
+
+[generation]
+width = 864
+height = 480
+steps = 4
+images = 3
+first_image_s = 35.12
+seconds_per_image = 23.59
+
+[[artifacts]]
+repo = "leejet/MiniMax-H3-GGUF"
+revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"
+
+[[artifacts]]
+repo = "PrunaAI/P-H3-Image-Comfy"
+revision = "44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543"
+
+[[artifacts]]
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
