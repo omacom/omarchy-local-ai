@@ -1,0 +1,52 @@
+recipe = "inkling-2-mini-llamacpp-vulkan"
+measured_at = "2026-12-05"
+image = "ghcr.io/lorismaz/omarchy-local-ai/llamacpp-inkling2-aurora@sha256:f42173020ba4c09f096e2e7ea93e72d43d22b87cfe3e784d625e44dde49ddc49"
+ctx = 40960
+load_seconds = 12.6
+fileset = "09acc9344cc3ecf4"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-apple"
+gpu = "apple-m1-pro"
+ram_class = 32
+system = "Apple Inc. MacBook Pro (14-inch, M1 Pro)"
+kernel = "7.3.0-6-1-ARCH"
+cpu = "Apple M1 Pro"
+
+[memory]
+observed_at_load_gib = 18.0
+min_available_during_bench_gib = 3.4
+total_gib = 30.9
+
+[short]
+prompt_tokens = 46
+completion_tokens = 512
+ttft_s = 1.54
+prefill_tok_s = 29.9
+decode_tok_s = 18.4
+total_s = 29.31
+
+[long]
+prompt_tokens = 38587
+completion_tokens = 512
+ttft_s = 508.51
+prefill_tok_s = 75.9
+decode_tok_s = 14.8
+total_s = 543.11
+
+[edit]
+prompt_tokens = 2891
+completion_tokens = 512
+ttft_s = 26.46
+prefill_tok_s = 109.2
+decode_tok_s = 19.0
+total_s = 53.34
+
+[[artifacts]]
+repo = "bartowski/Inkling-2-Mini-GGUF"
+revision = "ad66863fd3b7f3236c0b7a0862412c9e00f78a6e"
+
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"
