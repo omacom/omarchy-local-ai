@@ -9,6 +9,10 @@ experimental = true
 gpu = "nvidia-rtx4090"
 measured = "measurements/inkling-2-mini-llamacpp-cuda-offload-rtx4090.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/inkling-2-mini-llamacpp-cuda-offload-rtx4080-super.toml"
+
 [[artifacts]]
 repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
 revision = "f0da1097633dd7c2f5733e4077cff861be122245"
