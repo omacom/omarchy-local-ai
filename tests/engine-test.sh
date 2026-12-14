@@ -3099,7 +3099,7 @@ with patch.object(a, "resolve_model", return_value=dict(voice_manifest, gpu=gpu[
      patch.object(a, "unit_active", return_value=False), patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}), \
      patch.object(a, "stop_requested", side_effect=[False, False, True]) as stopping, \
      patch.object(a, "clear_error"), patch.object(a, "evict_idle_weights"), patch.object(a, "repair_unit_hooks"), \
-     patch.object(a, "check_headroom", return_value=(24, 24)), patch.object(a, "peer_free_gib"), \
+     patch.object(a, "free_memory", return_value=(24, 24)), patch.object(a, "check_headroom", return_value=(24, 24)), patch.object(a, "peer_free_gib"), \
      patch.object(a, "write_status"), patch.object(a, "systemctl") as start_voice_unit:
   result = a._start(voice_reuse, brain_catalog, profile)
 check("Voice honors a stop immediately before submitting its start job",
