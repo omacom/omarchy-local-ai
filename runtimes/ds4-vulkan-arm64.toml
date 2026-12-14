@@ -1,0 +1,21 @@
+# audreyt/ds4 (with antirez/ds4#1377 AGX Vulkan backend, Qwen4-35B-A3B Steer/DFlash2/PLE/GDN/MoE
+# Vulkan shaders, Bearer/alias/offline flags, and DS4_QWEN4_NO_ATTN_MM=1) for Apple Silicon.
+# The container carries no Mesa; the engine mounts the host's AGX Vulkan ICD, shared libraries,
+# and drirc.d defaults read-only at start so Mesa and kernel stay matched.
+image = "ghcr.io/audreyt/omarchy-local-ai/ds4-vulkan-arm64@sha256:698f165cdcd6674218f39bf4a8305e892e493bd53e40fdd6fef21fb83bbb4634"
+tier = "third-party"
+review = "reviews/ds4-vulkan-arm64-698f165cdcd6.toml"
+port = 8080
+command = ["/usr/bin/ds4-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--backend", "vulkan"]
+# /ready stays unauthenticated (503 while loading/stopping, 200 once ready), while all API routes
+# enforce Authorization: Bearer $DS4_API_KEY in constant time.
+health = { probe = ["/bin/sh", "-c", "curl -fsS -o /dev/null http://127.0.0.1:8080/ready"] }
+run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
+gpus = ["apple"]
+reserved = ["-m", "-c", "--host", "--port", "--api-key", "--api-key-file", "--offline", "--backend", "--cpu", "--cors", "--trace", "--chdir", "--kv-disk-dir", "DS4_API_KEY"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--ctx" }
+alias = { arg = "--alias" }
+key = { env = "DS4_API_KEY" }

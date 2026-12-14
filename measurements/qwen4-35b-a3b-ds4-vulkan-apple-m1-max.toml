@@ -1,0 +1,48 @@
+recipe = "qwen4-35b-a3b-ds4-vulkan"
+measured_at = "2026-12-14"
+image = "ghcr.io/audreyt/omarchy-local-ai/ds4-vulkan-arm64@sha256:698f165cdcd6674218f39bf4a8305e892e493bd53e40fdd6fef21fb83bbb4634"
+ctx = 65536
+load_seconds = 8.0
+fileset = "6299ed5e2b2aaeec"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-apple"
+gpu = "apple-m1-max"
+ram_class = 64
+system = "Apple Inc. Mac Studio (M1 Max)"
+kernel = "7.3.0-11-1-ARCH"
+cpu = "Apple M1 Max"
+
+[memory]
+observed_at_load_gib = 24.0
+min_available_during_bench_gib = 31.0
+total_gib = 62.8
+
+[short]
+prompt_tokens = 52
+completion_tokens = 302
+ttft_s = 0.28
+prefill_tok_s = 183.3
+decode_tok_s = 45.9
+total_s = 6.84
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 54.97
+prefill_tok_s = 576.9
+decode_tok_s = 42.6
+total_s = 66.98
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 3.81
+prefill_tok_s = 607.6
+decode_tok_s = 44.5
+total_s = 15.31
+
+[[artifacts]]
+repo = "audreyt/Qwen4-35B-A3B-DS4-GGUF"
+revision = "92c5a28e5797e3482f8306e9d5d40768d7a05ec1"
