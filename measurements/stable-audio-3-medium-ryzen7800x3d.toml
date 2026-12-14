@@ -1,3 +1,7 @@
+# Additional CPU comparison only. The generic CPU load estimate remains unchanged.
+# POST /synth once for each duration, in order. Poll /job every 100 ms.
+# {"prompt":"Calm instrumental acoustic guitar with soft piano and warm strings","duration":60,"seed":4080,"steps":8,"mp3_bitrate":192}
+# {"prompt":"Calm instrumental acoustic guitar with soft piano and warm strings","duration":180,"seed":4080,"steps":8,"mp3_bitrate":192}
 recipe = "stable-audio-3-medium"
 measured_at = "2026-12-14"
 image = "ghcr.io/omacom/omarchy-local-ai/stable-audio-3@sha256:1e97e09f1c7f9259a9f74512f2cfa8523f3c9f933d407cfb6b58ecfb244d1ba8"
@@ -7,13 +11,11 @@ method = "CPU only. One 60 s and one 180 s instrumental through /synth, seed 408
 
 [machine]
 platform = "x86"
-gpu = "nvidia-rtx4080-super"
+gpu = "cpu"
 ram_class = 32
-vram_class = 16
 system = "ASUS System Product Name"
 kernel = "7.3.6-17-omarchy"
 cpu = "AMD Ryzen 7 7800X3D 8-Core Processor"
-gpu_driver = "620.85.02"
 
 [memory]
 peak_ram_gib = 3.0
