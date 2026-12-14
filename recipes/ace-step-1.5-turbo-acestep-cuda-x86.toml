@@ -19,6 +19,10 @@ gpu = "nvidia-rtx5060-ti"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx5060-ti.toml"
 
 [[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4080-super.toml"
+
+[[hardware]]
 gpu = "nvidia-rtx4090"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4090.toml"
 

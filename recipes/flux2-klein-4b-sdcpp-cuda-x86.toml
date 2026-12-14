@@ -19,6 +19,10 @@ gpu = "nvidia-rtx5060-ti"
 measured = "measurements/flux2-klein-4b-sdcpp-cuda-x86-rtx5060-ti.toml"
 
 [[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/flux2-klein-4b-sdcpp-cuda-x86-rtx4080-super.toml"
+
+[[hardware]]
 gpu = "nvidia-rtx4090"
 measured = "measurements/flux2-klein-4b-sdcpp-cuda-x86-rtx4090.toml"
 

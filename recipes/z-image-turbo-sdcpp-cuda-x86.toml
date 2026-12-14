@@ -21,6 +21,10 @@ gpu = "nvidia-rtx4090"
 measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx4090.toml"
 
 # Hugging Face redirects Comfy-Org/z_image_turbo here.
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx4080-super.toml"
+
 [[artifacts]]
 repo = "Comfy-Org/Z-Image-Turbo"
 revision = "6fc90a3b1b653e935a0d175e260736de25b84df5"

@@ -1,0 +1,32 @@
+recipe = "ace-step-1.5-turbo-acestep-cuda-x86"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda-x86@sha256:7e5bdcc416f9c5cbd4f6d4a7a566b36c6c5a94641f7895f85d06a046babfbd29"
+load_seconds = 4.0
+fileset = "75ca030f848772d4"
+method = "One warm-up song, then 60 s and 180 s songs with supplied lyrics via /lm and /synth, 8 steps, 128 kbit/s MP3. GPU memory sampled by tools/bench."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4080-super"
+ram_class = 32
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 7 7800X3D 8-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.3
+min_available_during_bench_gib = 22.1
+total_gib = 30.5
+peak_gpu_gib = 6.9
+
+[music]
+song_60s_written_s = 5.13
+song_60s_rendered_s = 2.85
+song_180s_written_s = 11.27
+song_180s_rendered_s = 6.11
+
+[[artifacts]]
+repo = "Serveurperso/ACE-Step-1.5-GGUF"
+revision = "666ac70204440867d8c01ba4b119cc79c95b370a"
