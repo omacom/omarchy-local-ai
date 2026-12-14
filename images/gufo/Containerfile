@@ -5,10 +5,10 @@
 # key in 0.29 ("Gufo ignores API keys"), so Caddy answers on the engine's port, refuses any
 # request without the key in GUFO_API_KEY and streams the rest to Gufo on the container's loopback.
 
-# Gufo's release tag for BASE_IMAGE, which names the published image (0.40.0-<n>).
-ARG BUILD=0.40.0
-# ghcr.io/gufo-org/toolboxes/gufo-runtime:0.40.0 (commit 37f2000f4a46aea9a63e481c1fa26c7b014d4f21)
-ARG BASE_IMAGE=ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec
+# Gufo's release tag for BASE_IMAGE, which names the published image (0.41.0-<n>).
+ARG BUILD=0.41.0
+# ghcr.io/gufo-org/toolboxes/gufo-runtime:0.41.0 (commit 06aea4c2a05a199eb053e10a14ec6ee4b858673f)
+ARG BASE_IMAGE=ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:d7dd91fb093320dd655deaf8bf8a6c58ae38e383aaf5272c774ccf6a6a0a15c3
 
 # Unpack Caddy and fetch static busybox (for small shell helpers needed by health probes and CI) in Alpine.
 # docker.io/library/alpine:3.22
@@ -113,7 +113,7 @@ ENV PATH=/bin:/usr/bin:/usr/local/bin \
 USER 1000:1000
 WORKDIR /home/gufo
 LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
-LABEL org.opencontainers.image.description="Gufo 0.40.0 behind a key, for omarchy-local-ai"
+LABEL org.opencontainers.image.description="Gufo 0.41.0 behind a key, for omarchy-local-ai"
 LABEL org.opencontainers.image.licenses="MIT"
 ENTRYPOINT []
 CMD ["serve"]
