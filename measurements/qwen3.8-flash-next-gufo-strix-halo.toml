@@ -1,48 +1,53 @@
+# Pre-publication measurement using the locally built Gufo 0.41.0 container image.
 recipe = "qwen3.8-flash-next-gufo"
-measured_at = "2026-11-26"
-image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:9a2b08be7e440d9878a49686bff5da1d87ed5a8eac3546a18b86b61ee5295215"
+measured_at = "2026-12-11"
+image = "localhost/halo-gufo@sha256:4cd7e46681fc2f828e6368c46fb6138d26370d6414ec433ca6fe7a880242e85e"
 ctx = 262144
-load_seconds = 29.0
-fileset = "c8e97bcf13df7790"
+load_seconds = 26.0
+fileset = "ee113ce123baab25"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "x86"
 gpu = "amd-strix-halo"
 ram_class = 128
-system = "HP HP ZBook Ultra G1a 14 inch Mobile Workstation PC"
-kernel = "7.3.6-1-omarchy"
-cpu = "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+system = "Micro Computer (HK) Tech Limited N5 MAX"
+kernel = "7.3.6-15-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
 
 [memory]
-observed_at_load_gib = 93.6
-min_available_during_bench_gib = 15.2
-total_gib = 125.1
+observed_at_load_gib = 90.1
+min_available_during_bench_gib = 18.3
+total_gib = 124.4
 
 [short]
 prompt_tokens = 41
 completion_tokens = 250
-ttft_s = 0.25
-prefill_tok_s = 167.2
-decode_tok_s = 63.9
-total_s = 4.14
+ttft_s = 0.16
+prefill_tok_s = 254.6
+decode_tok_s = 83.2
+total_s = 3.15
 
 [long]
 prompt_tokens = 31705
 completion_tokens = 512
-ttft_s = 34.35
-prefill_tok_s = 923.0
-decode_tok_s = 37.1
-total_s = 48.13
+ttft_s = 21.13
+prefill_tok_s = 1500.3
+decode_tok_s = 51.6
+total_s = 31.04
 
 [edit]
 prompt_tokens = 2306
 completion_tokens = 512
-ttft_s = 2.94
-prefill_tok_s = 784.1
-decode_tok_s = 117.2
-total_s = 7.3
+ttft_s = 1.99
+prefill_tok_s = 1156.6
+decode_tok_s = 173.9
+total_s = 4.93
 
 [[artifacts]]
 repo = "unsloth/Qwen3.8-Flash-Next-GGUF"
 revision = "d96201194f103c906994f283f504209dc8d2a10c"
+
+[[artifacts]]
+repo = "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF"
+revision = "4f5a39be8f0a9e9a573ac9824251830a8f4096d9"

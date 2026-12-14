@@ -9,22 +9,32 @@ input = ["text", "image"]
 gpu = "amd-strix-halo"
 measured = "measurements/qwen3.8-flash-next-gufo-strix-halo.toml"
 
-# The Unsloth Dynamic 3.1 UD-Q4_K_XL target Gufo supports, with its shared-Q8_0 MTP
-# predictor, at the revision Gufo's own benchmarks use.
+# The Unsloth Dynamic 3.1 UD-Q4_K_XL target Gufo supports and its BF16 vision projector,
+# at the revision Gufo's own model lock pins.
 [[artifacts]]
 repo = "unsloth/Qwen3.8-Flash-Next-GGUF"
 revision = "d96201194f103c906994f283f504209dc8d2a10c"
 license = "other (Qwen3.8-Flash-Next model license, see the model card)"
-files = ["UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf", "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", "mmproj-BF16.gguf"]
+files = ["UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf", "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf", "mmproj-BF16.gguf"]
 model = "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"
 
-# Measured with a 222K-token prompt: about 98 GiB at peak, 92 GiB at load.
+# IncoAI's 5-layer DFlash2 block-diffusion drafter as Q4_K_M GGUF (362 MB), Gufo's
+# recommended mode for this model, passed to --dflash-model via the runtime's `draft` input.
+[[artifacts]]
+repo = "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF"
+revision = "4f5a39be8f0a9e9a573ac9824251830a8f4096d9"
+license = "apache-2.0"
+files = ["Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf"]
+draft = "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf"
+
+# Measured with MTP and a 222K-token prompt: about 98 GiB at peak, 92 GiB at load. DFlash2's
+# drafter is 2.4 GB smaller than the MTP head: on Gufo 0.41 it loads in 86.2 GiB.
 [[variant]]
 ctx = 262144
 peak_ram_gib = 100
 peak_gpu_gib = 92
 
-# 89 GiB at load.
+# 89 GiB at load with MTP.
 [[variant]]
 ctx = 131072
 peak_ram_gib = 94
@@ -35,8 +45,8 @@ temperature = 1.0
 top_p = 0.95
 top_k = 20
 
-# MTP takes its predictor through --mtp-model and images their projector
-# through --mmproj, which the runtime has no inputs for; the paths are where
-# the recipe's files are mounted.
+# DFlash2 takes its drafter through --dflash-model (mapped by `draft`) and images their
+# projector through --mmproj, which the runtime has no input for; the path is where the
+# recipe's files are mounted.
 [server]
-args = ["--speculative", "mtp", "--mtp-model", "/models/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", "--mmproj", "/models/mmproj-BF16.gguf"]
+args = ["--speculative", "dflash2", "--mmproj", "/models/mmproj-BF16.gguf"]

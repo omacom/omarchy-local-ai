@@ -11,13 +11,12 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "amd-strix-halo"
 measured = "measurements/qwen4-35b-a3b-gufo-strix-halo.toml"
 
-# Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (two shards, including the
-# built-in blk.40 multi-token-prediction head that Gufo converts to Q8_0 at upload)
-# and the BF16 vision projector. Gufo's built-in MTP head outperforms the separate
-# Q8_0 sidecar, so no extra MTP file is needed.
+# Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (two shards; shard 1 carries
+# Qwen's updated multi-token-prediction weights of 2026-12-07) and the BF16 vision
+# projector, at the revision Gufo's own model lock pins.
 [[artifacts]]
 repo = "unsloth/Qwen4-35B-A3B-GGUF"
-revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+revision = "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
 license = "apache-2.0"
 files = [
   "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
@@ -26,10 +25,19 @@ files = [
 ]
 model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
+# RadixArk's DFlash2 block-diffusion drafter converted to Q4_K_M GGUF (240 MB) by gufo-org,
+# passed to --dflash-model via the runtime's `draft` input.
+[[artifacts]]
+repo = "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"]
+draft = "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+
 # Full 256K window with two concurrent sessions (--sessions 2) and demand-mapped K/V.
-# Measured on a 192 GB Strix Halo: 41.7 GiB at load in 11 s (123.3 GiB min available
-# during tools/bench with a 31.7K prompt). On 128 GB+ machines Gufo sizes its RAM
-# prompt cache automatically (up to 32 GiB).
+# Measured with DFlash2 on Gufo 0.41 on a 128 GB Strix Halo: 39.4 GiB at load in 6.5 s
+# (77.2 GiB min available during tools/bench with a 31.7K prompt). On 128 GB+ machines
+# Gufo sizes its RAM prompt cache automatically (up to 32 GiB).
 [[variant]]
 ctx = 262144
 peak_ram_gib = 76
@@ -49,7 +57,7 @@ temperature = 1.0
 top_p = 0.95
 top_k = 20
 
-# Built-in MTP drafting uses blk.40 from the target GGUF directly (--speculative mtp)
-# and images load their projector through --mmproj.
+# DFlash2 takes its drafter through --dflash-model (mapped by `draft`) and images their
+# projector through --mmproj.
 [server]
-args = ["--speculative", "mtp", "--sessions", "2", "--mmproj", "/models/mmproj-BF16.gguf"]
+args = ["--speculative", "dflash2", "--sessions", "2", "--mmproj", "/models/mmproj-BF16.gguf"]

@@ -1,0 +1,50 @@
+# DHH's run in omacom/omarchy-local-ai#182, with ds41-gufo-extension 0.7.0: the same model code Gufo 0.41 builds in
+# tree. Greedy, same weights, 1M window, one session, DSpark and vision; its own prompts rather than bench/'s.
+recipe = "deepseek-v4.1-flash-gufo"
+measured_at = "2026-12-03"
+image = "local build of images/gufo-ds41 (Gufo with ds41-gufo-extension 0.7.0), from omacom/omarchy-local-ai#182"
+ctx = 1048576
+load_seconds = 27.0
+method = "omacom/omarchy-local-ai#182: a short coding chat, a 26.5K-token Python codebase and a ~2.2K-token code edit, temperature 0, 512 tokens out (2,048 for the edit)"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 192
+system = "HP HP ZBook Ultra G3a 16 inch Mobile Workstation PC"
+kernel = "7.3.6-10-omarchy"
+cpu = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+
+[memory]
+observed_at_load_gib = 161.7
+min_available_during_bench_gib = 10.0
+total_gib = 188.0
+
+[short]
+prompt_tokens = 65
+completion_tokens = 512
+ttft_s = 0.57
+prefill_tok_s = 115.7
+decode_tok_s = 41.3
+
+[long]
+prompt_tokens = 26549
+completion_tokens = 512
+ttft_s = 23.4
+prefill_tok_s = 1136.1
+decode_tok_s = 30.8
+
+[edit]
+prompt_tokens = 2235
+completion_tokens = 2048
+ttft_s = 2.48
+prefill_tok_s = 906.0
+decode_tok_s = 32.0
+
+[[artifacts]]
+repo = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
+revision = "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+
+[[artifacts]]
+repo = "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF"
+revision = "ba58445f0818edfc69e680390bc9b4873af8a621"
