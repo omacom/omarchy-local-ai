@@ -4261,6 +4261,23 @@
         "size": 6197
       }
     ],
+    "sergiogmn/Qwen4-35B-A3B-Cyber-GGUF@eeb1d06e86b4bbbbd9bef6eae76f38b1829cadd2": [
+      {
+        "path": "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        "sha256": "14b2beb9d235c645d9fdc98b791c075d1fedadd06a919f104b84dd7f1bbf111a",
+        "size": 15537914144
+      },
+      {
+        "path": "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+        "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
+        "size": 21760487616
+      },
+      {
+        "path": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "sha256": "b571c7c244a288c4945979e431fc798d0115151e8c5092a7df040706e0b77cfc",
+        "size": 902822592
+      }
+    ],
     "stabilityai/stable-audio-3-optimized@30cb2644da54bfa63275d1bc7f1fa67fc718680f": [
       {
         "path": "tflite/sa3-m/dit_w8a8.tflite",
