@@ -1,0 +1,38 @@
+recipe = "z-image-turbo-sdcpp-cuda-x86"
+measured_at = "2026-12-11"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+load_seconds = 3.6
+fileset = "f3474f68ad26d594"
+method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090"
+ram_class = 32
+vram_class = 32
+system = "QEMU Standard PC (Q35 + ICH9, 2009)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9950X3D 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.4
+min_available_during_bench_gib = 34.9
+total_gib = 43.0
+peak_gpu_gib = 13.7
+
+[generation]
+width = 1024
+height = 1024
+steps = 8
+images = 3
+first_image_s = 7.96
+seconds_per_image = 1.44
+
+[[artifacts]]
+repo = "Comfy-Org/Z-Image-Turbo"
+revision = "6fc90a3b1b653e935a0d175e260736de25b84df5"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+revision = "a06e946bb6b655725eafa393f4a9745d460374c9"

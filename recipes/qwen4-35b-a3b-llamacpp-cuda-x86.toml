@@ -11,6 +11,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx5090.toml"
+
 # Unsloth's Dynamic 2.0 UD-IQ4_XS build of Qwen4-35B-A3B, the one Unsloth names for 24 GB cards
 # (19.1 GiB main weights + 10.7 GiB Engram n-gram table), and the BF16 vision projector (861 MiB).
 # UD-Q4_K_XL's 23.0 GiB of main weights leave no room for a context on a 24 GB card. With
@@ -34,6 +38,16 @@ model = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 # tokens, 2 s). Each 1K of context costs about 20 MiB with the q8_0 KV cache and the MTP draft
 # context, so 131K would peak at 23.5 GiB and runs out of memory on an image prompt. At 64K:
 # 21.6 GiB at load, 22.2 GiB after the same prompt and image.
+# Measured on a desktop RTX 5090 (32 GB, also driving the desktop, which holds about 5 GiB of it, passed through to a
+# QEMU guest with 44 GB of RAM): 24.4 GiB VRAM at load in 14 s at 192K (24.7 GiB peak during tools/bench), and
+# 25.0 GiB after a 2048x1536 image (3,104 tokens, 1.5 s). 262K was not run: at 20 MiB per 1K it would leave under
+# 0.5 GiB beside that desktop. The record is with the Engram table in the page cache: on the first prompts after
+# a boot its rows are still read from disk, and the same ~32K prompt is read at 1,377 tok/s instead of 7,593.
+[[variant]]
+ctx = 196608
+peak_ram_gib = 4
+peak_gpu_gib = 25.5
+
 [[variant]]
 ctx = 98304
 peak_ram_gib = 4

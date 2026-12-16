@@ -1,0 +1,32 @@
+recipe = "ace-step-1.5-turbo-acestep-cuda-x86"
+measured_at = "2026-12-11"
+image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda-x86@sha256:7e5bdcc416f9c5cbd4f6d4a7a566b36c6c5a94641f7895f85d06a046babfbd29"
+load_seconds = 3.7
+fileset = "75ca030f848772d4"
+method = "a 60 s and a 180 s song with given lyrics through /lm then /synth on the engine-run server, the turbo model's own 8 steps, to 128 kbit/s MP3; GPU memory from the driver's count for the server's processes, every half second"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090"
+ram_class = 32
+vram_class = 32
+system = "QEMU Standard PC (Q35 + ICH9, 2009)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9950X3D 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.1
+min_available_during_bench_gib = 34.9
+total_gib = 43.0
+peak_gpu_gib = 7.2
+
+[music]
+song_60s_written_s = 5.7
+song_60s_rendered_s = 3.6
+song_180s_written_s = 7.8
+song_180s_rendered_s = 4.2
+
+[[artifacts]]
+repo = "Serveurperso/ACE-Step-1.5-GGUF"
+revision = "666ac70204440867d8c01ba4b119cc79c95b370a"
