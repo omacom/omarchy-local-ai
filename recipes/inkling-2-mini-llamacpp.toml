@@ -12,6 +12,8 @@ measured = "measurements/inkling-2-mini-llamacpp-arc-b390.toml"
 [[hardware]]
 gpu = "intel-arc-140v"
 measured = "measurements/inkling-2-mini-llamacpp-arc-140v.toml"
+# The 131K benchmark left only 1.7 GiB available, and #220 reports desktop loss in normal use.
+default_ctx_by_ram_class = { "32" = 32768 }
 
 [[hardware]]
 gpu = "amd-strix-point"
@@ -68,6 +70,13 @@ ctx = 65536
 peak_ram_gib = 4
 peak_gpu_gib = 15
 args = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+
+# Shared-memory 32K fallback as used in #220. Keep the 131K memory estimates as conservative
+# bounds until the smaller context is measured on the Arc 140V.
+[[variant]]
+ctx = 32768
+peak_ram_gib = 22
+peak_gpu_gib = 21
 
 # Thinking Machines' generation defaults: temperature 1.0, no top-p or top-k cut.
 [sampling]
