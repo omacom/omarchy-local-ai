@@ -2969,6 +2969,17 @@ for machine, host in (("x86_64", "x86"), ("aarch64", "aarch64")):
   check(f"CUDA expert offload availability follows the host architecture on {machine}",
         offered == (offload_ids if machine == "x86_64" else set()), repr(offered))
 
+desktop_id = "inkling-2-mini-llamacpp-cuda-offload-16gb"
+desktop_gpu = dict(offload_gpu, family="nvidia-rtx5080", memory_gib=15.92, vram_gib=15.92, vram_class=16, compute_cap="12.0")
+desktop_profile = {"platform": "x86", "ram_gib": 60, "ram_class": 64, "gpus": [desktop_gpu]}
+with patch.object(a.platform, "machine", return_value="x86_64"), patch.object(a, "recipe_installed", return_value=False):
+  default_ids = {row["id"] for row in a.recipe_listing(offload_catalog, desktop_profile)}
+  desktop_row = next((row for row in a.recipe_listing(offload_catalog, desktop_profile, experimental=True)
+                      if row["id"] == desktop_id), None)
+check("Inkling desktop offload is opt-in and has an RTX 5080 measurement",
+      desktop_id not in default_ids and desktop_row and desktop_row["available"] and desktop_row["experimental"]
+      and not desktop_row["best"] and desktop_row["context"] == 65536
+      and desktop_row["decode_tok_s"] and desktop_row["prefill_tok_s"], repr(desktop_row))
 # An experimental recipe is kept for trying by name: listed once set up or when asked for, never recommended.
 trial = dict(copy.deepcopy(recipe), experimental=True)
 trial_catalog = SimpleNamespace(root=str(repo), recipes={"model": recipe, "trial": trial}, runtimes=both, best=images_best)
