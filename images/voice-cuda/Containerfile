@@ -1,0 +1,32 @@
+ARG BASE=docker.io/library/python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG BUILD=voice-cuda-4
+FROM ${BASE} AS cjk-wheels
+
+# PyPI publishes an x86 wheel for mojimoji. Build the ARM wheel apart from the runtime.
+COPY voice-lite/kokoro-requirements.txt /tmp/kokoro-requirements.txt
+RUN mkdir /wheels \
+ && if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends g++ \
+      && python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /wheels \
+        "$(grep '^mojimoji==' /tmp/kokoro-requirements.txt)"; \
+    fi
+
+FROM ${BASE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 libsndfile1 espeak-ng \
+ && rm -rf /var/lib/apt/lists/*
+RUN python3 -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu130 \
+      torch==2.11.0+cu130 torchaudio==2.11.0+cu130
+COPY voice-lite/gpu-requirements.txt /tmp/gpu-requirements.txt
+COPY --from=cjk-wheels /tmp/kokoro-requirements.txt /tmp/kokoro-requirements.txt
+RUN --mount=type=bind,from=cjk-wheels,source=/wheels,target=/wheels \
+    python3 -m pip install --no-cache-dir --find-links /wheels -r /tmp/gpu-requirements.txt -r /tmp/kokoro-requirements.txt
+COPY --chmod=0755 voice-lite/voice-server /usr/bin/voice-server
+RUN sed -i "1c#!/usr/local/bin/python3" /usr/bin/voice-server
+COPY voice-lite/voice_gpu.py /usr/bin/voice_gpu.py
+
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HOME=/tmp XDG_CACHE_HOME=/tmp/.cache \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 8086
+CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models"]

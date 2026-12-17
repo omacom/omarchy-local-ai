@@ -54,6 +54,50 @@ def raises(name, fn, message=""):
   check(name, False, "expected LocalError")
 
 
+# The launchers put the key in /tmp on a read-only root. Exercise them without a
+# GPU, substituting only the container's tmpfs path and the TensorFold binary.
+launchers_exercised = 0
+for folder, launcher_name, server, key_name in (
+  ("sdcpp-cuda", "sdcpp-serve", "sd-server", "SD_API_KEY"),
+  ("sdcpp-cuda-x86", "sdcpp-serve", "sd-server", "SD_API_KEY"),
+  ("stable-audio-3-vulkan", "sa3-serve", "sa3-server", "SA3_API_KEY"),
+  ("tensorfold-inkling2-small", "tensorfold-serve", "tensorfold-native", "TENSORFOLD_API_KEY"),
+):
+  launcher = Path(os.environ["ENGINE_ROOT"]) / "images" / folder / launcher_name
+  if not launcher.is_file():
+    continue
+  launchers_exercised += 1
+  with tempfile.TemporaryDirectory() as temporary:
+    tmp = Path(temporary)
+    stub = tmp / server
+    stub.write_text("#!/bin/sh\n" + f'test -z "${{{key_name}+set}}${{OMARCHY_LOCAL_KEY+set}}" || exit 99\n'
+                    + 'printf "%s\\0" "$@"\n')
+    stub.chmod(0o700)
+    script = tmp / launcher_name
+    script.write_text(launcher.read_text().replace("/tmp/", f"{tmp}/").replace(
+      "/opt/tensorfold/native/bin/tensorfold-native", str(stub)))
+    env = {"PATH": f"{tmp}:{os.defpath}", "OMARCHY_LOCAL_KEY": "engine-fixture"}
+    args = ["--name", "a model"]
+    command = ["/bin/sh", str(script), *args]
+    for label, extra in (("a missing", {}), ("an empty", {key_name: ""})):
+      refused = subprocess.run(command, env={**env, **extra}, capture_output=True)
+      check(f"{folder} refuses {label} head key before exec", refused.returncode not in (0, 99))
+    head = subprocess.run(command, env={**env, key_name: "fixture"}, capture_output=True)
+    forwarded = head.stdout.decode().rstrip("\0").split("\0")
+    check(f"{folder} forwards arguments and clears key variables", head.returncode == 0
+          and forwarded[:-1] == [*args, "--api-key-file"])
+    key_file = Path(forwarded[-1])
+    check(f"{folder} writes the key below the container tmpfs", key_file.parent == tmp)
+    check(f"{folder} writes the key with mode 0600", key_file.stat().st_mode & 0o777 == 0o600,
+          oct(key_file.stat().st_mode & 0o777))
+    check(f"{folder} preserves the key text", key_file.read_text().removesuffix("\n") == "fixture")
+    if server == "tensorfold-native":
+      peer = subprocess.run(command, env={**env, "TF_INKLING2_RANK": "1"}, capture_output=True)
+      check(f"{folder} starts the peer without a key", peer.returncode == 0
+            and peer.stdout.decode().rstrip("\0").split("\0") == args)
+check("at least one runtime launcher is exercised", launchers_exercised > 0)
+
+
 runtime = {
   "image": "registry.example/test/server@sha256:" + "a" * 64,
   "tier": "third-party", "review": "reviews/server.toml", "port": 8080,
@@ -115,6 +159,60 @@ for role in ("model", "draft"):
 check("hardware rejects ram_class", any("per chip" in e for e in a.validate_recipe("model", dict(recipe, hardware=[{"gpu": "amd-strix-halo", "ram_class": 64, "measured": "measurements/model.toml"}]), {"server": runtime})))
 check("hardware rejects duplicate chip entries", any("duplicate measurement" in e for e in a.validate_recipe("model", dict(recipe, hardware=[{"gpu": "amd-strix-halo", "measured": "measurements/model.toml"}, {"gpu": "amd-strix-halo", "measured": "measurements/model.toml"}]), {"server": runtime})))
 check("hardware rejects non-string platform without crashing", any(".platform" in e for e in a.validate_recipe("model", dict(recipe, hardware=[{"gpu": "amd-strix-halo", "platform": [], "measured": "measurements/model.toml"}]), {"server": runtime})))
+# A field of the wrong type is an error to report, never a traceback, and a recipe on a runtime
+# that fails its own check is told so rather than checked against it.
+def no_crash(validate):
+  try:
+    return validate()
+  except Exception as error:
+    return [f"crashed: {type(error).__name__}: {error}"]
+for name, mutate, fragment in (
+  ("devices that aren't a list", lambda r: r.update(run={"devices": 1}), ".run.devices"),
+  ("an argument input that isn't a string", lambda r: r["inputs"].update(ctx={"arg": []}), "bad argument name"),
+  ("an environment input that isn't a string", lambda r: r["inputs"].update(key={"env": []}), "bad environment variable name"),
+  ("a paired runtime's command that isn't a list", lambda r: r.update(pair={"nodes": 2, "master_port": 29500}, run={"network": "fabric"},
+                                                                       listen={"host": "--host", "port": "--port"}, command=1), ".command"),
+  ("a paired runtime's reserved that isn't a list", lambda r: r.update(pair={"nodes": 2, "master_port": 29500}, run={"network": "fabric"},
+                                                                        listen={"host": "--host", "port": "--port"}, reserved=1), ".reserved"),
+):
+  changed = copy.deepcopy(runtime)
+  mutate(changed)
+  found = no_crash(lambda: a.validate_runtime("server", changed))
+  check(f"runtime reports {name} without crashing", any(fragment in e for e in found) and not any(e.startswith("crashed") for e in found), "\n".join(found))
+for field, value in (("gpus", 1), ("inputs", 1), ("reserved", 1), ("reserved", [[]])):
+  catalog = a.Catalog.__new__(a.Catalog)
+  catalog.root, catalog.meta, catalog.best = None, {"schema": a.SCHEMA}, {}
+  catalog.runtimes, catalog.recipes = {"server": dict(copy.deepcopy(runtime), **{field: value})}, {"model": copy.deepcopy(recipe)}
+  found = no_crash(catalog.errors)
+  check(f"a runtime's {field} = {value!r} fails the runtime, and its recipes say so without crashing",
+        any(e.startswith("runtimes/server") for e in found) and "recipes/model.runtime: runtime 'server' doesn't validate" in found
+        and not any(e.startswith("crashed") for e in found), "\n".join(found))
+cpu_rt = dict(copy.deepcopy(runtime), gpus=["cpu"], run={}, port=0)
+found = no_crash(lambda: a.Catalog.errors(type("C", (), {"root": None, "meta": {"schema": a.SCHEMA}, "best": {},
+                 "runtimes": {"server": cpu_rt}, "recipes": {"model": dict(recipe, variant=[dict(variant, peak_gpu_gib=0)])}})()))
+check("a recipe on a broken runtime isn't held to a GPU runtime's rules",
+      any(".port" in e for e in found) and not any(".peak_gpu_gib" in e for e in found), "\n".join(found))
+check("a recipe on a GPU runtime that validates still needs GPU memory",
+      any(".peak_gpu_gib" in e for e in a.validate_recipe("model", dict(recipe, variant=[dict(variant, peak_gpu_gib=0)]), {"server": runtime})))
+with tempfile.TemporaryDirectory() as root:
+  os.makedirs(os.path.join(root, "reviews"))
+  with open(os.path.join(root, "reviews", "r.toml"), "wb") as handle:
+    handle.write(b"image = \"\xff\"\n")
+  found = no_crash(lambda: a.validate_runtime("server", dict(runtime, tier="third-party", review="reviews/r.toml"), root))
+  check("a review that isn't UTF-8 is reported without crashing", any(".review:" in e for e in found) and not any(e.startswith("crashed") for e in found), "\n".join(found))
+for name, changed, fragment in (
+  ("a runtime that isn't a name", dict(recipe, runtime=[]), "unknown runtime"),
+  ("file patterns that aren't strings", dict(recipe, artifacts=[dict(artifact, files=[1, {}, "model.gguf"])]), ".files[0]"),
+):
+  found = no_crash(lambda: a.validate_recipe("model", changed, {"server": runtime}))
+  check(f"recipe reports {name} without crashing", any(fragment in e for e in found) and not any(e.startswith("crashed") for e in found), "\n".join(found))
+for name, best, recipes, fragment in (
+  ("a recipe name that isn't a string", {"class": [dict(entry, recipes=[{}])]}, {"model": recipe}, "unknown recipe"),
+  ("a recipe whose hardware isn't a list", {"class": [entry]}, {"model": dict(recipe, hardware=1)}, "no measured"),
+  ("a recipe whose GPU isn't a string", {"class": [entry]}, {"model": dict(recipe, hardware=[{"gpu": [], "measured": "m.toml"}])}, "no measured"),
+):
+  found = no_crash(lambda: a.validate_best(best, recipes))
+  check(f"best.toml reports {name} without crashing", any(fragment in e for e in found) and not any(e.startswith("crashed") for e in found), "\n".join(found))
 check("identical best selectors are rejected", any("same selectors" in e for e in a.validate_best({"class": [entry, entry]}, {"model": recipe})))
 check("best accepts another RAM class for a measured GPU", not a.validate_best({"class": [dict(entry, ram_class=128)]}, {"model": recipe}))
 check("best cannot recommend on an unmeasured GPU", any("no measured" in e for e in a.validate_best({"class": [dict(entry, gpu="nvidia-gb10")]}, {"model": recipe})))
@@ -166,6 +264,95 @@ check("an N1x laptop has a unified NVIDIA GPU of its own family", n1x["ram_class
 spark = dict(recipe, hardware=[{"gpu": "nvidia-gb10", "measured": "measurements/model.toml"}])
 check("an N1x runs what a GB10 with the same memory runs", a.runtime_supports(dict(runtime, gpus=["nvidia-gb10"]), n1x["gpus"][0]) and a.match_class({"class": [dict(entry, gpu="nvidia-gb10", ram_class=128)]}, n1x, n1x["gpus"][0]) is not None)
 check("best treats the N1x and GB10 as one class", any("same selectors" in e for e in a.validate_best({"class": [dict(entry, gpu="nvidia-gb10", ram_class=128, recipes=["spark"]), dict(entry, gpu="nvidia-n1x", ram_class=128, recipes=["spark"])]}, {"spark": spark})))
+spark_48 = dict(entry, gpu="nvidia-gb10", ram_class=48, recipes=["spark"])
+check("best accepts the 48 GB RTX Spark class", not a.validate_best({"class": [spark_48]}, {"spark": spark}))
+bounded_spark_catalog = a.load_catalog()
+spark_48_picks = {
+    "recipes": "qwen4-35b-a3b-compact-llamacpp-cuda-arm64",
+    "voice_brains": "qwen4-35b-a3b-compact-llamacpp-cuda-arm64",
+    "images": "flux2-klein-4b-sdcpp-cuda",
+    "videos": "minimax-h3-sdcpp-cuda-bounded",
+    "music": "ace-step-1.5-turbo-acestep-cuda",
+}
+with patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), \
+     patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "cached_pair", return_value=None), \
+     patch.object(a.platform, "machine", return_value="aarch64"), \
+     patch.object(a, "meminfo", return_value={"MemTotal": 43_494_088 * 1024}):
+  for spark_platform in ("aarch64-n1x", "aarch64-gb10", "x86"):
+    with patch.object(a, "platform_name", return_value=spark_platform):
+      capped_spark = a.machine_profile()
+      with patch.object(a, "meminfo", return_value={"MemTotal": 60_315_896 * 1024}):
+        stock_spark = a.machine_profile()
+    if spark_platform == "x86":
+      check("other platforms still classify 41.48 GiB of visible RAM as 64 GB", capped_spark["ram_class"] == 64)
+      continue
+    check(f"{spark_platform} classifies 41.48 GiB visible as 48 GB", capped_spark["ram_class"] == 48)
+    for field, recipe_id in spark_48_picks.items():
+      check(f"{spark_platform} selects the 48 GB Spark pick for {field}",
+            a.resolve_best(bounded_spark_catalog, capped_spark, field=field)[0] == recipe_id)
+    for spark_profile in (capped_spark, stock_spark):
+      check(f"{spark_platform} retains the GPU Danish voice at {spark_profile['ram_class']} GB",
+            a.resolve_best(bounded_spark_catalog, spark_profile, field="voice", language="da")[0] == "edda-supertonic-voice-gb10")
+    check(f"{spark_platform} retains the 64 GB text and video picks at 57.52 GiB visible",
+          stock_spark["ram_class"] == 64 and a.resolve_best(bounded_spark_catalog, stock_spark)[0] == "inkling-2-mini-tensorfold"
+          and a.resolve_best(bounded_spark_catalog, stock_spark, field="videos")[0] == "minimax-h3-sdcpp-cuda")
+spark_qwen = "qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64"
+experimental_qwen = "qwen4-35b-a3b-iq3s-llamacpp-cuda-arm64"
+spark_inkling = "inkling-2-mini-iq3s-llamacpp-cuda-arm64"
+with patch.object(a, "amd_gpus", return_value=[]), patch.object(a, "intel_gpus", return_value=[]), \
+     patch.object(a, "cached_pair", return_value=None), \
+     patch.object(a.platform, "machine", return_value="aarch64"):
+  with patch.object(a, "platform_name", return_value="aarch64-n1x"), \
+       patch.object(a, "meminfo", return_value={"MemTotal": 26_661_776 * 1024}):
+    bounded_n1x = a.machine_profile()
+  with patch.object(a, "platform_name", return_value="aarch64-gb10"), \
+       patch.object(a, "meminfo", return_value={"MemTotal": 30 * 2**30}):
+    bounded_gb10 = a.machine_profile()
+bounded_gpu = bounded_n1x["gpus"][0]
+for image_id, image_peak in (("flux2-klein-4b-sdcpp-cuda", 14.30), ("z-image-turbo-sdcpp-cuda", 15.65)):
+  image_variant, _ = a.pick_variant(bounded_spark_catalog.recipes[image_id], bounded_n1x, bounded_gpu)
+  check(f"{image_id} budgets for its 48 GB measured peak and still fits the 32 GB capped N1x",
+        image_variant is not None and image_variant["peak_ram_gib"] >= image_peak)
+with patch.object(a.platform, "machine", return_value="aarch64"):
+  for spark_profile in (bounded_n1x, bounded_gb10):
+    for field in ("recipes", "voice_brains"):
+      pick, picked_variant, skipped, spark_gpu = a.resolve_best(bounded_spark_catalog, spark_profile, field=field)
+      check(f"{spark_profile['platform']} selects 32K Qwen4 for {field}",
+            pick == spark_qwen and picked_variant["ctx"] == 32768,
+            f"Selected {pick} at {picked_variant['ctx']} tokens on {spark_gpu['family']}, skipped {skipped!r}")
+    check(f"{spark_profile['platform']} keeps Inkling as the second Voice-brain pick",
+          a.voice_brain_recommendations(bounded_spark_catalog, spark_profile) == [spark_qwen, spark_inkling])
+  inkling_pick, inkling_variant, _, _ = a.resolve_best(bounded_spark_catalog, bounded_n1x, ctx=65536)
+  trial_variant, _ = a.compatibility(bounded_spark_catalog, experimental_qwen, bounded_n1x, bounded_gpu)
+  spark_rows = {row["id"]: row for row in a.recipe_listing(bounded_spark_catalog, bounded_n1x, experimental=True)}
+  default_spark_rows = {row["id"]: row for row in a.recipe_listing(bounded_spark_catalog, bounded_n1x)}
+check("the capped N1x falls back to Inkling when 64K is requested",
+      inkling_pick == spark_inkling and inkling_variant["ctx"] == 65536
+      and inkling_variant["peak_ram_gib"] + a.RESERVE_GIB <= bounded_n1x["ram_gib"]
+      and "n1x_desktop_reserve_gib" not in inkling_variant)
+check("the 64 GB Spark class ends Voice-brain inheritance",
+      not a.match_class(bounded_spark_catalog.best, dict(n1x, ram_class=64), n1x["gpus"][0], "voice_brains"))
+check("the capped N1x lists 32K Qwen4 as the text recommendation",
+      default_spark_rows[spark_qwen]["available"] and default_spark_rows[spark_qwen]["best"])
+check("64K experimental Qwen4 fits by recipe ID and the listing offers the 32K build",
+      trial_variant is not None and trial_variant["ctx"] == 65536
+      and spark_rows[experimental_qwen]["experimental"] and not spark_rows[experimental_qwen]["available"]
+      and not spark_rows[experimental_qwen]["best"] and experimental_qwen not in default_spark_rows)
+qwen_recipe = bounded_spark_catalog.recipes[spark_qwen]
+qwen_variant = qwen_recipe["variant"][0]
+check("the reduced reserve follows the N1x platform and still requires adequate RAM",
+      a.fits(qwen_variant, bounded_n1x, bounded_gb10["gpus"][0])[0]
+      and not a.fits(qwen_variant, dict(bounded_gb10, ram_gib=bounded_n1x["ram_gib"]), bounded_gb10["gpus"][0])[0]
+      and not a.fits(qwen_variant, dict(bounded_n1x, ram_gib=25), bounded_gpu)[0])
+check("a non-experimental recipe must reserve at least 6 GiB on N1x",
+      any("must be at least 6" in error for error in
+          a.validate_recipe(spark_qwen, dict(qwen_recipe, variant=[dict(qwen_variant, n1x_desktop_reserve_gib=5)]),
+                            bounded_spark_catalog.runtimes)))
+check("a non-experimental recipe needs native N1x evidence to override the reserve",
+      any("requires an N1x measurement" in error for error in
+          a.validate_recipe(spark_qwen, dict(qwen_recipe, hardware=[dict(qwen_recipe["hardware"][0], gpu="nvidia-gb10")]),
+                            bounded_spark_catalog.runtimes)))
+
 # Families that share a class may each have a measurement: a machine shows its own family's,
 # and one chip measurement applies across every RAM class.
 shared = Path(os.environ["HOME"]) / "shared-measurements"
@@ -474,6 +661,18 @@ amd_rt = {"gpus": ["amd"]}
 check("recipe_gpu prefers a discrete GPU when it fits, and falls back to a larger fitting integrated GPU",
       a.recipe_gpu(dual_amd, small_img, runtime=amd_rt) == dgpu_card
       and a.recipe_gpu(dual_amd, big_vid, runtime=amd_rt) == igpu_big_gtt)
+halo_catalog = a.load_catalog()
+halo_qwen = "qwen4-35b-a3b-iq4-llamacpp"
+halo_gpu = dict(igpu_big_gtt, family="amd-strix-halo", vram_gib=0.5, memory_gib=23)
+mi210 = dict(dgpu_card, family="amd-gfx90a", vram_gib=64, memory_gib=64, vram_class=64)
+halo_profile = dict(dual_amd, ram_gib=31, ram_class=32, gpus=[halo_gpu, mi210])
+halo_runtime = halo_catalog.runtimes[halo_catalog.recipes[halo_qwen]["runtime"]]
+halo_rows = {row["id"]: row for row in a.recipe_listing(halo_catalog, halo_profile)}
+check("the Halo Qwen4 preset stays offered and uses the Halo GPU beside a larger discrete card",
+      halo_rows[halo_qwen]["available"]
+      and a.recipe_gpu(halo_profile, halo_catalog.recipes[halo_qwen], runtime=halo_runtime) == halo_gpu
+      and a.compatibility(halo_catalog, halo_qwen, halo_profile, mi210)[0] is None)
+
 dual_cat = SimpleNamespace(
   recipes={"big-vid": dict(big_vid, runtime="amd-rt", hardware=[{"gpu": "amd-gfx1103", "ram_class": 64, "measured": "m.toml"}])},
   runtimes={"amd-rt": amd_rt},
@@ -1093,6 +1292,7 @@ pair_rt.update(command=["server", "serve"], listen={"host": "--host", "port": "-
 check("a paired runtime fixture is accepted", not a.validate_runtime("pair", pair_rt), "\n".join(a.validate_runtime("pair", pair_rt)))
 for name, mutate, fragment in (
   ("host network without a pair", lambda r: r.pop("pair"), "only for runtimes with a [pair]"),
+  ("a key file", lambda r: r["inputs"].update(key={"file_arg": "--api-key-file"}), "paired runtimes do not support file_arg"),
   ("a pair on the internal network", lambda r: r["run"].pop("network"), "needs run.network"),
   ("a pair without bind flags", lambda r: r.pop("listen"), ".listen"),
   ("bind flags in the command", lambda r: r.update(command=["server", "--port", "1"]), "sets --host, --port itself"),
@@ -1465,6 +1665,55 @@ with patch.object(a, "write_unit_files"):
 check("removal drops a blob only a seed copy still links", not (store / "blobs/sha256/seeded").exists() and (seed / "seeded").read_text() == "seeded")
 check("removal keeps a blob another recipe links", (store / "blobs/sha256/kept").exists())
 
+# Switching languages frees only weights from the departing voice's manifest.
+catalog = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+de = "whisper-turbo-piper-de-cuda-voice"
+ja = "whisper-turbo-kokoro-ja-cuda-voice"
+lock = a.load_weight_lock(catalog.root)
+de_files, _ = a.build_artifacts(catalog.recipes[de], lock=lock, allow_hf=False)
+ja_files, _ = a.build_artifacts(catalog.recipes[ja], lock=lock, allow_hf=False)
+de_paths = {Path(a.blob_path(record)) for record in de_files}
+ja_paths = {Path(a.blob_path(record)) for record in ja_files}
+manifest = {
+  "recipe_id": de, "recipe": catalog.recipes[de], "files": de_files,
+  "image": catalog.runtimes[catalog.recipes[de]["runtime"]]["image"],
+}
+Path(a.models_dir()).mkdir(parents=True, exist_ok=True)
+Path(a.model_manifest_path(de)).write_text(json.dumps(manifest))
+for record in de_files:
+  blob = Path(a.blob_path(record))
+  blob.parent.mkdir(parents=True, exist_ok=True)
+  blob.write_bytes(b"weight")
+  model_file = store / "models" / de / record["dest"]
+  model_file.parent.mkdir(parents=True, exist_ok=True)
+  os.link(blob, model_file)
+unrelated = store / "blobs/sha256/unrelated"
+unrelated.write_bytes(b"cached")
+with patch.object(a, "load_catalog", return_value=catalog), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "resolve_best", return_value=(ja, None, [], None)), patch.object(a, "unit_active", return_value=False), \
+     patch.object(a, "write_unit_files"), patch.object(a, "write_status"), patch.object(a, "refresh_list_cache"), \
+     patch.object(a.subprocess, "run") as podman:
+  with a.holding([de]):
+    raises("a language switch refuses to remove a voice while it is held",
+           lambda: a.cmd_remove(["--switch-voice-language", "de", "ja"]), "shared or in use")
+  with patch.object(a, "unit_active", return_value=True):
+    raises("a language switch refuses to remove a running voice even without a hold",
+           lambda: a.cmd_remove(["--switch-voice-language", "de", "ja"]), "is running")
+  fallback = dict(manifest, recipe=dict(manifest["recipe"], voice_languages=["en"]))
+  Path(a.model_manifest_path(de)).write_text(json.dumps(fallback))
+  check("an automatic desktop change keeps English available without an installed replacement",
+        a.cmd_remove(["--switch-voice-language", "en", "ja"]) == 0 and Path(a.model_manifest_path(de)).exists())
+  Path(a.model_manifest_path(de)).write_text(json.dumps(manifest))
+  a.begin_installing(de, manifest["recipe"])
+  check("a language switch removes the old manifest", a.cmd_remove(["--switch-voice-language", "de", "ja"]) == 0
+        and not Path(a.model_manifest_path(de)).exists())
+  check("a language switch clears an interrupted update's setup record", a.load_installing(de) is None)
+  check("a language switch removes the unused German runtime",
+        podman.call_args.args[0] == ["podman", "rmi", manifest["image"]])
+check("a language switch removes the departing voice's unique weights", all(not blob.exists() for blob in de_paths - ja_paths))
+check("a language switch caches the incoming voice's weights and leaves unrelated blobs alone",
+      all(blob.exists() for blob in de_paths & ja_paths) and unrelated.exists())
+
 # An interrupted removal leaves the model listed, so remove can finish it.
 Path(a.model_manifest_path("halfway")).parent.mkdir(parents=True, exist_ok=True)
 Path(a.model_manifest_path("halfway")).write_text(json.dumps({"files": []}))
@@ -1485,6 +1734,14 @@ for fileset in (None, "", "../outside", "a" * 16 + "\n"):
   raises("renderer requires a safe file set", lambda: a.render_container("model", recipe, runtime, variant, {"model": "model.gguf"}, gpu, fileset), "file set")
 check("unit mounts the exact immutable file set", "models/model/" + "a" * 16 + ":/models:ro" in text)
 check("unit injects key through Podman secrets", f"Secret={a.SECRET},type=env,target={a.KEY_ENV}" in text and f"Secret={a.SECRET},type=env,target=API_KEY" in text)
+for name, llama in a.load_catalog_dir(os.environ["ENGINE_ROOT"]).runtimes.items():
+  if llama["command"][0] != "llama-server":
+    continue
+  unit = a.render_container("model", recipe, llama, variant, {"model": "model.gguf"}, gpu, "a" * 16)
+  check(f"{name} mounts the key privately and passes only its path",
+        [line for line in unit.splitlines() if line.startswith("Secret=")] ==
+        [f"Secret={a.SECRET},type=mount,target=/tmp/omarchy-local-api-key,mode=0600"]
+        and '"--api-key-file" "/tmp/omarchy-local-api-key"' in unit)
 
 # A saved setup is installed even if it has never started. Replacing it only
 # changes the current manifest, and removal considers surviving manifests.
@@ -1522,6 +1779,14 @@ repinned = dict(recipe, artifacts=[dict(recipe["artifacts"][0], revision="f" * 4
 check("a new weights pin is an update", update_for(repinned, runtime) == {"image": False, "weights": True, "settings": False, "download_bytes": None})
 retuned = dict(recipe, server={"args": recipe.get("server", {}).get("args", []) + ["--slots", "2"]})
 check("new server arguments are an update", update_for(retuned, runtime) == {"image": False, "weights": False, "settings": True, "download_bytes": None})
+keyfile = dict(runtime, inputs=dict(runtime["inputs"], key={"file_arg": "--api-key-file"}))
+check("switching an installed model to a key file is a settings-only update",
+      update_for(recipe, keyfile) == {"image": False, "weights": False, "settings": True, "download_bytes": None}
+      and a.update_download_bytes(manifest, recipe, keyfile) == 0)
+bad_keyfile = dict(keyfile, inputs=dict(keyfile["inputs"], model={"file_arg": "--model"}))
+check("only the key can map a file argument", any("only the key" in error for error in a.validate_runtime("server", bad_keyfile)))
+override_keyfile = dict(recipe, server={"args": ["--api-key-file=/models/other"]})
+check("recipe args cannot override the key file", any("is set by Omarchy" in error for error in a.validate_recipe("model", override_keyfile, {"server": keyfile})))
 check("a new warm-up is an update", update_for(recipe, dict(runtime, warmup={"prompts": 1, "pieces": 20000})) == {"image": False, "weights": False, "settings": True, "download_bytes": None})
 check("a recipe the catalog dropped has no update", a.pending_update(manifest, SimpleNamespace(recipes={}, runtimes={}), profile) is None)
 # A variant set up for the room a shared card had is kept: the larger one the catalog picks is no
@@ -1840,7 +2105,8 @@ check("a resumed download's saved bytes don't count as speed", rate_now == 0)
 
 # A connection that closes before the file is whole is resumed from the bytes that arrived. When
 # every attempt ends short the download fails, and the next one starts from what it saved.
-whole = os.urandom(64)
+step = 16 * 2**10
+whole = os.urandom(8 * step)
 cut_record = {"repo": "o/m", "revision": "0" * 40, "path": "m.gguf", "dest": "m.gguf", "size": len(whole), "sha256": hashlib.sha256(whole).hexdigest()}
 cut_part = Path(a.data_dir(), "staging", os.path.basename(a.blob_path(cut_record)) + ".part")
 class Body(io.BytesIO):
@@ -1858,13 +2124,28 @@ def cut_after(limit):
   return opener
 quiet = SimpleNamespace(add=lambda amount: None, resumed=lambda amount: None)
 with patch.object(a.time, "sleep"), patch.object(a, "hf_token", return_value=""):
-  with patch.object(a._SAFE_OPENER, "open", cut_after(8)):
+  with patch.object(a._SAFE_OPENER, "open", cut_after(step)):
     raises("a download cut short on every attempt fails as a download", lambda: a.download(cut_record, quiet), "Short read")
-  check("a download that failed short keeps the bytes it has", asked == [None, "bytes=8-", "bytes=16-", "bytes=24-", "bytes=32-"] and cut_part.read_bytes() == whole[:40], repr(asked))
+  check("a download that failed short keeps the bytes it has", asked == [None, *(f"bytes={i * step}-" for i in range(1, 5))] and cut_part.read_bytes() == whole[:5 * step], repr(asked))
   asked.clear()
-  with patch.object(a._SAFE_OPENER, "open", cut_after(12)):
-    a.download(cut_record, quiet)
-check("a download cut short resumes instead of discarding what arrived", asked == ["bytes=40-", "bytes=52-"] and Path(a.blob_path(cut_record)).read_bytes() == whole, repr(asked))
+  free = 2 * 2**30 + 3 * step
+  with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=free - 1)):
+    raises("resuming still requires the remaining bytes and the reserve",
+           lambda: a.materialize("resume", [cut_record], {}), "for downloads")
+  with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), patch.object(a._SAFE_OPENER, "open", return_value=Body(whole)):
+    raises("a full response cannot discard the partial counted at admission",
+           lambda: a.materialize("resume", [cut_record], {}), "Free space for a full download")
+    check("the partial remains available for retry", cut_part.read_bytes() == whole[:5 * step])
+  def resume_from_origin(request, timeout=None):
+    if request.host == "mirror.example":
+      return Body(whole)
+    return cut_after(2 * step)(request, timeout)
+  sources = ["https://mirror.example/m.gguf", "https://huggingface.co/o/m/resolve/main/m.gguf"]
+  with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
+       patch.object(a, "weight_urls", return_value=sources), patch.object(a._SAFE_OPENER, "open", resume_from_origin):
+    resumed_set = a.materialize("resume", [cut_record], {})
+check("a download resumes from the origin when a mirror ignores the Range header",
+      asked == [f"bytes={5 * step}-", f"bytes={7 * step}-"] and Path(a.fileset_dir("resume", resumed_set), "m.gguf").read_bytes() == whole, repr(asked))
 
 # Pre-sizing the runtime image reserves its download and unpack share upfront, skipped
 # layers don't spike download speed, and unpacking advances the bar without faking speed.
@@ -2742,6 +3023,18 @@ with patch.object(a, "recipe_installed", side_effect=lambda rid: rid == "model-s
   on_big_installed = {row["id"]: row for row in a.recipe_listing(dedup_catalog, big_prof)}
 check("an already-installed fallback stays listed alongside the stronger build",
       on_big_installed["model-big"]["available"] and on_big_installed["model-small"]["available"], repr(on_big_installed))
+offload_catalog = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+offload_ids = {"inkling-2-mini-llamacpp-cuda-offload", "qwen4-35b-a3b-llamacpp-cuda-offload"}
+offload_gpu = {"vendor": "nvidia", "family": "nvidia-rtx4090", "unified": False,
+               "memory_gib": 24, "vram_gib": 24, "vram_class": 24, "compute_cap": "8.9"}
+for machine, host in (("x86_64", "x86"), ("aarch64", "aarch64")):
+  offload_profile = {"platform": host, "ram_gib": 31, "ram_class": 32, "gpus": [offload_gpu]}
+  with patch.object(a.platform, "machine", return_value=machine):
+    offered = {row["id"] for row in a.recipe_listing(offload_catalog, offload_profile, experimental=True)
+               if row["available"] and row["id"] in offload_ids}
+  check(f"CUDA expert offload availability follows the host architecture on {machine}",
+        offered == (offload_ids if machine == "x86_64" else set()), repr(offered))
+
 # An experimental recipe is kept for trying by name: listed once set up or when asked for, never recommended.
 trial = dict(copy.deepcopy(recipe), experimental=True)
 trial_catalog = SimpleNamespace(root=str(repo), recipes={"model": recipe, "trial": trial}, runtimes=both, best=images_best)
@@ -2798,6 +3091,97 @@ with patch.object(a, "load_catalog", return_value=img_catalog), patch.object(a, 
   asked = a.cmd_use(["best"])
 check("best alone names each kind's pick and sets nothing up", asked == 2 and "  text: model" in said and "  image: picture" in said and "  video: none for this machine yet" in said, repr(said))
 
+brain_entry = dict(entry, voice_brains=["voice-model", "model"])
+brain_catalog = SimpleNamespace(root=img_catalog.root, runtimes=img_catalog.runtimes,
+                                recipes={**img_catalog.recipes, "voice-model": recipe},
+                                best={"class": [brain_entry]})
+check("best keeps Voice brain and text recommendations independent",
+      a.voice_brain_recommendations(brain_catalog, profile) == ["voice-model", "model"]
+      and a.resolve_best(brain_catalog, profile)[0] == "model")
+check("voice_brains takes measured chat recipes only",
+      not a.validate_best(brain_catalog.best, brain_catalog.recipes)
+      and any(".voice_brains" in error and "kind image" in error for error in
+              a.validate_best({"class": [dict(entry, voice_brains=["picture"])]}, brain_catalog.recipes)))
+with patch.object(a, "load_catalog", return_value=brain_catalog), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "load_model", return_value={"recipe_id": "voice-model"}), patch.object(a, "Lock"), \
+     patch.object(a, "_start", return_value=0) as voice_start, patch.object(a, "_use_setup") as voice_setup, \
+     patch.object(a, "raise_gpu_memory") as raise_limit:
+  result = a.cmd_use(["best", "voice-brain"])
+check("Voice reuses existing setups without changing the agents' default or raising memory limits",
+      result == 0 and voice_start.call_args.args[0].recipe == "voice-model"
+      and voice_start.call_args.args[0].voice_requested_ms > 0 and not voice_setup.called and not raise_limit.called)
+large_voice_variant = {"ctx": 8192, "peak_ram_gib": 25, "peak_gpu_gib": 25}
+small_voice_variant = {"ctx": 8192, "peak_ram_gib": 12, "peak_gpu_gib": 12}
+voice_recipe = dict(recipe, variant=[large_voice_variant, small_voice_variant])
+with patch.object(a, "free_memory", return_value=(24, 24)):
+  check("a new Voice setup can fit a smaller context variant beside running models",
+        a.voice_variant(voice_recipe, large_voice_variant, profile, gpu, None) == small_voice_variant)
+with patch.object(a, "free_memory", side_effect=[(10, 10), (24, 24)]), \
+     patch.object(a, "check_headroom", side_effect=[a.LocalError("waiting for memory"), (24, 24)]):
+  check("Voice rechecks smaller setups when memory opens up during admission",
+        a.admit_voice_variant(voice_recipe, large_voice_variant, profile, gpu, None) == (small_voice_variant, (24, 24)))
+with patch.object(a, "load_catalog", return_value=brain_catalog), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "load_model", return_value=None), patch.object(a, "Lock"), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "deactivating"}), \
+     patch.object(a, "begin_installing") as begin_voice_setup, patch.object(a, "_use_setup") as download_voice:
+  raises("Voice skips an existing unit that is stopping", lambda: a.cmd_use(["best", "voice-brain"]), "already has a live unit")
+check("a Voice admission refusal leaves no install row", not begin_voice_setup.called and not download_voice.called)
+with patch.object(a, "unit_active", return_value=False), patch.object(a, "render_container", return_value="unit"), \
+     patch.object(a, "unit_props", side_effect=[{"ActiveState": "inactive"}, {"ActiveState": "active"}]), \
+     patch.object(a, "clear_error"), patch.object(a, "evict_idle_weights"), patch.object(a, "check_headroom", return_value=(24, 24)), \
+     patch.object(a, "peer_free_gib"), patch.object(a, "write_unit_files") as write_voice_unit, patch.object(a, "stop_unit") as stop_voice_unit:
+  voice_manifest = {"recipe_id": "voice-model", "recipe": voice_recipe, "variant": small_voice_variant,
+                    "roles": {}, "fileset": "abc"}
+  raises("Voice refuses a unit started while admission waited",
+         lambda: a.activate(voice_manifest, recipe, runtime, gpu, "", brain_catalog, profile, replace_running=False),
+         "already has a live unit")
+check("Voice never rewrites or stops a unit that became active independently",
+      not write_voice_unit.called and not stop_voice_unit.called)
+voice_reuse = SimpleNamespace(recipe="voice-model", voice_requested_ms=1_000)
+with patch.object(a, "resolve_model", return_value=voice_manifest), patch.object(a, "unit_active", return_value=False), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "deactivating"}), patch.object(a, "systemctl") as start_voice_unit:
+  raises("Voice cannot restart a stopped setup while its unit is deactivating",
+         lambda: a._start(voice_reuse, brain_catalog, profile), "is stopping")
+check("refusing a stopping unit requests no start", not start_voice_unit.called)
+with patch.object(a, "resolve_model", return_value=dict(voice_manifest, gpu=gpu["family"])), \
+     patch.object(a, "unit_active", return_value=False), patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}), \
+     patch.object(a, "stop_requested", side_effect=[False, False, True]) as stopping, \
+     patch.object(a, "clear_error"), patch.object(a, "evict_idle_weights"), patch.object(a, "repair_unit_hooks"), \
+     patch.object(a, "free_memory", return_value=(24, 24)), patch.object(a, "check_headroom", return_value=(24, 24)), \
+     patch.object(a, "peer_free_gib"), \
+     patch.object(a, "write_status"), patch.object(a, "systemctl") as start_voice_unit:
+  result = a._start(voice_reuse, brain_catalog, profile)
+check("Voice honors a stop immediately before submitting its start job",
+      result == 1 and all(call.args[1] == 1_000 for call in stopping.call_args_list)
+      and [call.args[0] for call in start_voice_unit.call_args_list] == ["reset-failed"])
+inkling = tomllib.loads((Path(os.environ["ENGINE_ROOT"]) / "recipes/inkling-2-mini-gufo.toml").read_text())
+saved, compact = inkling["variant"]
+inkling_gpu = dict(gpu, memory_gib=88)
+inkling_profile = dict(profile, ram_class=128, ram_gib=125, gpus=[inkling_gpu])
+installed = dict(voice_manifest, recipe=inkling, runtime=runtime, variant=saved, gpu=gpu["family"])
+with patch.object(a, "resolve_model", return_value=installed), patch.object(a, "unit_active", return_value=False), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}), patch.object(a, "stop_requested", return_value=False), \
+     patch.object(a, "clear_error"), patch.object(a, "evict_idle_weights"), patch.object(a, "repair_unit_hooks"), \
+     patch.object(a, "free_memory", return_value=(60, 50)) as available, patch.object(a, "reclaim_page_cache"), \
+     patch.object(a, "write_status"), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0)), \
+     patch.object(a, "render_container", side_effect=["compact unit", "saved unit"]) as render, \
+     patch.object(a, "write_unit_files") as write_unit, patch.object(a, "write_atomic") as save, \
+     patch.object(a, "warm_up"), patch.object(a, "ensure_key"):
+  check("Voice starts the installed Inkling with its smaller same-context variant at 60/50 GiB",
+        a._start(voice_reuse, brain_catalog, inkling_profile) == 0 and render.call_args.args[3] == compact)
+  saved_manifest = next(call.args[1] for call in save.call_args_list if call.args[0] == a.model_manifest_path("voice-model"))
+  check("Voice preserves the saved Inkling variant in the manifest", json.loads(saved_manifest)["variant"] == saved)
+  available.return_value = (90, 70)
+  with patch.object(a, "_read", return_value=write_unit.call_args.args[1]):
+    check("The next text start renders the saved Inkling variant again",
+          a._start(SimpleNamespace(recipe="voice-model"), brain_catalog, inkling_profile) == 0
+          and render.call_args.args[3] == saved and write_unit.call_args.args[1] == "saved unit")
+with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=1)), \
+     patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as detach_voice:
+  result = a.detach_use("voice-model", SimpleNamespace(for_voice=True, voice_requested_ms=1_000, ctx=None, gpu=None, seed=None), recipe)
+check("detached Voice carries the original timestamp to the setup unit",
+      result == 0 and detach_voice.call_args.args[0][-3:] == ["--for-voice", "--voice-requested-ms", "1000"])
+
 # Status rows say what kind of model they are; an image model's has no context.
 picture_manifest = {"schema": 1, "recipe_id": "picture", "recipe": picture, "runtime": sd_rt, "runtime_id": "sd", "image": sd_rt["image"],
                     "variant": picture_variant, "files": picture_files, "roles": picture_roles, "fileset": "f" * 16, "gpu": gpu["family"], "profile": profile}
@@ -2832,7 +3216,8 @@ discrete_cat = SimpleNamespace(
 discrete_rows = {row["id"]: row for row in a.recipe_listing(discrete_cat, discrete_profile)}
 check("recipe_listing reports VRAM footprint as memory_gib and host RAM as ram_gib on discrete GPUs",
       discrete_rows["gpu-fit"]["memory_gib"] == 23.3 and discrete_rows["gpu-fit"]["ram_gib"] == 4
-      and discrete_rows["ram-offload"]["memory_gib"] == 20 and discrete_rows["ram-offload"]["ram_gib"] == 20,
+      and discrete_rows["ram-offload"]["memory_gib"] == 5 and discrete_rows["ram-offload"]["ram_gib"] == 20
+      and discrete_rows["ram-offload"]["memory_kind"] == "vram",
       repr(discrete_rows))
 with patch.object(a, "unit_props", return_value={}), patch.object(a, "free_memory", return_value=(64, 48)):
   picture_row = a.model_record("picture", picture_manifest, profile)
@@ -2920,14 +3305,17 @@ with patch.object(a, "resolve_remote", return_value=image_remote):
 with patch.object(a, "load_remotes", return_value={"spark": {"host": "spark"}}), patch.object(a, "load_network", return_value={"hosts": {}, "models": {"spark/picture": image_remote}}):
   check("nor is it one of pi's providers", a.remote_targets() == [])
 
-# sd-server lists no recipe id: it's ready when its model status, asked with the key, says so.
+# sd-server checks the status of the startup model, which newer builds load on demand.
 status_url = f"http://127.0.0.1:{a.port_for('picture')}/sdcpp/v1/models/status"
 with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"state": "ready", "model": "sd-cpp-local"}')]) as http:
   a.post_start_checks("picture", "test-key", sd_rt)
 check("an sd-server is checked by its model status, without and then with the key",
       [call.args for call in http.call_args_list] == [(status_url,), (status_url, "test-key")], repr(http.call_args_list))
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"state": "configured", "origin": "command_line"}')]):
+  a.post_start_checks("picture", "test-key", sd_rt)
 for name, answers, message in (("that answers without the key", [(200, b'{"state": "ready"}')], "doesn't enforce its key"),
                                ("whose model isn't ready", [(401, b""), (200, b'{"state": "loading"}')], "loading, not ready"),
+                               ("without the startup model", [(401, b""), (200, b'{"state": "configured"}')], "configured, not ready"),
                                ("that answers no status", [(401, b""), (200, b"not json")], "unknown state")):
   with patch.object(a, "http_status", side_effect=answers):
     raises(f"an sd-server {name} is refused", lambda: a.post_start_checks("picture", "test-key", sd_rt), message)
@@ -3119,6 +3507,25 @@ os.unlink(a.clients_path())
 # Voice models (kind = "voice", api = "voice"): checked via /props for stt, tts, vad and turn parts,
 # available on CPU-only machines, and recommended via best.toml's cpu class fallback on both
 # CPU-only machines and GPU machines whose class lists no voice model of its own.
+voice_requests = []
+def mock_voice_request(request, timeout):
+  voice_requests.append(request)
+  if request.selector.endswith("/audio/speech"):
+    response = io.BytesIO(b"\x00\x00")
+    response.headers = {"X-Sample-Rate": "24000", "X-Elapsed-Ms": "1"}
+    return response
+  return io.BytesIO(b'{"text": "bonjour"}')
+
+with patch.dict(bench.voice_transcript.__globals__, {"endpoint": lambda rid: "http://127.0.0.1:8086/v1"}), \
+     patch.object(a.urllib.request, "urlopen", side_effect=mock_voice_request):
+  transcript, _ = bench.voice_transcript("voice", "test-key", "fr", b"\x00\x00", 16000)
+  timing, _ = bench.bench_voice("voice", "test-key", "fr", [["bonjour"]], False)
+check("voice benchmarks authenticate their initial speech and transcription requests",
+      transcript == "bonjour" and timing["samples"] == 3 and len(voice_requests) == 5
+      and all(req.get_header("Authorization") == "Bearer test-key" for req in voice_requests))
+check("voice benchmarks keep the key out of redirectable headers",
+      all("Authorization" not in req.headers for req in voice_requests))
+
 voice_rt = {"image": "registry.example/test/voice-lite@sha256:" + "f" * 64, "tier": "omarchy", "api": "voice", "port": 8086,
             "health": {"probe": ["voice-server", "--health-check", "http://127.0.0.1:8086/health"]}, "command": ["voice-server"],
             "reserved": ["--host", "--port", "--api-key-file", "VOICE_API_KEY"], "run": {"tmpfs": "/tmp"}, "gpus": ["cpu"],
@@ -3149,6 +3556,16 @@ with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": 
   raises("a voice-server missing turn is refused", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "found no turn model for voice")
 with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": null}')]):
   raises("a malformed null models /props payload raises LocalError for rollback", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "found no stt, tts, vad, turn model for voice")
+recognition_rt = dict(voice_rt, api="voice-recognition")
+recognition_found = b'{"models": {"stt": ["stt/model.bin"], "tts": [], "vad": ["onnx/model.onnx"], "turn": ["turn/model.onnx"]}, "tts_languages": []}'
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, recognition_found), (503, b"")]):
+  a.post_start_checks("whisper-recognition", "test-key", recognition_rt)
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, voice_found)]):
+  raises("a recognition-only runtime rejects a server advertising speech",
+         lambda: a.post_start_checks("whisper-recognition", "test-key", recognition_rt), "exposed speech")
+with patch.object(a, "http_status", side_effect=[(401, b""), (200, recognition_found), (200, b"")]):
+  raises("a recognition-only runtime rejects a server responding to speech requests",
+         lambda: a.post_start_checks("whisper-recognition", "test-key", recognition_rt), "did not reject speech")
 voice_cat = SimpleNamespace(root=str(repo), recipes={"model": recipe, "parakeet-kokoro-voice": voice_rec},
                             runtimes={"server": runtime, "voice-lite": voice_rt}, best=voice_best)
 cpu_best_rid, _, _, cpu_best_gpu = a.resolve_best(voice_cat, cpu_only_profile, field="voice")
@@ -3159,6 +3576,115 @@ raises("resolve_best still requires a GPU for text on a CPU-only machine",
 gpu_best_rid, _, _, gpu_best_gpu = a.resolve_best(voice_cat, profile, field="voice")
 check("resolve_best falls back to cpu voice model when a GPU class lists no voice recipe",
       gpu_best_rid == "parakeet-kokoro-voice" and gpu_best_gpu["family"] == "cpu", repr((gpu_best_rid, gpu_best_gpu)))
+localized_cpu = dict(voice_rec, name="Danish CPU", voice_languages=["da"])
+with tempfile.TemporaryDirectory() as evidence:
+  best_da = {"class": [{"gpu": "cpu", "ram_class": 32, "voice": {"da": ["danish-cpu"]}}]}
+  evidence_path = Path(evidence) / localized_cpu["hardware"][0]["measured"]
+  evidence_path.parent.mkdir()
+  run_validation = lambda: a.validate_best(best_da, {"danish-cpu": localized_cpu}, evidence, {"voice-lite": voice_rt})
+  check("a localized recommendation needs spoken-language evidence", any("spoken-language" in e for e in run_validation()))
+  lid_evidence = (
+    f'recipe = "danish-cpu"\nimage = "{voice_rt["image"]}"\nmeasured_at = "2026-12-14"\n'
+    '[machine]\ngpu = "cpu"\n'
+    '[voice]\nlanguage = "da"\nlanguage_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"\n'
+    'language_id_unit = "reply"\nlanguage_id_checked = 8\nlanguage_id_matching = 8\n'
+    '[recognition]\ndataset = "google/fleurs@86d16aee3bf3cff25a23a354882b8e36a721f9b1/da_dk/test-00000-of-00001.parquet"\n'
+    'utterances = 930\nword_error_rate = 0.15\nfinal_p50_ms = 802.2\nfinal_p90_ms = 954.9\n'
+    + "".join(f'[[artifacts]]\nrepo = "{pin["repo"]}"\nrevision = "{pin["revision"]}"\n'
+              for pin in localized_cpu["artifacts"])
+  )
+  evidence_path.write_text(lid_evidence)
+  check("a localized recommendation accepts matching evidence", not run_validation())
+  evidence_path.write_text(lid_evidence.replace('utterances = 930', 'utterances = 929'))
+  check("the historical Danish exception requires its complete dataset evidence", bool(run_validation()))
+  evidence_path.write_text(lid_evidence.replace('word_error_rate = 0.15', 'word_error_rate = nan'))
+  check("the historical Danish exception requires valid recognition results", bool(run_validation()))
+  evidence_path.write_text(lid_evidence.replace("matching = 8", "matching = 7"))
+  check("a localized recommendation requires every checked sample to match",
+        any("spoken-language" in e for e in run_validation()))
+  evidence_path.write_text(lid_evidence.replace('repo = "test/tts"', 'repo = "test/other-tts"'))
+  check("language evidence must match the recipe's weights", any("spoken-language" in e for e in run_validation()))
+  evidence_path.write_text(lid_evidence.replace('language_id_unit = "reply"', 'language_id_unit = "clause"'))
+  check("language evidence classifies complete replies", any("spoken-language" in e for e in run_validation()))
+  localized_ar = dict(localized_cpu, voice_languages=["ar"])
+  best_ar = {"class": [{"gpu": "cpu", "ram_class": 32, "voice": {"ar": ["arabic-cpu"]}}]}
+  check_ar = lambda: a.validate_best(best_ar, {"arabic-cpu": localized_ar}, evidence, {"voice-lite": voice_rt})
+  ar_lid = lid_evidence.replace('"danish-cpu"', '"arabic-cpu"').replace('language = "da"', 'language = "ar"')
+  evidence_path.write_text(ar_lid)
+  check("a new spoken recommendation also requires recognition and round-trip evidence", bool(check_ar()))
+  split, samples, digest = a.VOICE_FLEURS_TEST["ar"]
+  ar_evidence = ar_lid.replace('[voice]\n',
+    '[voice]\nspeech_available = true\n'
+    f'stt_split = "{split}"\nstt_samples = {samples}\nstt_revision = "{a.VOICE_FLEURS_REVISION}"\n'
+    f'stt_sha256 = "{digest}"\nstt_metric = "wer"\nstt_error = 0.15\nstt_p50_ms = 340.0\nstt_p90_ms = 520.0\n'
+    'roundtrip_metric = "wer"\nroundtrip_error = 0.2\n')
+  evidence_path.write_text(ar_evidence)
+  check("a spoken recommendation accepts pinned recognition and complete reply evidence", not check_ar())
+  evidence_path.write_text(ar_evidence.replace('roundtrip_error = 0.2', 'roundtrip_error = nan'))
+  check("a spoken recommendation rejects invalid round-trip evidence", bool(check_ar()))
+recognition_recipe = dict(voice_rec, runtime="voice-recognition", voice_languages=["ja"], artifacts=voice_rec["artifacts"][:2])
+recognition_best = {"class": [{"gpu": "cpu", "ram_class": 32, "voice": {"ja": ["whisper-recognition"]}}]}
+with tempfile.TemporaryDirectory() as evidence:
+  evidence_path = Path(evidence) / recognition_recipe["hardware"][0]["measured"]
+  evidence_path.parent.mkdir()
+  split, samples, digest = a.VOICE_FLEURS_TEST["ja"]
+  stt_evidence = (
+    f'recipe = "whisper-recognition"\nimage = "{recognition_rt["image"]}"\n'
+    '[machine]\ngpu = "cpu"\n[voice]\nlanguage = "ja"\nspeech_available = false\n'
+    f'stt_split = "{split}"\nstt_samples = {samples}\nstt_revision = "{a.VOICE_FLEURS_REVISION}"\n'
+    f'stt_sha256 = "{digest}"\nstt_metric = "cer"\nstt_error = 0.15\nstt_p50_ms = 340.0\nstt_p90_ms = 520.0\n'
+    + "".join(f'[[artifacts]]\nrepo = "{pin["repo"]}"\nrevision = "{pin["revision"]}"\n'
+              for pin in recognition_recipe["artifacts"])
+  )
+  check_stt = lambda: a.validate_best(recognition_best, {"whisper-recognition": recognition_recipe},
+                                      evidence, {"voice-recognition": recognition_rt})
+  evidence_path.write_text(stt_evidence)
+  check("recognition-only accepts the pinned complete Japanese FLEURS test split", not check_stt())
+  for label, source, invalid in (
+    ("another image", recognition_rt["image"], recognition_rt["image"][:-1] + "0"),
+    ("another GPU", 'gpu = "cpu"', 'gpu = "nvidia-gb10"'),
+    ("another locale", 'language = "ja"', 'language = "ko"'),
+    ("another dataset revision", a.VOICE_FLEURS_REVISION, "0" * 40),
+    ("another file hash", digest, "0" * 64),
+    ("another split", f'stt_split = "{split}"', 'stt_split = "de_de"'),
+    ("an incomplete split", f"stt_samples = {samples}", f"stt_samples = {samples - 1}"),
+    ("a non-integer count", f"stt_samples = {samples}", f"stt_samples = {samples}.0"),
+    ("the wrong metric", 'stt_metric = "cer"', 'stt_metric = "wer"'),
+    ("a negative error rate", "stt_error = 0.15", "stt_error = -0.1"),
+    ("an error rate of one", "stt_error = 0.15", "stt_error = 1"),
+    ("zero latency", "stt_p50_ms = 340.0", "stt_p50_ms = 0"),
+    ("reversed latency percentiles", "stt_p90_ms = 520.0", "stt_p90_ms = 300.0"),
+    ("non-finite latency", "stt_p90_ms = 520.0", "stt_p90_ms = inf"),
+    ("advertised speech", "speech_available = false", "speech_available = true"),
+  ):
+    evidence_path.write_text(stt_evidence.replace(source, invalid, 1))
+    check(f"recognition-only rejects {label}", any("recognition measurement" in e for e in check_stt()))
+  wrong_parquet = Path(evidence) / f"{split}.parquet"
+  wrong_parquet.write_bytes(b"invalid FLEURS input")
+  raises("benchmark rejects an unpinned parquet before parsing",
+         lambda: bench.bench_voice_recognition("whisper-recognition", "test-key", "ja", str(wrong_parquet)),
+         "does not match FLEURS revision")
+localized_gpu = dict(voice_rec, name="Danish GPU", runtime=recipe["runtime"], voice_languages=["da"],
+                     variant=[{"peak_ram_gib": 8192, "peak_gpu_gib": 8192}])
+gpu_voice_class = dict(entry, voice={"da": ["danish-gpu"]})
+localized_best = {"class": [
+  gpu_voice_class,
+  {"gpu": "cpu", "ram_class": 32, "voice": {"en": ["parakeet-kokoro-voice"], "da": ["danish-cpu"]}},
+  {"gpu": "cpu", "ram_class": 64, "voice": {"en": ["parakeet-kokoro-voice"]}},
+]}
+localized_cat = SimpleNamespace(root=voice_cat.root, runtimes=voice_cat.runtimes, best=localized_best,
+                               recipes={**voice_cat.recipes, "danish-cpu": localized_cpu, "danish-gpu": localized_gpu})
+check("a voice language inherits its own list from a smaller class",
+      a.match_class(localized_best, profile, a.cpu_device(profile), "voice", "en")["ram_class"] == 64
+      and a.match_class(localized_best, profile, a.cpu_device(profile), "voice", "da")["ram_class"] == 32)
+disabled_voice = {"class": [*localized_best["class"][:2], {"gpu": "cpu", "ram_class": 64, "voice": []}]}
+check("an empty voice list masks inherited voice recipes in every language",
+      all(a.match_class(disabled_voice, profile, a.cpu_device(profile), "voice", lang) is None for lang in ("en", "da")))
+check("an oversized Danish GPU voice falls back to the Danish CPU voice",
+      a.resolve_best(localized_cat, profile, field="voice", language="da")[0] == "danish-cpu")
+raises("a missing voice language has no English fallback",
+       lambda: a.resolve_best(localized_cat, cpu_only_profile, field="voice", language="sv"),
+       "No voice model is recommended for sv")
 voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only_profile)}
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))

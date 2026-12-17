@@ -50,17 +50,24 @@ jobs:
           # Where each image runs decides the runner(s) it's built on; the check runs in the built image.
           # Multi-arch images list two runners (amd64 arm64) and are merged into one manifest list on publish.
           declare -A runner=(
+            [voice-lite-kokoro-cuda]=ubuntu-latest
             [llamacpp]=ubuntu-latest [llamacpp-inkling2]=ubuntu-latest [gufo]=ubuntu-latest [gufo-ds41]=ubuntu-latest [sdcpp]=ubuntu-latest [acestep]=ubuntu-latest [stable-audio-3-vulkan]=ubuntu-latest
             [stable-audio-3]="ubuntu-latest ubuntu-24.04-arm"
             [voice-lite]="ubuntu-latest ubuntu-24.04-arm"
+            [voice-cuda]="ubuntu-latest ubuntu-24.04-arm" [voice-rocm]=ubuntu-latest
+            [voice-danish-cpu]="ubuntu-latest ubuntu-24.04-arm"
             [sdcpp-cuda-x86]=ubuntu-latest [acestep-cuda-x86]=ubuntu-latest [llamacpp-cuda-x86]=ubuntu-latest [basalt-cuda-x86]=ubuntu-latest
             [sdcpp-cuda]=ubuntu-24.04-arm [acestep-cuda]=ubuntu-24.04-arm [stable-audio-3-cuda]=ubuntu-24.04-arm [llamacpp-cuda]=ubuntu-24.04-arm [tensorfold]=ubuntu-24.04-arm
             [tensorfold-dsv41]=ubuntu-24.04-arm [tensorfold-glm53]=ubuntu-24.04-arm [tensorfold-nemotron-bolt]=ubuntu-24.04-arm [llamacpp-hy4]=ubuntu-24.04-arm [inkling2-exl3]=ubuntu-24.04-arm [tensorfold-inkling2]=ubuntu-24.04-arm [tensorfold-inkling2-small]=ubuntu-24.04-arm
           )
           declare -A check=(
+            [voice-lite-kokoro-cuda]="voice-server --help && python3 -c 'import onnxruntime as ort; assert \"CUDAExecutionProvider\" in ort.get_available_providers(); ort.preload_dlls(directory=\"\")'"
             [llamacpp]="llama-server --version" [llamacpp-inkling2]="llama-server --version" [gufo]="gufo --version && command -v serve caddy" [gufo-ds41]="gufo --version && gufo diagnose --section extensions --json | grep -q deepseek41 && command -v serve caddy" [sdcpp]="command -v sd-server" [acestep]="command -v ace-server" [stable-audio-3-vulkan]="command -v sa3-server && sa3-server --help >/dev/null 2>&1"
             [stable-audio-3]="command -v sa3-server && sa3-server --help >/dev/null && python3 -c 'import ai_edge_litert, numpy, sentencepiece' && command -v lame"
             [voice-lite]="command -v voice-server >/dev/null && voice-server --help >/dev/null && python3 -c 'import sherpa_onnx, onnxruntime, numpy' && command -v espeak-ng >/dev/null"
+            [voice-cuda]="voice-server --help && PYTHONPATH=/usr/bin python3 -c 'import onnxruntime, sherpa_onnx, voice_gpu, torch; from transformers import pipeline; assert torch.version.cuda'"
+            [voice-rocm]="voice-server --help && PYTHONPATH=/usr/bin python3 -c 'import onnxruntime, sherpa_onnx, voice_gpu, torch; from transformers import pipeline; assert torch.version.hip'"
+            [voice-danish-cpu]="command -v espeak-ng && voice-server --help && PYTHONPATH=/usr/bin python3 -c 'import voice_cpu, sherpa_onnx; from scipy.signal import resample_poly'"
             [sdcpp-cuda-x86]="command -v sd-server && ! ldd /usr/bin/sd-server | grep 'not found' | grep -qv 'libcuda\.so\.1'" [acestep-cuda-x86]="command -v ace-server && ! ldd /usr/bin/ace-server | grep 'not found' | grep -qv 'libcuda\.so\.1'"
             [llamacpp-cuda-x86]="llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\.so\.1'"
             [basalt-cuda-x86]="basalt --version && command -v basalt-serve basalt-ready && /opt/basalt/.venv/bin/python -c 'import numpy, jinja2, regex, yaml, PIL, pypdf, psutil' && ! ldd /opt/basalt/bin/basalt /opt/basalt/bin/basalt-vision | grep 'not found' | grep -qv 'libcuda\.so\.1'"
@@ -68,7 +75,7 @@ jobs:
             [tensorfold-dsv41]="command -v tensorfold-native" [tensorfold-glm53]="command -v tensorfold-native"
             [tensorfold-nemotron-bolt]="command -v tensorfold-native" [tensorfold-inkling2]="command -v tensorfold-native" [tensorfold-inkling2-small]="command -v tensorfold-native && ! ldd /opt/tensorfold/native/bin/tensorfold-native /opt/cuda/lib/libcublasLt.so.13 /opt/cuda/nccl/libnccl.so.2 /opt/tensorfold/native/lib/libtfgrammar.so /opt/tensorfold/native/lib/libturbojpeg.so.0 /opt/tensorfold/native/lib/libwebpdecoder.so.3 | grep 'not found' | grep -qv 'libcuda\.so\.1'" [llamacpp-hy4]="command -v llama-server" [inkling2-exl3]="command -v serve && python3 -c 'import exllamav3, fastapi, transformers'"
           )
-          all=$(ls images)
+          all=$(printf '%s\n' "$(ls images)" voice-lite-kokoro-cuda)
           case $EVENT in
             workflow_dispatch) [[ $WANTED == "all" ]] && names=$all || names=$WANTED ;;
             pull_request) changed=$(git diff --name-only "$BASE" HEAD) ;;
@@ -79,11 +86,25 @@ jobs:
               names=$all
             else
               names=$(sed -n 's#^images/\([^/]*\)/.*#\1#p' <<<"$changed" | sort -u)
+              if grep -Eq '^images/voice-lite/(voice-server|voice_gpu\.py|gpu-requirements\.txt|kokoro-requirements\.txt)$' <<<"$changed"; then
+                names=$(printf '%s\n' "$names" voice-cuda voice-rocm | sort -u)
+              fi
+              if grep -Eq '^images/voice-lite/(voice-server|voice_cpu\.py|kokoro-requirements\.txt)$' <<<"$changed"; then
+                names=$(printf '%s\n' "$names" voice-danish-cpu | sort -u)
+              fi
             fi
           fi
+
+          if [[ $EVENT != "workflow_dispatch" ]] &&
+             grep -Eq '^images/voice-lite/(Containerfile|voice-server|requirements-cuda\.txt)$' <<<"$changed"; then
+            names=$(printf '%s\n' "$names" voice-lite-kokoro-cuda | sort -u)
+          fi
+
           picked=()
           for name in $names; do
-            if [[ ! -d images/$name ]]; then
+            directory=$name
+            [[ $name == voice-lite-kokoro-cuda ]] && directory=voice-lite
+            if [[ ! -d images/$directory ]]; then
               # A folder a change removed builds nothing; one asked for by name has to exist.
               [[ $EVENT == "workflow_dispatch" ]] && { echo "::error::no images/$name"; exit 1; }
               continue
@@ -150,7 +171,9 @@ jobs:
           NAME: ${{ matrix.name }}
           RUN: ${{ github.run_number }}
         run: |
-          file=images/$NAME/Containerfile
+          directory=$NAME
+          [[ $NAME == voice-lite-kokoro-cuda ]] && directory=voice-lite
+          file=images/$directory/Containerfile
           # llama.cpp's build tag, TensorFold's version, or the upstream commit, shortened.
           for arg in BUILD TF_VERSION TF_REF COMMIT; do
             version=$(sed -n "s/^ARG $arg=//p" "$file" | head -1)
@@ -171,9 +194,17 @@ jobs:
           SOURCE: https://github.com/${{ github.repository }}
           REVISION: ${{ github.sha }}
         run: |
-          podman build --pull --format docker -t "$TAG" \
+          directory=$NAME
+          target=()
+          if [[ $NAME == voice-lite-kokoro-cuda ]]; then
+            directory=voice-lite
+            target=(--target cuda)
+          fi
+          context="images/$directory"
+          case $NAME in voice-cuda|voice-rocm|voice-danish-cpu) context=images ;; esac
+          podman build --pull --format docker "${target[@]}" -t "$TAG" -f "images/$directory/Containerfile" \
             --label org.opencontainers.image.source="$SOURCE" \
-            --label org.opencontainers.image.revision="$REVISION" "images/$NAME"
+            --label org.opencontainers.image.revision="$REVISION" "$context"
 
       - name: Check the server is there
         env:
@@ -261,6 +292,23 @@ jobs:
             ! VOICE_API_KEY=wrong voice-server --health-check http://127.0.0.1:8086/health
             VOICE_API_KEY=right voice-server --health-check http://127.0.0.1:8086/health
             python3 /smoke_test.py'
+
+      - name: Check Japanese and Mandarin phonemizers with no network and a read-only root
+        if: matrix.name == 'voice-danish-cpu' || matrix.name == 'voice-cuda' || matrix.name == 'voice-rocm'
+        env:
+          TAG: ${{ steps.name.outputs.tag }}
+        run: |
+          python=python3
+          if [[ '${{ matrix.name }}' == voice-danish-cpu ]]; then python=/opt/venv/bin/python3; fi
+          podman run --rm -i --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges --entrypoint "$python" "$TAG" - <<'PY'
+          from misaki.ja import JAG2P
+          from misaki.zh import ZHG2P
+
+          for g2p, sentence in [(JAG2P(), "こんにちは。"), (ZHG2P(), "你好。")]:
+              phonemes, _ = g2p(sentence)
+              assert phonemes and phonemes.strip(), sentence
+          PY
 
       # The Vulkan images run on AMD and Intel GPUs alike, through Mesa's RADV and ANV.
       - name: Check the image carries Mesa's AMD and Intel drivers

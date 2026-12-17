@@ -1,0 +1,58 @@
+name = "Bengali Whisper Medium Distil + Piper Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda"
+voice_languages = ["bn"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "bn", "--tts", "piper-native", "--tts-language", "bn"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/bangla-whisper-distil-bn-cuda-voice-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/bangla-whisper-distil-bn-cuda-voice-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "OmiKhan/bangla-asr-whisper-medium-distil"
+revision = "652bfef901b961ef9c7857e44578ec3a92d20ac3"
+license = "apache-2.0"
+files = ["config.json", "generation_config.json", "model.safetensors", "processor_config.json", "tokenizer.json", "LICENSE", "README.md"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Compatible tokenizer settings from the training lineage. The tuned tokenizer retains its original IDs.
+repo = "bengaliAI/tugstugi_bengaliai-regional-asr_whisper-medium"
+revision = "76cce9a874e8752d561a7aff28f01383df270db4"
+license = "apache-2.0"
+files = ["tokenizer_config.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Bengali OpenSLR recordings CC BY-SA 4.0 plus CMU Indic notice, Hi-Fi TTS reader 92 base CC BY 4.0. MODEL_CARD accompanies the voice.
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"
+license = "mit"
+files = ["bn/bn_BD/google/medium/bn_BD-google-medium.onnx", "bn/bn_BD/google/medium/bn_BD-google-medium.onnx.json", "bn/bn_BD/google/medium/MODEL_CARD"]
+dest = "voice/tts/piper-native"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

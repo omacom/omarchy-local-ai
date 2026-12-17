@@ -1,0 +1,59 @@
+recipe = "whisper-turbo-is-cuda-voice"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 307.428
+fileset = "1ae0da5b62553e4b"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete is_is.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 112.1
+total_gib = 121.9
+peak_gpu_gib = 2.2
+
+[voice]
+listening_note = "Measured, not yet heard by the maintainer."
+language = "is"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 61.9
+first_audio_p90_ms = 115.1
+tts_rtf = 0.0195
+stt_samples = 46
+stt_split = "is_is"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "e99b8cb31b8cd77b61f1e0e9f7d1f632b13f6c0067dfb54d966fb66be864968c"
+stt_metric = "wer"
+stt_error = 0.189739
+stt_p50_ms = 394.0
+stt_p90_ms = 624.7
+roundtrip_metric = "wer"
+roundtrip_error = 0.187097
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+
+[[artifacts]]
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"

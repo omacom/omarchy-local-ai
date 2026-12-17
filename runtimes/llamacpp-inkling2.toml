@@ -2,7 +2,7 @@
 # Flash Attention) plus our Inkling 2 Vulkan patches (#32957 topk_moe bias and our Vulkan port of
 # #33060's 5 Inkling 2 op fusions), built by Omacom from images/llamacpp-inkling2 on Arch Linux with
 # Mesa ANV/RADV. Vulkan on the render node.
-# The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether
+# The key comes from a mounted secret file and covers every route but /health, which says only whether
 # the model has loaded. --offline keeps the server from fetching anything of its own accord.
 image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-inkling2@sha256:30fa9a62980e2125993624e4e93fbb01b354b3c2062a2e52c97cc715c360a38f"
 tier = "third-party"
@@ -20,7 +20,7 @@ model = { arg = "--model" }
 draft = { arg = "--model-draft" }
 ctx = { arg = "--ctx-size" }
 alias = { arg = "--alias" }
-key = { env = "LLAMA_API_KEY" }
+key = { file_arg = "--api-key-file" }
 temperature = { arg = "--temp" }
 top_p = { arg = "--top-p" }
 top_k = { arg = "--top-k" }

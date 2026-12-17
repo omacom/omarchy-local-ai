@@ -1,0 +1,48 @@
+recipe = "zindagi-whisper-small-hi-cuda-recognition"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 2.16
+fileset = "7dad424768eb1544"
+method = "tools/bench: one warmup then the complete hi_in.parquet FLEURS test split via /v1/audio/transcriptions"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 111.9
+total_gib = 121.9
+peak_gpu_gib = 1.2
+
+[voice]
+language = "hi"
+speech_available = false
+stt_samples = 418
+stt_split = "hi_in"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "8a0be26c5584c1478233a6f47fb90275c713f72565327ea1da76c9f1cd5dd38b"
+stt_metric = "wer"
+stt_error = 0.189987
+stt_p50_ms = 908.0
+stt_p90_ms = 1464.4
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "zindagi-technologies/whisper-small-hindi"
+revision = "292b4b1b11fb7383405f269834b78a3ba19a03f5"
+
+[[artifacts]]
+repo = "openai/whisper-small"
+revision = "973afd24965f72e36ca33b3055d56a652f456b4d"

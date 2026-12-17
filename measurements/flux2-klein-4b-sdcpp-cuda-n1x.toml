@@ -1,23 +1,23 @@
 recipe = "flux2-klein-4b-sdcpp-cuda"
-measured_at = "2026-11-22"
+measured_at = "2026-12-14"
 image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda@sha256:946494cb833b513f10916867779f2f3833b37b8eb5bc7f68a5fb486e64777274"
-load_seconds = 4.0
+load_seconds = 5.0
 fileset = "004c5cd45fc1b6f0"
-method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept"
+method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept. A 64 GB Dell XPS 16 booted with mem=31396M and 25.49 GiB Linux-visible RAM. Five loaded Chrome tabs and a terminal stayed open in Omarchy. Available RAM reached a minimum of 9.03 GiB with the mounted-key launcher. The largest sampled drop from baseline was 11.84 GiB with that launcher and 13.20 GiB with the published image's environment-key launcher during the initial setup and run. On 2026-12-16 the same pinned setup ran beside five Chrome tabs and a terminal on the 64 GB Dell booted with mem=48080M and 41.48 GiB visible. tools/bench recorded a 4.96 s median across three 1024x1024 images. Peak sampled model memory was 14.30 GiB, leaving 27.18 GiB outside the model."
 
 [machine]
 platform = "aarch64-n1x"
 gpu = "nvidia-n1x"
-ram_class = 128
-system = "ASUS ProArt P14 H7407BA"
-kernel = "7.3.0-75-omarchy"
+ram_class = 32
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
-gpu_driver = "615.78.08"
+gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 0.4
-min_available_during_bench_gib = 96.7
-total_gib = 120.3
+observed_at_load_gib = 0.3
+min_available_during_bench_gib = 9.0
+total_gib = 25.49
 peak_gpu_gib = 10.7
 
 [generation]
@@ -25,8 +25,8 @@ width = 1024
 height = 1024
 steps = 4
 images = 3
-first_image_s = 8.65
-seconds_per_image = 5.38
+first_image_s = 6.23
+seconds_per_image = 4.38
 
 [[artifacts]]
 repo = "leejet/FLUX.2-klein-4B-GGUF"

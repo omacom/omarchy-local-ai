@@ -1,0 +1,43 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-compact-vulkan-halo"
+vendor = "qwen"
+architecture = "moe"
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/qwen4-35b-a3b-iq4-llamacpp-strix-halo.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+  "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+]
+model = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"
+license = "apache-2.0"
+files = ["mmproj-Qwen4-35B-A3B-Q8_0.gguf"]
+
+# These ceilings come from the bounded Framework Desktop test harness.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 23
+peak_gpu_gib = 21.25
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--parallel", "1", "--batch-size", "512", "--ubatch-size", "512", "--fit", "off",
+        "--flash-attn", "on", "--jinja", "--cache-ram", "0", "--no-cache-prompt",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf"]

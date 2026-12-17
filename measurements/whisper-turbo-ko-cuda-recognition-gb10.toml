@@ -1,0 +1,45 @@
+recipe = "whisper-turbo-ko-cuda-recognition"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 307.51
+fileset = "a665a3adea7f04cb"
+method = "tools/bench: one warmup then the complete ko_kr.parquet FLEURS test split via /v1/audio/transcriptions"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+peak_cgroup_gib = 4.133
+min_available_during_bench_gib = 111.2
+total_gib = 121.9
+peak_gpu_gib = 2.2
+
+[voice]
+language = "ko"
+speech_available = false
+stt_samples = 382
+stt_split = "ko_kr"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "1a8319fc61c7996e8c15acde633786de97054e28ae1e463eb13901716176a7ec"
+stt_metric = "cer"
+stt_error = 0.052319
+stt_p50_ms = 298.3
+stt_p90_ms = 401.2
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"

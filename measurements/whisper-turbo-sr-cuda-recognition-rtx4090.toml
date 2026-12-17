@@ -1,0 +1,45 @@
+recipe = "whisper-turbo-sr-cuda-recognition"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 2.202
+fileset = "a665a3adea7f04cb"
+method = "tools/bench: one warmup then the complete sr_rs.parquet FLEURS test split via /v1/audio/transcriptions"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 52.6
+total_gib = 62.4
+peak_gpu_gib = 2.4
+
+[voice]
+language = "sr"
+speech_available = false
+stt_samples = 700
+stt_split = "sr_rs"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "f571e333eb716705f4ecabae363c0190a85814c52b4b782a9b9c36c5d98ff9db"
+stt_metric = "wer"
+stt_error = 0.230275
+stt_p50_ms = 155.1
+stt_p90_ms = 218.2
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"

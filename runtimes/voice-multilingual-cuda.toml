@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+tier = "third-party"
+review = "reviews/voice-multilingual-cuda-dbee778d2edd.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
+gpus = ["nvidia-rtx4090", "nvidia-gb10"]
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

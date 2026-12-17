@@ -1,0 +1,42 @@
+name = "Uzbek NavAI Whisper Small Recognition"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda-recognition"
+voice_languages = ["uz"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "uz", "--tts", "none", "--tts-language", "uz"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/navai-whisper-small-uz-cuda-recognition-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/navai-whisper-small-uz-cuda-recognition-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "navai-uz/whisper-small-uzbek"
+revision = "4b432caf21c2752bca3384b5df1d41cf0da2801d"
+license = "apache-2.0"
+files = ["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "added_tokens.json", "normalizer.json", "LICENSE", "NOTICE"]
+dest = "voice/stt/whisper-gpu"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

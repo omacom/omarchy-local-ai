@@ -1,0 +1,43 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda"
+vendor = "qwen"
+architecture = "moe"
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64-n1x.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+  "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+]
+model = "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"
+license = "apache-2.0"
+files = ["mmproj-Qwen4-35B-A3B-Q8_0.gguf"]
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 19.4
+peak_gpu_gib = 16.5
+n1x_desktop_reserve_gib = 6
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--parallel", "1", "--batch-size", "128", "--ubatch-size", "128", "--fit", "off",
+        "--flash-attn", "on", "--jinja", "--cache-ram", "0", "--no-cache-prompt", "--lazy-mode", "on",
+        "--cache-type-k", "q4_0", "--cache-type-v", "q4_0",
+        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf", "--no-mmproj-offload"]

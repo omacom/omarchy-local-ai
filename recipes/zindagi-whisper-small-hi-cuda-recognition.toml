@@ -1,0 +1,50 @@
+name = "Hindi Zindagi Whisper Small Recognition"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda-recognition"
+voice_languages = ["hi"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "hi", "--tts", "none", "--tts-language", "hi"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/zindagi-whisper-small-hi-cuda-recognition-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/zindagi-whisper-small-hi-cuda-recognition-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "zindagi-technologies/whisper-small-hindi"
+revision = "292b4b1b11fb7383405f269834b78a3ba19a03f5"
+license = "apache-2.0"
+files = ["config.json", "generation_config.json", "model.safetensors", "processor_config.json", "tokenizer.json", "README.md"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Compatible tokenizer settings from the training lineage. The tuned tokenizer retains its original IDs.
+repo = "openai/whisper-small"
+revision = "973afd24965f72e36ca33b3055d56a652f456b4d"
+license = "apache-2.0"
+files = ["tokenizer_config.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

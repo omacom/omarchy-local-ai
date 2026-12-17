@@ -1,0 +1,53 @@
+recipe = "qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64"
+measured_at = "2026-12-16"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+ctx = 32768
+load_seconds = 12.0
+fileset = "fb13762208160212"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. A one-shot mem=31396M boot of the 64 GB Dell XPS 16 exposed 25.43 GiB with five loaded Chrome tabs and a terminal. The memory guard used the largest of CUDA residency, cgroup anonymous plus kernel memory, and the drop in available RAM adjusted for GPUReclaim. The benchmark peaked at 18.06 GiB. The separate three-repetition Voice track peaked at 19.12 GiB, leaving 6.31 GiB outside the model. Both runs stayed within the 6 GiB desktop reserve with zero OOMs."
+
+[machine]
+platform = "aarch64-n1x"
+gpu = "nvidia-n1x"
+ram_class = 32
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 17.4
+min_available_during_bench_gib = 4.0
+total_gib = 25.4
+
+[short]
+prompt_tokens = 52
+completion_tokens = 273
+ttft_s = 0.16
+prefill_tok_s = 334.1
+decode_tok_s = 59.9
+total_s = 4.7
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 28.94
+prefill_tok_s = 1095.8
+decode_tok_s = 48.1
+total_s = 39.57
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 2.07
+prefill_tok_s = 1119.7
+decode_tok_s = 61.7
+total_s = 10.35
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"

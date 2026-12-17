@@ -1,0 +1,16 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:7892aa9541578c7178a88b37530cb3f224eac3e65111e7fdd3a880da2f5acc59"
+tier = "third-party"
+review = "reviews/voice-multilingual-cjk-cpu-7892aa954157.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+run = { tmpfs = "/tmp" }
+gpus = ["cpu"]
+arch = "x86_64"
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

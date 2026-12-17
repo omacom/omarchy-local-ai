@@ -13,6 +13,8 @@ import struct
 import subprocess
 import tempfile
 import threading
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -177,8 +179,103 @@ def _req(port: int, method: str, path: str, body: bytes = b"", headers: dict[str
     conn.close()
 
 
+def _check_sherpa_tts(m, root: Path) -> None:
+  piper_dir = root / "piper"
+  piper_dir.mkdir()
+  (piper_dir / "voice.onnx").touch()
+  (piper_dir / "tokens.txt").touch()
+  supertonic_dir = root / "supertonic"
+  supertonic_dir.mkdir()
+  for filename in m.SUPERTONIC_FILES.values():
+    (supertonic_dir / filename).touch()
+
+  # Exercise the real sherpa configuration types and eSpeak. Stub native
+  # inference here so this smoke test does not download production weights.
+  samples = np.array([0.25, -0.5], dtype=np.float32)
+  with patch.object(m.sherpa_onnx, "OfflineTts") as native:
+    native.return_value.sample_rate = 24000
+    native.return_value.generate.return_value = SimpleNamespace(samples=samples)
+    supertonic = m.SherpaTTSEngine(supertonic_dir, "supertonic", 2, "da")
+    piper = m.SherpaTTSEngine(piper_dir, "piper", 2, "da")
+    supertonic_model = native.call_args_list[0].args[0].model
+    piper_model = native.call_args_list[1].args[0].model
+    assert supertonic_model.supertonic.vocoder == str(supertonic_dir / m.SUPERTONIC_FILES["vocoder"])
+    assert piper_model.vits.model == str(piper_dir / "voice.onnx")
+
+    pcm = supertonic.synthesize("Husk din aftale.", "woman", 1.1, "da")
+    text, config = native.return_value.generate.call_args.args
+    assert text == "Husk din aftale." and config.extra == {"lang": "da"}
+    assert config.sid == 0 and config.num_steps == 8 and abs(config.speed - 1.1) < 1e-6
+    assert pcm == m.float32_to_pcm_s16(samples) and supertonic.sample_rate == 24000
+
+    supertonic.synthesize("Husk din aftale.", "man", 1.1, "da")
+    assert native.return_value.generate.call_args.args[1].sid == 5
+
+    pcm = piper.synthesize("Husk din aftale.", "man", 1.0, "da")
+    text, config = native.return_value.generate.call_args.args
+    assert text == "" and len(config.phoneme_codepoints) == 1
+    phonemes = "".join(chr(codepoint) for codepoint in config.phoneme_codepoints[0])
+    assert phonemes and phonemes != "Husk din aftale."
+    assert pcm == m.float32_to_pcm_s16(samples) and piper.sample_rate == 24000
+
+
+def _check_kokoro_cuda_recovery(m, engine) -> None:
+  gpu_audio = np.array([0.25], dtype=np.float32)
+  cpu_audio = np.array([-0.5], dtype=np.float32)
+  allocation_error = m.Fail("BFCArena::AllocateRawInternal failed to allocate memory")
+  unrelated_error = m.Fail("Kokoro input failed")
+  gpu = Mock()
+  gpu.run.side_effect = [[gpu_audio], allocation_error, [gpu_audio], unrelated_error]
+  cpu = Mock()
+  cpu.run.return_value = [cpu_audio]
+  token = next(iter(engine._vocab))
+  three_chunks = token * (2 * m.KOKORO_MAX_TOKENS + 1)
+
+  with (
+    patch.object(m, "phonemize_with_espeak", side_effect=[three_chunks, token, token]),
+    patch.object(engine, "_session", gpu),
+    patch.object(engine, "_run_options", m.ort.RunOptions()),
+    patch.object(engine, "_cpu_fallback", None),
+    patch.object(m.ort, "InferenceSession", return_value=cpu) as create_session,
+  ):
+    assert engine.synthesize("Three chunks.", "af_heart") == m.float32_to_pcm_s16(
+      np.concatenate([gpu_audio, cpu_audio, cpu_audio])
+    )
+    assert gpu.run.call_count == 2 and cpu.run.call_count == 2
+    create_session.assert_called_once_with(engine._model_path, sess_options=engine._session_options,
+                                           providers=["CPUExecutionProvider"])
+    failed_feeds = gpu.run.call_args.args[1]
+    assert cpu.run.call_args_list[0].args[1] is failed_feeds
+    assert all(call.args[2:] in ((), (None,)) for call in cpu.run.call_args_list)
+
+    assert engine.synthesize("CUDA again.", "af_heart") == m.float32_to_pcm_s16(gpu_audio)
+    assert gpu.run.call_count == 3 and cpu.run.call_count == 2
+    try:
+      engine.synthesize("Unrelated failure.", "af_heart")
+    except m.Fail as error:
+      assert error is unrelated_error
+    else:
+      raise AssertionError("Kokoro suppressed an unrelated ONNX Runtime failure")
+    assert cpu.run.call_count == 2
+
+
 def main() -> None:
   m = _load_voice_server()
+
+  # An explicit CLI setting must respect both the quota and affinity caps.
+  for affinity, cpu_max, expected in [(8, "400000 100000", 4), (4, "max 100000", 4), (8, "max 100000", 6)]:
+    with (
+      patch.object(m.os, "sched_getaffinity", return_value=set(range(affinity))),
+      patch.object(m, "Path") as path,
+      patch.object(m, "VoiceEngine") as engine_factory,
+      patch.object(m, "VoiceHTTPServer"),
+      patch.object(m.signal, "signal"),
+      patch.object(m.sys, "argv", ["voice-server", "--models=/models", "--threads=6"]),
+      patch.dict(os.environ, {"VOICE_API_KEY": "smoke-key"}),
+    ):
+      path.return_value.read_text.return_value = cpu_max
+      assert m.main() == 0
+      assert engine_factory.call_args.kwargs["threads"] == expected
 
   # 1. Audio helpers & espeak-ng inline punctuation (preserving numbers & abbreviations)
   ipa = m.phonemize_with_espeak("Hello, how are you? Goodbye.")
@@ -204,6 +301,7 @@ def main() -> None:
   # 2. Real ONNX Runtime loading for Silero VAD, Smart Turn, and Kokoro TTS + HTTP route contracts
   with tempfile.TemporaryDirectory(prefix="voice-smoke-") as td:
     models_dir = Path(td)
+    _check_sherpa_tts(m, models_dir)
     _write_smoke_models(models_dir)
     found = m.discover_models(models_dir)
     assert found["vad"] == ["onnx/model.onnx"], found
@@ -212,6 +310,7 @@ def main() -> None:
 
     engine = m.VoiceEngine(models_dir, threads=1, alias="parakeet-kokoro-voice")
     assert engine.vad is not None and engine.turn is not None and engine.tts is not None
+    _check_kokoro_cuda_recovery(m, engine.tts)
     assert engine.vad.score(np.zeros(0, dtype=np.float32)) == (0.0, False)
     # Short 20ms (320-sample) frames buffer until a full 512-sample frame arrives (no zero-padding).
     short = np.full(320, 0.1, dtype=np.float32)
@@ -220,8 +319,8 @@ def main() -> None:
     engine.vad.reset("short-frames")
 
     class StubSTT:
-      def transcribe(self, samples: np.ndarray, sample_rate: int = 16000) -> str:
-        return "" if samples.size == 0 else f"ok-{sample_rate}-{samples.size}"
+      def transcribe(self, samples: np.ndarray, sample_rate: int = 16000) -> tuple[str, str]:
+        return ("", "") if samples.size == 0 else (f"ok-{sample_rate}-{samples.size}", "da")
 
     engine.stt = StubSTT()
 
@@ -239,6 +338,7 @@ def main() -> None:
       assert subprocess.run(hc_cmd, env={**os.environ, "VOICE_API_KEY": "secret-key"}).returncode == 0
       st, _, body = _req(port, "GET", "/props", headers=auth)
       assert st == 200 and json.loads(body)["voices"] == ["af_heart", "am_michael", "bf_emma"]
+      assert json.loads(body)["tts_languages"] == ["en"]
 
       # /v1/audio/vad: valid frame + buffered short frame (pending) + reset + oversized check
       pcm512 = b"\x00\x04" * 512
@@ -274,10 +374,16 @@ def main() -> None:
       assert st == 200 and len(body) == 512 and hdrs.get("X-Sample-Rate") == "24000"
       st, _, body = _req(
         port, "POST", "/v1/audio/speech",
-        body=json.dumps({"input": "Hello world.", "voice": "fable", "response_format": "wav"}).encode(),
+        body=json.dumps({"input": "Hello world.", "voice": "fable", "response_format": "wav", "language": "en-GB"}).encode(),
         headers={**auth, "Content-Type": "application/json"},
       )
       assert st == 200 and body[:4] == b"RIFF" and body[8:12] == b"WAVE"
+      st, _, _ = _req(
+        port, "POST", "/v1/audio/speech",
+        body=json.dumps({"input": "Goddag", "language": "da"}).encode(),
+        headers={**auth, "Content-Type": "application/json"},
+      )
+      assert st == 400
       st, _, _ = _req(
         port, "POST", "/v1/audio/speech",
         body=json.dumps({"input": "Hello", "voice": "nonexistent"}).encode(),
@@ -300,8 +406,9 @@ def main() -> None:
       # /v1/audio/transcriptions: empty PCM, raw PCM, and multipart WAV
       st, _, body = _req(port, "POST", "/v1/audio/transcriptions", body=b"", headers=auth)
       assert st == 200 and json.loads(body)["text"] == ""
-      st, _, body = _req(port, "POST", "/v1/audio/transcriptions?sample_rate=16000", body=pcm512, headers=auth)
+      st, _, body = _req(port, "POST", "/v1/audio/transcriptions?sample_rate=16000&language=da", body=pcm512, headers=auth)
       assert st == 200 and json.loads(body)["text"] == "ok-16000-512"
+      assert json.loads(body)["language"] == "da"
       boundary = "----omarchy-smoke"
       mp = (
         f"--{boundary}\r\n"

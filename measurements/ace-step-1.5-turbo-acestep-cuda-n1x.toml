@@ -1,31 +1,31 @@
 recipe = "ace-step-1.5-turbo-acestep-cuda"
-measured_at = "2026-11-20"
+measured_at = "2026-12-14"
 image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda@sha256:e1a9da09b3a031afdaf89764d48e9e51d250d5a15b4596e63ffcf3edd66e758b"
-load_seconds = 2.0
+load_seconds = 4.0
 fileset = "75ca030f848772d4"
-method = "a 60 s and a 180 s song with given lyrics through /lm then /synth on the engine-run server, the turbo model's own 8 steps, to 128 kbit/s MP3; GPU memory from the driver's count for the server's processes, every half second"
+method = "A 60 s and a 180 s song with given lyrics through /lm and /synth on the engine-run server, with the default turbo model's 8 steps, encoded to 128 kbit/s MP3. A 64 GB Dell XPS 16 booted with mem=31396M and 25.49 GiB Linux-visible RAM. Five loaded Chrome tabs and a terminal stayed open in Omarchy. The sampled RAM drop from the desktop baseline peaked at 8.10 GiB with the mounted-key launcher. At least 13.37 GiB stayed available, with no swap writes or OOM kills. On 2026-12-16 the same pinned setup ran beside five Chrome tabs and a terminal on the 64 GB Dell booted with mem=48080M and 41.42 GiB visible. The 180 s song took 20.52 s to write and 9.41 s to render, 29.92 s total before rounding. Peak sampled model memory was 8.49 GiB, leaving 32.93 GiB outside the model."
 
 [machine]
 platform = "aarch64-n1x"
 gpu = "nvidia-n1x"
-ram_class = 128
-system = "ASUS ProArt P14 H7407BA"
-kernel = "7.3.0-73-omarchy"
+ram_class = 32
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
-gpu_driver = "615.78.08"
+gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 0.1
-min_available_during_bench_gib = 101.1
-total_gib = 120.3
+observed_at_load_gib = 0.2
+min_available_during_bench_gib = 13.37
+total_gib = 25.49
 peak_gpu_gib = 6.8
 
 # Writing a song out, then rendering it, for each length.
 [music]
-song_60s_written_s = 8.5
-song_60s_rendered_s = 3.9
-song_180s_written_s = 20.9
-song_180s_rendered_s = 10.3
+song_60s_written_s = 10.870
+song_60s_rendered_s = 5.513
+song_180s_written_s = 20.244
+song_180s_rendered_s = 9.005
 
 [[artifacts]]
 repo = "Serveurperso/ACE-Step-1.5-GGUF"

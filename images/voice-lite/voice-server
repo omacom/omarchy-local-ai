@@ -12,8 +12,8 @@ Routes:
   GET  /health                  -> {"status": "ok"}
   GET  /props                   -> discovered model parts, sample_rate, voices, threads
   GET  /v1/models               -> OpenAI-compatible model listing
-  POST /v1/audio/transcriptions -> OpenAI multipart/form-data WAV or raw 16 kHz s16le PCM
-  POST /v1/audio/speech         -> OpenAI JSON {"input","voice","speed","response_format"}
+  POST /v1/audio/transcriptions -> WAV/PCM, optional language hint (Parakeet autodetects)
+  POST /v1/audio/speech         -> JSON {"input","voice","speed","response_format","language"}
   POST /v1/audio/vad            -> raw 16 kHz s16le PCM frame(s) -> {"prob", "speech", "pending"}
   POST /v1/audio/turn           -> raw 16 kHz s16le PCM audio -> {"complete", "probability"}
 """
@@ -82,11 +82,13 @@ import signal
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.parse
 import wave
 
 import numpy as np
 import onnxruntime as ort
+from onnxruntime.capi.onnxruntime_pybind11_state import Fail
 import sherpa_onnx
 
 STT_SAMPLE_RATE = 16000
@@ -107,6 +109,7 @@ MAX_INFERENCE_CONCURRENCY = 8
 HEADER_TIMEOUT_SECONDS = 5
 REQUEST_TIMEOUT_SECONDS = 30
 KOKORO_MAX_TOKENS = 480
+KOKORO_CJK_LANGUAGES = frozenset({"ja", "zh-cn", "zh-tw"})
 
 # Split clause punctuation while keeping numeric punctuation (3.14, 1,000, 10:30) and common abbreviations intact.
 _PUNCT_SPLIT_RE = re.compile(
@@ -114,6 +117,19 @@ _PUNCT_SPLIT_RE = re.compile(
   re.IGNORECASE,
 )
 _SPACE_RE = re.compile(r"\s+")
+_LANGUAGE_RE = re.compile(r"[a-z]{2,3}(?:-[a-z]{2})?", re.IGNORECASE | re.ASCII)
+SUPERTONIC_LANGUAGES = frozenset(
+  "ar bg cs da de el en es et fi fr hi hr hu id it ja ko lt lv nl pl pt ro ru sk sl sv tr uk vi".split()
+)
+SUPERTONIC_FILES = {
+  "duration_predictor": "duration_predictor.int8.onnx",
+  "text_encoder": "text_encoder.int8.onnx",
+  "vector_estimator": "vector_estimator.int8.onnx",
+  "vocoder": "vocoder.int8.onnx",
+  "tts_json": "tts.json",
+  "unicode_indexer": "unicode_indexer.bin",
+  "voice_style": "voice.bin",
+}
 
 OMARCHY_VOICE_PRESETS: dict[str, str] = {
   "woman": "af_heart",
@@ -130,6 +146,17 @@ OPENAI_VOICE_ALIASES: dict[str, str] = {
   "onyx": "am_michael",
   "sage": "af_sarah",
   "shimmer": "af_sky",
+}
+
+KOKORO_LOCALES = {
+  "es": ("es", ("ef_dora", "em_alex", "em_santa")),
+  "es-mx": ("es-419", ("ef_dora", "em_alex", "em_santa")),
+  "fr": ("fr-fr", ("ff_siwis",)),
+  "it": ("it", ("if_sara", "im_nicola")),
+  "ja": ("ja", ("jf_nezumi",)),
+  "pt-br": ("pt-br", ("pf_dora", "pm_alex", "pm_santa")),
+  "zh-cn": ("zh", ("zf_xiaobei",)),
+  "zh-tw": ("zh", ("zf_xiaobei",)),
 }
 
 
@@ -185,6 +212,16 @@ def discover_models(models_dir: Path) -> dict[str, list[str]]:
       break
 
   return found
+
+
+def language_code(value: str) -> str:
+  if not isinstance(value, str) or not _LANGUAGE_RE.fullmatch(value):
+    raise ValueError("language must be an ISO 639 code, optionally with a region")
+  return value.lower()
+
+
+def language_matches(configured: str, requested: str) -> bool:
+  return configured == requested or configured == requested.split("-")[0] or requested == configured.split("-")[0]
 
 
 def pcm_s16_to_float32(pcm: bytes) -> np.ndarray:
@@ -463,9 +500,25 @@ class SmartTurnEngine:
 
 
 class KokoroTTSEngine:
-  """Direct ONNX Runtime Kokoro-82M + espeak-ng phonemization (~6x real-time on CPU)."""
+  """Direct ONNX Runtime Kokoro-82M + espeak-ng phonemization."""
 
-  def __init__(self, model_onnx: Path, voices_bin: Path, tokens_txt: Path, threads: int) -> None:
+  sample_rate = TTS_SAMPLE_RATE
+
+  def __init__(self, model_onnx: Path, voices_bin: Path, tokens_txt: Path, threads: int,
+               language: str = "en", device: str = "cpu") -> None:
+    self.languages = frozenset({language})
+    self._localized = KOKORO_LOCALES.get(language)
+    if language != "en" and self._localized is None:
+      raise ValueError(f"unsupported Kokoro language: {language}")
+    self._g2p = None
+    if language == "ja":
+      from misaki.ja import JAG2P
+
+      self._g2p = JAG2P()
+    elif language in ("zh-cn", "zh-tw"):
+      from misaki.zh import ZHG2P
+
+      self._g2p = ZHG2P()
     vocab: dict[str, int] = {}
     for line in tokens_txt.read_text(encoding="utf-8").splitlines():
       parts = line.rsplit(" ", 1)
@@ -481,11 +534,29 @@ class KokoroTTSEngine:
     self._vocab = vocab
 
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = max(1, min(threads, 4))
+    opts.intra_op_num_threads = max(1, min(threads, 6))
     opts.inter_op_num_threads = 1
-    self._session = ort.InferenceSession(
-      str(model_onnx), sess_options=opts, providers=["CPUExecutionProvider"]
-    )
+    self._run_options: ort.RunOptions | None = None
+    providers: list[str | tuple[str, dict[str, str]]] = ["CPUExecutionProvider"]
+    if device == "cuda":
+      ort.preload_dlls(directory="")
+      providers.insert(0, ("CUDAExecutionProvider", {
+        "arena_extend_strategy": "kSameAsRequested",
+        "cudnn_conv_algo_search": "HEURISTIC",
+        "cudnn_conv_use_max_workspace": "0",
+        "gpu_mem_limit": str(1024**3),
+      }))
+      # Clause lengths vary. Release unused CUDA blocks before the next inference.
+      self._run_options = ort.RunOptions()
+      self._run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
+    self._model_path = str(model_onnx)
+    self._session_options = opts
+    self._cpu_fallback: ort.InferenceSession | None = None
+    self._session = ort.InferenceSession(self._model_path, sess_options=opts, providers=providers)
+    if device == "cuda":
+      if self._session.get_providers()[0] != "CUDAExecutionProvider":
+        raise RuntimeError("Kokoro CUDA execution provider unavailable")
+      self._session.disable_fallback()
     self._input_names = [inp.name for inp in self._session.get_inputs()]
     self._speaker_map: dict[str, int] = {}
     meta = self._session.get_modelmeta().custom_metadata_map or {}
@@ -506,14 +577,29 @@ class KokoroTTSEngine:
       ):
         if idx < self._voices.shape[0]:
           self._speaker_map[name] = idx
+    if self._localized:
+      _, names = self._localized
+      if any(name not in self._speaker_map or self._speaker_map[name] >= len(self._voices) for name in names):
+        raise ValueError(f"Kokoro weights do not contain the {language} voices")
+      self._speaker_map = {name: self._speaker_map[name] for name in names}
     self._lock = threading.Lock()
 
   @property
   def voice_names(self) -> list[str]:
+    if self._localized:
+      return list(self._localized[1])
     return sorted(self._speaker_map.keys())
 
   def _resolve_voice(self, voice: str) -> tuple[int, str]:
     key = (voice or "woman").strip()
+    if self._localized:
+      espeak_lang, names = self._localized
+      if key.lower() in ("woman", "man"):
+        gender = "f" if key.lower() == "woman" else "m"
+        key = next((name for name in names if name[1] == gender), names[0])
+      if key not in self._speaker_map:
+        raise ValueError(f"unsupported voice: {voice}")
+      return self._speaker_map[key], espeak_lang
     if key.isdigit():
       sid = int(key)
       if not (0 <= sid < self._voices.shape[0]):
@@ -527,18 +613,27 @@ class KokoroTTSEngine:
     espeak_lang = "en-gb" if mapped.startswith(("bf_", "bm_")) else "en-us"
     return sid, espeak_lang
 
-  def synthesize(self, text: str, voice: str = "woman", speed: float = 1.08) -> bytes:
+  def synthesize(self, text: str, voice: str = "woman", speed: float = 1.08, language: str = "en") -> bytes:
     cleaned = text.strip()
     if not cleaned:
       return b""
     sid, espeak_lang = self._resolve_voice(voice)
-    ipa = phonemize_with_espeak(cleaned, espeak_voice=espeak_lang)
+    if self._g2p is None:
+      ipa = phonemize_with_espeak(cleaned, espeak_voice=espeak_lang)
+    else:
+      if len(cleaned) > KOKORO_MAX_TOKENS:
+        raise ValueError(f"CJK synthesis accepts clauses of up to {KOKORO_MAX_TOKENS} characters")
+      with self._lock:
+        ipa, _ = self._g2p(cleaned)
+      if len(ipa) > KOKORO_MAX_TOKENS * 4:
+        raise ValueError("CJK phoneme expansion exceeds the synthesis limit")
     ids = [self._vocab[ch] for ch in ipa if ch in self._vocab]
     if not ids:
       return b""
     speed_clamped = max(0.5, min(2.0, float(speed)))
     speed_arr = np.array([speed_clamped], dtype=np.float32)
     chunks: list[bytes] = []
+    session, run_options = self._session, self._run_options
     with self._lock:
       for start in range(0, len(ids), KOKORO_MAX_TOKENS):
         part = ids[start : start + KOKORO_MAX_TOKENS]
@@ -553,9 +648,100 @@ class KokoroTTSEngine:
             feeds[name] = style
           elif "speed" in name:
             feeds[name] = speed_arr
-        audio = self._session.run(None, feeds)[0].reshape(-1)
-        chunks.append(float32_to_pcm_s16(audio))
+        try:
+          audio = session.run(None, feeds, run_options)[0]
+        except Fail as exc:
+          if run_options is None or "BFCArena::AllocateRawInternal" not in str(exc):
+            raise
+          print("voice-server: Kokoro exceeded the CUDA arena for this request, continuing on CPU", file=sys.stderr)
+          if self._cpu_fallback is None:
+            self._cpu_fallback = ort.InferenceSession(
+              self._model_path, sess_options=self._session_options, providers=["CPUExecutionProvider"]
+            )
+          session, run_options = self._cpu_fallback, None
+          audio = session.run(None, feeds)[0]
+        chunks.append(float32_to_pcm_s16(audio.reshape(-1)))
     return b"".join(chunks)
+
+
+class SherpaTTSEngine:
+  def __init__(self, directory: Path, backend: str, threads: int, language: str) -> None:
+    self.backend = backend
+    if backend == "supertonic":
+      files = {key: str(directory / name) for key, name in SUPERTONIC_FILES.items()}
+      config = {"supertonic": sherpa_onnx.OfflineTtsSupertonicModelConfig(**files)}
+      self.languages = SUPERTONIC_LANGUAGES
+      self.files = list(files.values())
+    else:
+      models = sorted(directory.glob("*.onnx"))
+      if len(models) != 1:
+        raise ValueError("Piper needs one ONNX file in tts/piper")
+      tokens = directory / "tokens.txt"
+      config = {"vits": sherpa_onnx.OfflineTtsVitsModelConfig(
+        model=str(models[0]), tokens=str(tokens)
+      )}
+      self.languages = frozenset({language})
+      self.files = [str(models[0]), str(tokens)]
+    if language not in self.languages:
+      raise ValueError(f"unsupported {backend} language: {language}")
+    opts = sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
+      **config, num_threads=max(1, min(threads, 4)), provider="cpu", debug=False
+    ))
+    if not opts.validate():
+      raise RuntimeError(f"invalid {backend} model files")
+    self._tts = sherpa_onnx.OfflineTts(opts)
+    self.sample_rate = self._tts.sample_rate
+    self._lock = threading.Lock()
+    self.voice_names = ["woman", "man"] if backend == "supertonic" else ["man"]
+
+  def synthesize(self, text: str, voice: str, speed: float, language: str) -> bytes:
+    if not text:
+      return b""
+    if voice not in ("woman", "man"):
+      raise ValueError(f"unsupported voice: {voice}")
+    config = sherpa_onnx.GenerationConfig()
+    config.speed = max(0.5, min(2.0, speed))
+    if self.backend == "supertonic":
+      config.sid = 0 if voice == "woman" else 5
+      config.num_steps = 8
+      config.extra = {"lang": language}
+    else:
+      ipa = phonemize_with_espeak(text, espeak_voice=language)
+      if not ipa:
+        return b""
+      config.phoneme_codepoints = [[ord(char) for char in unicodedata.normalize("NFD", ipa)]]
+      text = ""
+    with self._lock:
+      audio = self._tts.generate(text, config)
+    return float32_to_pcm_s16(np.asarray(audio.samples, dtype=np.float32))
+
+
+class PiperTTSEngine:
+  def __init__(self, directory: Path, language: str) -> None:
+    from piper import PiperVoice
+
+    models = sorted(directory.rglob("*.onnx"))
+    if len(models) != 1:
+      raise ValueError("Piper needs one ONNX file in tts/piper-native")
+    model = models[0]
+    config = model.with_suffix(".onnx.json")
+    if not config.is_file():
+      raise ValueError("Piper needs the pinned model configuration")
+    self._voice = PiperVoice.load(model, config_path=config, use_cuda=False)
+    self.sample_rate = self._voice.config.sample_rate
+    self.languages = frozenset({language})
+    self.files = [str(model), str(config)]
+    self.voice_names = ["default"]
+    self._lock = threading.Lock()
+
+  def synthesize(self, text: str, voice: str, speed: float, language: str) -> bytes:
+    from piper import SynthesisConfig
+
+    scale = 1 / max(0.5, min(2.0, speed))
+    with self._lock:
+      return b"".join(chunk.audio_int16_bytes for chunk in self._voice.synthesize(
+        text, SynthesisConfig(length_scale=scale),
+      ))
 
 
 class ParakeetSTTEngine:
@@ -578,35 +764,70 @@ class ParakeetSTTEngine:
     )
     self._lock = threading.Lock()
 
-  def transcribe(self, samples: np.ndarray, sample_rate: int = STT_SAMPLE_RATE) -> str:
+  def transcribe(self, samples: np.ndarray, sample_rate: int = STT_SAMPLE_RATE) -> tuple[str, str]:
     if samples.size == 0:
-      return ""
+      return "", ""
     pad = np.zeros(int(sample_rate * 0.40), dtype=np.float32)
     audio = np.concatenate([pad, samples, pad])
     with self._lock:
       stream = self._recognizer.create_stream()
       stream.accept_waveform(sample_rate, audio)
       self._recognizer.decode_stream(stream)
-      return str(stream.result.text).strip()
+      result = stream.result
+      detected = getattr(result, "lang", "")
+      return str(result.text).strip(), detected.lower() if _LANGUAGE_RE.fullmatch(detected or "") else ""
 
 
 class VoiceEngine:
-  def __init__(self, models_dir: Path, threads: int, alias: str) -> None:
+  def __init__(self, models_dir: Path, threads: int, alias: str, tts_backend: str = "kokoro",
+               tts_language: str = "en", stt_backend: str = "parakeet", stt_language: str = "",
+               tts_device: str = "cpu") -> None:
     self.threads = threads
     self.alias = alias
     self.models = discover_models(models_dir)
     self.stt: ParakeetSTTEngine | None = None
-    self.tts: KokoroTTSEngine | None = None
+    self.stt_language = "da" if stt_backend in ("edda", "whisper-small-da") else stt_language
+    stt_base = self.stt_language.split("-")[0]
+    self.tts: KokoroTTSEngine | SherpaTTSEngine | PiperTTSEngine | None = None
+    self.tts_language = language_code(tts_language)
+    tts_base = self.tts_language.split("-")[0]
+    if tts_backend in ("kokoro", "kokoro-cjk") and (
+      (tts_backend == "kokoro-cjk") != (self.tts_language in KOKORO_CJK_LANGUAGES)
+    ):
+      raise ValueError("Japanese and Mandarin Kokoro need a kokoro-cjk runtime")
+    if tts_backend == "kokoro" and tts_base == "en":
+      self.tts_language = tts_base
     self.vad: SileroVADEngine | None = None
     self.turn: SmartTurnEngine | None = None
 
     t0 = time.monotonic()
-    if self.models["stt"]:
+    if stt_backend in ("edda", "whisper-gpu"):
+      from voice_gpu import WhisperGPU
+
+      self.stt = WhisperGPU(models_dir / "stt" / stt_backend, stt_base)
+      self.models["stt"] = [Path(file).relative_to(models_dir).as_posix() for file in self.stt.files]
+    elif stt_backend in ("whisper-small-da", "whisper-cpu"):
+      from voice_cpu import WhisperCPU
+
+      beams = 1 if stt_backend == "whisper-small-da" else 5
+      self.stt = WhisperCPU(models_dir / "stt" / stt_backend, threads, stt_base, beams)
+      self.models["stt"] = [Path(file).relative_to(models_dir).as_posix() for file in self.stt.files]
+    elif self.models["stt"]:
       enc, dec, join, tok = [models_dir / p for p in self.models["stt"]]
       self.stt = ParakeetSTTEngine(enc, dec, join, tok, threads=threads)
-    if self.models["tts"]:
+    if tts_backend == "none":
+      self.models["tts"] = []
+    elif tts_backend == "piper-native":
+      self.tts = PiperTTSEngine(models_dir / "tts" / tts_backend, self.tts_language)
+      self.models["tts"] = [Path(file).relative_to(models_dir).as_posix() for file in self.tts.files]
+    elif tts_backend not in ("kokoro", "kokoro-cjk"):
+      tts_code = tts_base if tts_backend == "supertonic" else self.tts_language
+      self.tts = SherpaTTSEngine(models_dir / "tts" / tts_backend, tts_backend, threads, tts_code)
+      self.models["tts"] = [Path(file).relative_to(models_dir).as_posix() for file in self.tts.files]
+    elif self.models["tts"]:
       mdl, voices, tok = [models_dir / p for p in self.models["tts"]]
-      self.tts = KokoroTTSEngine(mdl, voices, tok, threads=threads)
+      self.tts = KokoroTTSEngine(mdl, voices, tok, threads=threads,
+                                language=self.tts_language, device=tts_device)
     if self.models["vad"]:
       self.vad = SileroVADEngine(models_dir / self.models["vad"][0])
     if self.models["turn"]:
@@ -617,8 +838,12 @@ class VoiceEngine:
     return {
       "models": self.models,
       "backend": "lite",
-      "sample_rate": TTS_SAMPLE_RATE,
+      "sample_rate": self.tts.sample_rate if self.tts else TTS_SAMPLE_RATE,
+      "tts_languages": [self.tts_language] if self.tts else [],
+      **({"tts_presets": {self.tts_language: self.tts.voice_names}}
+         if self.tts and self.tts_language != "en" else {}),
       "stt_sample_rate": STT_SAMPLE_RATE,
+      **({"stt_languages": [self.stt_language]} if self.stt_language else {}),
       "voice_presets": list(OMARCHY_VOICE_PRESETS.keys()),
       "voices": self.tts.voice_names if self.tts else [],
       "threads": self.threads,
@@ -727,26 +952,35 @@ def make_handler(engine: VoiceEngine, api_key: str):
         if raw is None:
           return self._send_json(400, {"error": "invalid or oversized audio body"})
         ctype = str(self.headers.get("Content-Type") or "")
+        language = (query.get("language") or [""])[0]
         if "multipart/form-data" in ctype.lower():
-          extracted = extract_multipart_parts(raw, ctype).get("file")
+          parts = extract_multipart_parts(raw, ctype)
+          extracted = parts.get("file")
           if extracted is None:
             return self._send_json(400, {"error": "missing 'file' part in multipart upload"})
           raw = extracted
+          if not language:
+            language = parts.get("language", b"").decode("utf-8", errors="replace").strip()
         try:
           default_sr = int((query.get("sample_rate") or [STT_SAMPLE_RATE])[0])
         except ValueError:
           return self._send_json(400, {"error": "invalid sample_rate"})
         try:
+          if language:
+            code = language_code(language)
+            if engine.stt_language and not language_matches(engine.stt_language, code):
+              raise ValueError(f"unsupported transcription language: {language}")
           samples, sr = decode_audio_payload(raw, default_rate=default_sr)
         except (ValueError, wave.Error, EOFError) as exc:
           return self._send_json(400, {"error": str(exc)})
         try:
           t0 = time.monotonic()
-          text = engine.stt.transcribe(samples, sample_rate=sr)
+          text, detected = engine.stt.transcribe(samples, sample_rate=sr)
           elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
         except Exception as exc:
           return self._send_json(500, {"error": str(exc)})
-        return self._send_json(200, {"text": text, "elapsed_ms": elapsed_ms})
+        return self._send_json(200, {"text": text, "elapsed_ms": elapsed_ms,
+                                    **({"language": detected} if detected else {})})
 
       if path == "/v1/audio/speech":
         if engine.tts is None:
@@ -775,16 +1009,25 @@ def make_handler(engine: VoiceEngine, api_key: str):
           speed = 1.08
         try:
           t0 = time.monotonic()
-          pcm = engine.tts.synthesize(text, voice=voice, speed=speed)
+          requested = payload.get("language")
+          code = language_code(engine.tts_language if requested in ("", None) else requested)
+          if not language_matches(engine.tts_language, code):
+            raise ValueError(f"unsupported speech language: {code}")
+          base = engine.tts_language.split("-")[0]
+          language = base if base in engine.tts.languages else engine.tts_language
+          if language not in engine.tts.languages:
+            raise ValueError(f"unsupported speech language: {language}")
+          pcm = engine.tts.synthesize(text, voice=voice, speed=speed, language=language)
           elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
         except ValueError as exc:
           return self._send_json(400, {"error": str(exc)})
         except Exception as exc:
           return self._send_json(500, {"error": str(exc)})
-        headers = {"X-Sample-Rate": str(TTS_SAMPLE_RATE), "X-Elapsed-Ms": str(elapsed_ms)}
+        rate = engine.tts.sample_rate
+        headers = {"X-Sample-Rate": str(rate), "X-Elapsed-Ms": str(elapsed_ms)}
         if fmt == "wav":
-          return self._send(200, pcm_s16_to_wav(pcm, TTS_SAMPLE_RATE), "audio/wav", headers)
-        return self._send(200, pcm, f"audio/pcm; rate={TTS_SAMPLE_RATE}; channels=1", headers)
+          return self._send(200, pcm_s16_to_wav(pcm, rate), "audio/wav", headers)
+        return self._send(200, pcm, f"audio/pcm; rate={rate}; channels=1", headers)
 
       if path == "/v1/audio/vad":
         if engine.vad is None:
@@ -872,6 +1115,11 @@ def main() -> int:
   parser.add_argument("--alias", default="parakeet-kokoro-voice")
   parser.add_argument("--api-key-file", default="")
   parser.add_argument("--threads", type=int, default=0, help="CPU threads (0 = auto)")
+  parser.add_argument("--tts-device", choices=("cpu", "cuda"), default="cpu", help="Kokoro execution device")
+  parser.add_argument("--stt", choices=("parakeet", "edda", "whisper-small-da", "whisper-cpu", "whisper-gpu"), default="parakeet")
+  parser.add_argument("--stt-language", default="")
+  parser.add_argument("--tts", choices=("kokoro", "kokoro-cjk", "piper", "piper-native", "supertonic", "none"), default="kokoro")
+  parser.add_argument("--tts-language", default="en")
   args = parser.parse_args()
 
   if args.health_check is not None:
@@ -882,14 +1130,25 @@ def main() -> int:
 
   if not args.models:
     parser.error("--models is required")
+  try:
+    stt_language = language_code(args.stt_language) if args.stt_language else ""
+    tts_language = language_code(args.tts_language)
+  except ValueError as error:
+    parser.error(str(error))
+  if args.stt in ("whisper-cpu", "whisper-gpu") and not stt_language:
+    parser.error("provide a valid --stt-language for Whisper")
 
   api_key = read_key(args)
   if not api_key:
     print("error: VOICE_API_KEY or --api-key-file is required", file=sys.stderr, flush=True)
     return 2
 
-  threads = args.threads if args.threads > 0 else detect_threads()
-  engine = VoiceEngine(Path(args.models), threads=threads, alias=args.alias)
+  available_threads = detect_threads()
+  threads = min(args.threads, available_threads) if args.threads > 0 else available_threads
+  engine = VoiceEngine(Path(args.models), threads=threads, alias=args.alias,
+                       tts_backend=args.tts, tts_language=tts_language,
+                       stt_backend=args.stt, stt_language=stt_language,
+                       tts_device=args.tts_device)
   print(
     f"voice-server: listening on {args.host}:{args.port} "
     f"(threads={threads}, load={engine.load_seconds}s, models={engine.models})",

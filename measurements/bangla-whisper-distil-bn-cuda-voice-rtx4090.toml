@@ -1,0 +1,64 @@
+recipe = "bangla-whisper-distil-bn-cuda-voice"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 2.396
+fileset = "4a37e5328b1e652b"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete bn_in.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 50.8
+total_gib = 62.4
+peak_gpu_gib = 1.5
+
+[voice]
+listening_note = "Measured, not yet heard by the maintainer."
+language = "bn"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 51.4
+first_audio_p90_ms = 82.6
+tts_rtf = 0.0164
+stt_samples = 920
+stt_split = "bn_in"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "7193d9b9c3c28add1e4c5ceac84805dba57d6fcd34772e16a76e26a5309443a7"
+stt_metric = "wer"
+stt_error = 0.164406
+stt_p50_ms = 213.2
+stt_p90_ms = 311.8
+roundtrip_metric = "wer"
+roundtrip_error = 0.202469
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "OmiKhan/bangla-asr-whisper-medium-distil"
+revision = "652bfef901b961ef9c7857e44578ec3a92d20ac3"
+
+[[artifacts]]
+repo = "bengaliAI/tugstugi_bengaliai-regional-asr_whisper-medium"
+revision = "76cce9a874e8752d561a7aff28f01383df270db4"
+
+[[artifacts]]
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"

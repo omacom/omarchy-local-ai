@@ -9,8 +9,8 @@
 # - libturbojpeg 3.1.4.1 for JPEG pictures and libwebpdecoder 1.6.0 for WebP, built from their signed
 #   source releases: Debian ships 2.1.5 and 1.5.0, and the server refuses other releases.
 #
-#   podman build --platform linux/arm64 -t tensorfold:1.3.8 images/tensorfold   (GB10 / N1x)
-#   podman build --platform linux/amd64 -t tensorfold:1.3.8 images/tensorfold   (RTX)
+#   podman build --platform linux/arm64 -t tensorfold:1.4.2 images/tensorfold   (GB10 / N1x)
+#   podman build --platform linux/amd64 -t tensorfold:1.4.2 images/tensorfold   (RTX)
 
 ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
@@ -64,9 +64,9 @@ RUN case "${TARGETARCH}" in \
 
 FROM ${DEBIAN} AS tensorfold
 ARG TARGETARCH
-ARG TF_VERSION=1.3.8
-ARG TF_SHA256_ARM64=908d5444d2ab025c20723cade2d9efc9bdc0ce655909966a4ac2ad2be8cb0f9e
-ARG TF_SHA256_AMD64=b79df3b9bd9369fa5ef5627a5a245e4c15a799d69beb8bb10a5467df270f1939
+ARG TF_VERSION=1.4.2
+ARG TF_SHA256_ARM64=f14e25a7c26db823379115b0b23a490da3e302991dce3c6b03144e8cd32211a3
+ARG TF_SHA256_AMD64=0f1a2b8f6acc54a2610e4bd01bebca72c09e828d53473acac52e113d034c4698
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -83,7 +83,7 @@ RUN case "${TARGETARCH}" in \
  && mv "/tmp/${name}" /opt/tensorfold
 
 FROM ${DEBIAN}
-ARG TF_VERSION=1.3.8
+ARG TF_VERSION=1.4.2
 # curl is the health probe; nothing else is added to the base.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \

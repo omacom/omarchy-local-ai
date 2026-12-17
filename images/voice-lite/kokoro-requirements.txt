@@ -1,0 +1,11 @@
+misaki==0.9.4
+fugashi==1.5.2
+jaconv==0.5.0
+mojimoji==0.0.13
+pyopenjtalk-plus==0.4.1.post10
+unidic-lite==1.0.8
+cn2an==0.5.24
+jieba==0.42.1
+ordered-set==4.1.0
+pypinyin==0.55.0
+pypinyin-dict==0.9.0

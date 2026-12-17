@@ -1,5 +1,5 @@
 # Inkling 2 Small across two DGX Sparks (TP=2): TensorFold's native server (ajensenwaud/TensorFold PR #4841)
-# with MiaAI-Lab's Inkling-2-Small-DGX-Sparks patches (0001-0085), as runtimes/tensorfold-inkling2-small-pair.toml
+# with MiaAI-Lab's Inkling-2-Small-DGX-Sparks patches (0001-0094 and 0107-0109), as runtimes/tensorfold-inkling2-small-pair.toml
 # runs it, published as ghcr.io/omacom/omarchy-local-ai/tensorfold-inkling2-small.
 #
 # Built with CUDA 13.3's nvcc and Zig 0.17.0, then unpacked onto debian:trixie-slim with only the runtime libraries
@@ -85,9 +85,9 @@ ARG TF_REF=29b5f9385c290b21da5721c8f6c5a63cea4085b6
 RUN git init -q /tensorfold && cd /tensorfold && git remote add origin "${TF_REPO}" && \
     git fetch -q --depth 1 origin "${TF_REF}" && git checkout -q --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = "${TF_REF}"
-# MiaAI-Lab's recipe: its 85 engine patches (v1.0), applied in filename order.
+# MiaAI-Lab's recipe: its 97 engine patches, applied in filename order.
 ARG RECIPE_REPO=https://github.com/MiaAI-Lab/Inkling-2-Small-DGX-Sparks.git
-ARG RECIPE_REF=155c9622398cfab6d5391a86abcb8d19643f4645
+ARG RECIPE_REF=5afbcadbda186aba19dd33fb565f8b96330102de
 RUN git init -q /src/recipe && cd /src/recipe && git remote add origin "${RECIPE_REPO}" && \
     git fetch -q --depth 1 origin "${RECIPE_REF}" && git checkout -q --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = "${RECIPE_REF}" && \
@@ -132,6 +132,7 @@ COPY --from=cublas /opt/cuda/lib /opt/cuda/lib
 COPY --from=cublas /opt/cuda/NVIDIA-CUDA-EULA.txt /opt/tensorfold/share/doc/tensorfold/LICENSES-cublas/NVIDIA-CUDA-EULA-cuBLAS.txt
 COPY --from=nccl /opt/nccl/lib /opt/cuda/nccl
 COPY --from=nccl /opt/nccl/NCCL-LICENSE.txt /opt/tensorfold/share/doc/tensorfold/LICENSES-nccl/NCCL-LICENSE.txt
+COPY tensorfold-serve /usr/local/bin/tensorfold-serve
 RUN ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold-native && \
     for f in /opt/tensorfold/native/bin/tensorfold-native \
              /opt/cuda/lib/libcublasLt.so.13 \

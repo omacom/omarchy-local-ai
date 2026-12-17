@@ -1,0 +1,48 @@
+recipe = "givia-whisper-turbo-fa-cuda-recognition"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:dbee778d2edd9dd57c06d5b10a57db813c418bce1d7237409a1afe11a6d2f530"
+load_seconds = 2.348
+fileset = "bac34ba87b03c4fe"
+method = "tools/bench: one warmup then the complete fa_ir.parquet FLEURS test split via /v1/audio/transcriptions"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 107.4
+total_gib = 121.9
+peak_gpu_gib = 2.2
+
+[voice]
+language = "fa"
+speech_available = false
+stt_samples = 871
+stt_split = "fa_ir"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "e8982e2e5bb7c505c90aed9c5dde5c533076f6b74d1104d250cfc1ae7cb02a36"
+stt_metric = "wer"
+stt_error = 0.078906
+stt_p50_ms = 469.8
+stt_p90_ms = 675.9
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "givia/whisper-large-v3-turbo-persian"
+revision = "e817c3218df7ef652590f3e53b9035ab8f2c5fb2"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Pass the engine's Podman secret to sd-server as a private key file.
+set -eu
+if [ -z "${SD_API_KEY:-}" ]; then
+  echo "sdcpp-serve: SD_API_KEY is empty" >&2
+  exit 1
+fi
+umask 077
+key_file=$(mktemp /tmp/sdcpp-api-key.XXXXXX)
+printf '%s\n' "$SD_API_KEY" > "$key_file"
+unset SD_API_KEY OMARCHY_LOCAL_KEY
+exec sd-server "$@" --api-key-file "$key_file"

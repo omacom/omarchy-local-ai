@@ -1,0 +1,49 @@
+recipe = "qwen4-35b-a3b-iq3s-llamacpp-cuda-arm64"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+ctx = 65536
+load_seconds = 12.0
+fileset = "25b3650c783b1920"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. Physical 128 GB DGX Spark with GNOME outside the model's bound. The 32 GB-class fit harness used a 4 GiB no-swap cgroup, a 20.25 GiB sampled CUDA process guard and a 23 GiB joint sampled guard for CUDA plus cgroup anonymous and kernel residency. The sampled combined peak during 387 voice runs was 22.57 GiB. The machine and available-memory figures describe the physical system."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.0.0-1025-nvidia"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "580.178.04"
+
+[memory]
+observed_at_load_gib = 20.6
+min_available_during_bench_gib = 95.4
+total_gib = 121.7
+
+[short]
+prompt_tokens = 52
+completion_tokens = 351
+ttft_s = 0.14
+prefill_tok_s = 378.9
+decode_tok_s = 87.2
+total_s = 4.15
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 19.65
+prefill_tok_s = 1614.1
+decode_tok_s = 64.2
+total_s = 27.61
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 1.46
+prefill_tok_s = 1587.9
+decode_tok_s = 465.3
+total_s = 2.56
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"

@@ -1,0 +1,53 @@
+recipe = "inkling-2-mini-iq3s-llamacpp-cuda-arm64"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+ctx = 65536
+load_seconds = 9.0
+fileset = "8ad752d62c5fdc23"
+method = "tools/bench: 2 warmups (a 128-token reply and a ~4K-token prompt), then a short prompt, the long prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. A 64 GB Dell XPS 16 booted once with mem=31396M and 25.49 GiB Linux-visible RAM. Omarchy ran with five loaded Chrome tabs and a terminal. The largest sampled drop from the desktop's baseline available RAM was 16.23 GiB, with 5.79 GiB minimum available during this benchmark and no swap writes or OOM kills. A separate 64,886-token prompt on the same cap reached the first token in 91.21 s and decoded at 46.65 tok/s, with a 15.95 GiB peak by the same baseline metric. On 2026-12-16 the same pinned 64K setup replayed 40 Voice utterances beside five Chrome tabs and a terminal on the 64 GB Dell booted with mem=48080M and 41.48 GiB visible. First clauses took 4.49 s p50 and 11.28 s p90."
+
+[machine]
+platform = "aarch64-n1x"
+gpu = "nvidia-n1x"
+ram_class = 32
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 15.5
+min_available_during_bench_gib = 5.8
+total_gib = 25.49
+
+[short]
+prompt_tokens = 46
+completion_tokens = 512
+ttft_s = 0.19
+prefill_tok_s = 238.4
+decode_tok_s = 76.0
+total_s = 6.92
+
+[long]
+prompt_tokens = 38587
+completion_tokens = 512
+ttft_s = 45.3
+prefill_tok_s = 851.8
+decode_tok_s = 50.6
+total_s = 55.41
+
+[edit]
+prompt_tokens = 2891
+completion_tokens = 512
+ttft_s = 2.75
+prefill_tok_s = 1052.5
+decode_tok_s = 70.3
+total_s = 10.01
+
+[[artifacts]]
+repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"
+revision = "f0da1097633dd7c2f5733e4077cff861be122245"
+
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"

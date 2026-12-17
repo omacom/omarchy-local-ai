@@ -1,0 +1,15 @@
+#!/bin/sh
+# The head reads the Podman secret from private tmpfs. The peer serves no API.
+set -eu
+if [ "${TF_INKLING2_RANK:-0}" = 0 ]; then
+  if [ -z "${TENSORFOLD_API_KEY:-}" ]; then
+    echo "tensorfold-serve: TENSORFOLD_API_KEY is empty" >&2
+    exit 1
+  fi
+  umask 077
+  key_file=$(mktemp /tmp/tensorfold-api-key.XXXXXX)
+  printf '%s\n' "$TENSORFOLD_API_KEY" > "$key_file"
+  set -- "$@" --api-key-file "$key_file"
+fi
+unset TENSORFOLD_API_KEY OMARCHY_LOCAL_KEY
+exec /opt/tensorfold/native/bin/tensorfold-native "$@"

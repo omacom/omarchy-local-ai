@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:8021e85d1b4f1c0069473db91ae240cdcd461ed4c0e77e9cf202b18cbd9ed48e"
+publisher = "Omacom"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "voice-danish-cpu-1-184"
+source = "https://github.com/omacom/omarchy-local-ai/tree/4d36a386fa8eeefb8be2e4b0bc8ef4abe4ca39da/images/voice-danish-cpu"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/4d36a386fa8eeefb8be2e4b0bc8ef4abe4ca39da/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: the Voice server, faster-whisper, CTranslate2 and the Danish Whisper Small weights are MIT. The INT8 conversion includes its MIT license and upstream notices. Supertonic 3 is BigScience Open RAIL-M. Debian carries eSpeak NG's GPL-3.0 copyright and license alongside the package.",
+  "CI published native amd64 and arm64 images in https://github.com/omacom/omarchy-local-ai/actions/runs/49310746442. The catalog runtime was accepted on amd64 Panther Lake and arm64 DGX Spark without a GPU device.",
+  "The engine started the exact digest with a read-only root and internal network. A public IP connection failed. Missing and wrong keys got 401, the valid file-mounted key got 200, and PID 1's environment did not contain the key. SIGTERM stopped the recorded process and normal catalog removal succeeded.",
+  "A worker using only virtual PipeWire devices received independent Danish audio, transcribed it through the published runtime, and captured the spoken reply. On arm64, Whisper Small transcribed an independent Danish clip and VoxLingua107 identified all 24 complete F1 replies as Danish.",
+]

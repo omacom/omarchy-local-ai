@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-lite@sha256:0ca4a59b49eb6deb9076b58c70fb5e0b35b5e74a40b914ee82eeb68f8c0c8671"
+publisher = "Omacom"
+reviewer = "GPT-6.2 Sol in Codex"
+date = "2026-12-14"
+version = "voice-lite-2-210"
+source = "https://github.com/omacom/omarchy-local-ai/tree/18b596e76872c7f9063c936d320e432f88615146/images/voice-lite"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/18b596e76872c7f9063c936d320e432f88615146/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: Voice Lite and ONNX Runtime are MIT, sherpa-onnx is Apache-2.0, and Debian eSpeak NG is GPL-3.0. The runtime loads the recipe's independently pinned weights.",
+  "CI published the native amd64 and arm64 images and their multi-arch index in https://github.com/omacom/omarchy-local-ai/actions/runs/49393077423. Both native builds passed the in-container Voice Lite smoke test.",
+  "On amd64 Panther Lake, the published index ran rootless with read-only root and weights, an internal network, all capabilities dropped, and NoNewPrivileges. External TCP egress failed. The API replied 401 without a key and 200 with the mounted key. The key was absent from PID 1's arguments and environment. SIGTERM stopped the recorded server process with exit code 0.",
+  "The pinned Parakeet, Kokoro, Silero and Smart Turn weights loaded. Both CPU arms rendered all 40 matched English clauses. The six-thread image reduced synthesis p50/p90 from 798/1448 ms to 699/1299 ms on the same host.",
+]

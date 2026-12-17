@@ -1,0 +1,41 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda"
+vendor = "qwen"
+architecture = "moe"
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+experimental = true
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen4-35b-a3b-iq3s-llamacpp-cuda-arm64-gb10.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
+  "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf"
+
+# Use the guard ceilings from the bounded fit run as the catalog requirements.
+# At the measured peak, a 32 GB N1x has about 3 GiB left for the desktop.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 23
+peak_gpu_gib = 20.25
+n1x_desktop_reserve_gib = 2.4
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--parallel", "1", "--batch-size", "512", "--ubatch-size", "512", "--fit", "off",
+        "--flash-attn", "on", "--jinja", "--cache-ram", "0", "--lazy-mode", "on",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--mmproj", "/models/mmproj-BF16.gguf",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64"]

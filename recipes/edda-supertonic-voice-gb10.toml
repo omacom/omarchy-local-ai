@@ -1,0 +1,57 @@
+name = "Edda + Supertonic Danish Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-cuda-gb10"
+voice_languages = ["da"]
+download_gib = 1.8
+
+[server]
+args = ["--stt", "edda", "--tts", "supertonic", "--tts-language", "da"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/edda-supertonic-voice-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "danish-foundation-models/edda-v0.2"
+revision = "698f8d04b5970f963d31c4079c05a76fa7f4f5bb"
+license = "apache-2.0"
+files = ["added_tokens.json", "config.json", "generation_config.json", "merges.txt", "model.safetensors", "normalizer.json", "preprocessor_config.json", "processor_config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json", "README.md"]
+dest = "voice/stt/edda"
+
+[[artifacts]]
+repo = "SayedShaun/supertonic-3-sherpa-onnx-int8"
+revision = "98064b9a8e6bb84217aa2e3c456691114cf8baf3"
+license = "openrail (BigScience Open RAIL-M)"
+files = [
+  "duration_predictor.int8.onnx",
+  "text_encoder.int8.onnx",
+  "vector_estimator.int8.onnx",
+  "vocoder.int8.onnx",
+  "tts.json",
+  "unicode_indexer.bin",
+  "voice.bin",
+  "LICENSE",
+  "LICENSE-CODE-MIT.txt",
+  "README.md",
+]
+dest = "voice/tts/supertonic"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[variant]]
+peak_ram_gib = 8
+peak_gpu_gib = 5

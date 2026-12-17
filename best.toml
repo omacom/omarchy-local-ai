@@ -1,21 +1,27 @@
 # The recommendation per hardware class, in order. `use best` picks the first recipe in the
 # gpu/ram_class pair that fits the machine; later entries are fallbacks for static reasons only.
 # A bigger machine takes each kind's list from the nearest smaller class of its GPU that has one,
-# until its own class lists that kind.
+# until its own class lists that kind. An empty list ends inheritance for that kind.
 # Kept by hand, and what the agents panel puts forward: any recipe whose runtime runs on a machine
 # and that fits it can be added from Local AI, but only these are recommended. A recipe may be listed
 # only for GPUs it has a measurement record for.
 # `recipes` are text models: the agents' default and `use best text`. `images`, `videos`, `music`
-# and `voice` list the models recommended beside them for each kind, `use best <kind>`, in the
-# same order of preference, and never compete with `recipes` or each other.
+# and `voice` list the models for pictures, clips, songs and speech. `voice_brains` lists text
+# recipes for Voice replies in preference order, with its own `use best voice-brain` command.
+# `voice` keys are speech languages. Each language inherits its own list from smaller classes,
+# then falls back to the CPU class for that language. `use best voice` defaults to English.
+# The maintainer heard the 13 wave 1 spoken defaults on 2026-12-15 and selected Danish
+# Supertonic F1 by ear on 2026-12-14. The speech records carry the listening notes.
 
 # On 32 GB Strix Halo, Inkling 2 Mini's GSQ-RCO IQ3_S build fits in the ~23 GiB left beside
-# the desktop (131K context via Vulkan RADV), alongside pictures and songs. Bigger Strix Halo
-# classes inherit the image and music picks and switch text to Gufo.
+# the desktop (131K context via Vulkan RADV), alongside pictures and songs. Qwen4's IQ4_XS
+# build follows at 64K. A lazy Engram table, Q8 projector and draft-free server fit the 32 GB
+# model budget measured on a bounded 64 GB Framework Desktop.
+# Bigger Strix Halo classes inherit the image and music picks and switch text to Gufo.
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 32
-recipes = ["inkling-2-mini-llamacpp"]
+recipes = ["inkling-2-mini-llamacpp", "qwen4-35b-a3b-iq4-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
@@ -27,11 +33,22 @@ gpu = "amd-strix-halo"
 ram_class = 128
 recipes = ["qwen3.8-flash-next-gufo", "inkling-2-mini-gufo"]
 
+# Voice-track quality on the 192 GB ZBook favors Inkling (91.5 against Flash Next's 88.2).
+[[class]]
+gpu = "amd-strix-halo"
+ram_class = 192
+voice_brains = ["inkling-2-mini-gufo"]
+
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 64
 recipes = ["inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
+# On the 64 GB Framework Desktop, Inkling scored 91.4 and Qwen4 scored 88.8 on the voice track.
+# Qwen4 reaches its first clause in 0.70 s against Inkling's 2.35 s.
+voice_brains = ["inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
 videos = ["minimax-h3-sdcpp"]
+# Edda uses ROCm. Supertonic 3 INT8 synthesizes Danish on the CPU.
+voice = { da = ["edda-supertonic-voice"] }
 
 # The N1x and the GB10 share these lists (GPU_CLASSES): only memory sets them apart.
 # 128 GB inherits images, videos and music from 64 GB.
@@ -39,6 +56,80 @@ videos = ["minimax-h3-sdcpp"]
 gpu = "nvidia-gb10"
 ram_class = 128
 recipes = ["qwen3.8-flash-next-tensorfold", "inkling-2-mini-tensorfold"]
+# Inkling scored 91.6 with a 2.29 s first clause. Flash Next scored 83.2 at 0.96 s.
+voice_brains = ["inkling-2-mini-tensorfold"]
+
+# At 25.43 GiB visible on N1x, Qwen4 IQ3_XXS left 6.31 GiB outside the model during Voice.
+# Its first-clause median was 0.83 s against Inkling's 4.03 s across 40 matched utterances.
+[[class]]
+gpu = "nvidia-gb10"
+ram_class = 32
+recipes = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+voice_brains = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
+music = ["ace-step-1.5-turbo-acestep-cuda"]
+# The multilingual Voice runtimes fit within 7 GiB RAM and 4 GiB GPU memory.
+[class.voice]
+ar = ["whisper-turbo-ar-cuda-voice"]
+bg = ["whisper-turbo-bg-cuda-voice"]
+bn = ["bangla-whisper-distil-bn-cuda-voice"]
+ca = ["whisper-turbo-ca-cuda-voice"]
+cs = ["whisper-turbo-cs-cuda-voice"]
+el = ["whisper-turbo-el-cuda-voice"]
+et = ["whisper-turbo-et-cuda-voice"]
+fa = ["givia-whisper-turbo-fa-cuda-recognition"]
+fi = ["whisper-turbo-fi-cuda-voice"]
+fil = ["whisper-turbo-fil-cuda-recognition"]
+he = ["whisper-turbo-he-cuda-recognition"]
+hi = ["zindagi-whisper-small-hi-cuda-recognition"]
+hr = ["whisper-turbo-hr-cuda-recognition"]
+hu = ["whisper-turbo-hu-cuda-voice"]
+id = ["whisper-turbo-id-cuda-recognition"]
+is = ["whisper-turbo-is-cuda-voice"]
+lt = ["whisper-turbo-lt-cuda-recognition"]
+lv = ["whisper-turbo-lv-cuda-recognition"]
+ms = ["whisper-turbo-ms-cuda-recognition"]
+ro = ["whisper-turbo-ro-cuda-voice"]
+ru = ["whisper-turbo-ru-cuda-voice"]
+sk = ["whisper-turbo-sk-cuda-voice"]
+sl = ["whisper-turbo-sl-cuda-recognition"]
+sr = ["whisper-turbo-sr-cuda-recognition"]
+sw = ["whisper-turbo-sw-cuda-recognition"]
+ta = ["praison-whisper-small-ta-cuda-voice"]
+th = ["whisper-turbo-th-cuda-recognition"]
+tr = ["whisper-turbo-tr-cuda-recognition"]
+uk = ["whisper-turbo-uk-cuda-voice"]
+ur = ["whisper-turbo-ur-cuda-recognition"]
+uz = ["navai-whisper-small-uz-cuda-recognition"]
+vi = ["whisper-turbo-vi-cuda-voice"]
+de = ["whisper-turbo-piper-de-cuda-voice"]
+es = ["whisper-turbo-kokoro-es-cuda-voice"]
+es-MX = ["whisper-turbo-es-mx-cuda-voice"]
+fr = ["whisper-turbo-fr-cuda-voice"]
+it = ["whisper-turbo-piper-it-cuda-voice"]
+ja = ["whisper-turbo-kokoro-ja-cuda-voice", "whisper-turbo-ja-cuda-recognition"]
+ko = ["whisper-turbo-ko-cuda-recognition"]
+nl = ["whisper-turbo-nl-cuda-voice"]
+no = ["nb-whisper-small-no-cuda-voice", "whisper-turbo-no-cuda-voice"]
+pl = ["whisper-turbo-pl-cuda-voice"]
+pt = ["whisper-turbo-pt-cuda-recognition"]
+pt-BR = ["whisper-turbo-pt-br-cuda-voice"]
+sv = ["kb-whisper-small-sv-cuda-voice"]
+zh-CN = ["whisper-turbo-kokoro-zh-cn-cuda-voice"]
+zh-TW = ["whisper-turbo-kokoro-zh-tw-cuda-voice"]
+
+# A 64 GB XPS 16 capped to 41.42–41.48 GiB ran Qwen4 IQ3_S at 64K and Inkling 2 Mini Q4_K_XL at 131K.
+# Qwen4 started replies faster, with a 0.74 s first-clause median across 40 Voice replays.
+[[class]]
+gpu = "nvidia-gb10"
+ram_class = 48
+recipes = ["qwen4-35b-a3b-compact-llamacpp-cuda-arm64", "inkling-2-mini-q4-llamacpp-cuda-arm64"]
+voice_brains = ["qwen4-35b-a3b-compact-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
+videos = ["minimax-h3-sdcpp-cuda-bounded"]
+music = ["ace-step-1.5-turbo-acestep-cuda"]
+[class.voice]
+da = ["edda-supertonic-voice-gb10"]
 
 # Inkling 2 Mini leads at 64 GB and fits in 41 GiB with one stream; Qwen4 35B-A3B follows in 36 GiB with the
 # full 262K window. In a blind-judged run of Omarchy's theme, plugin, app and game make tasks on an RTX 5090
@@ -50,13 +141,17 @@ recipes = ["qwen3.8-flash-next-tensorfold", "inkling-2-mini-tensorfold"]
 gpu = "nvidia-gb10"
 ram_class = 64
 recipes = ["inkling-2-mini-tensorfold", "qwen4-35b-a3b-llamacpp-cuda"]
+voice_brains = []
 images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
 videos = ["minimax-h3-sdcpp-cuda"]
 music = ["ace-step-1.5-turbo-acestep-cuda"]
+[class.voice]
+da = ["edda-supertonic-voice-gb10"]
 
 # Two DGX Sparks cabled through their ConnectX-7 ports: the pair's own class, tried before either Spark's own.
 # DeepSeek V4.1 Flash decodes nearly twice as fast as GLM-5.3 Flash, leads it at coding and holds 1M tokens;
 # GLM-5.3, which reads prompts faster and needs 13 GiB less on each Spark, is for a pair DeepSeek doesn't fit.
+# Voice takes the single Spark's Inkling list. Paired GLM scored 90.44 and needs both machines.
 [[class]]
 gpu = "nvidia-gb10-pair"
 ram_class = 128
@@ -137,9 +232,68 @@ music = ["ace-step-1.5-turbo-acestep"]
 gpu = "nvidia-rtx5090-laptop"
 vram_class = 24
 recipes = ["qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-llamacpp-cuda"]
+# The Basalt voice scores overlap. Qwen4's first clause took 0.35 s against Inkling's 1.19 s.
+voice_brains = ["qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 videos = ["minimax-h3-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# FLUX.2 Klein 4B leads. Z-Image Turbo is selectable by name and comes next if FLUX.2 exceeds total VRAM.
+# MiniMax H3 offers up to 3 s clips beside the RTX 4090 desktop, and ACE-Step makes a 180 s song in 13.8 s at 7.0 GiB.
+[[class]]
+gpu = "nvidia-rtx4090"
+vram_class = 24
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+videos = ["minimax-h3-sdcpp-cuda-x86-bounded"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+[class.voice]
+ar = ["whisper-turbo-ar-cuda-voice"]
+bg = ["whisper-turbo-bg-cuda-voice"]
+bn = ["bangla-whisper-distil-bn-cuda-voice"]
+ca = ["whisper-turbo-ca-cuda-voice"]
+cs = ["whisper-turbo-cs-cuda-voice"]
+el = ["whisper-turbo-el-cuda-voice"]
+et = ["whisper-turbo-et-cuda-voice"]
+fa = ["givia-whisper-turbo-fa-cuda-recognition"]
+fi = ["whisper-turbo-fi-cuda-voice"]
+fil = ["whisper-turbo-fil-cuda-recognition"]
+he = ["whisper-turbo-he-cuda-recognition"]
+hi = ["zindagi-whisper-small-hi-cuda-recognition"]
+hr = ["whisper-turbo-hr-cuda-recognition"]
+hu = ["whisper-turbo-hu-cuda-voice"]
+id = ["whisper-turbo-id-cuda-recognition"]
+is = ["whisper-turbo-is-cuda-voice"]
+lt = ["whisper-turbo-lt-cuda-recognition"]
+lv = ["whisper-turbo-lv-cuda-recognition"]
+ms = ["whisper-turbo-ms-cuda-recognition"]
+ro = ["whisper-turbo-ro-cuda-voice"]
+ru = ["whisper-turbo-ru-cuda-voice"]
+sk = ["whisper-turbo-sk-cuda-voice"]
+sl = ["whisper-turbo-sl-cuda-recognition"]
+sr = ["whisper-turbo-sr-cuda-recognition"]
+sw = ["whisper-turbo-sw-cuda-recognition"]
+ta = ["praison-whisper-small-ta-cuda-voice"]
+th = ["whisper-turbo-th-cuda-recognition"]
+tr = ["whisper-turbo-tr-cuda-recognition"]
+uk = ["whisper-turbo-uk-cuda-voice"]
+ur = ["whisper-turbo-ur-cuda-recognition"]
+uz = ["navai-whisper-small-uz-cuda-recognition"]
+vi = ["whisper-turbo-vi-cuda-voice"]
+de = ["whisper-turbo-piper-de-cuda-voice"]
+es = ["whisper-turbo-kokoro-es-cuda-voice"]
+es-MX = ["whisper-turbo-es-mx-cuda-voice"]
+fr = ["whisper-turbo-fr-cuda-voice"]
+it = ["whisper-turbo-piper-it-cuda-voice"]
+ja = ["whisper-turbo-kokoro-ja-cuda-voice", "whisper-turbo-ja-cuda-recognition"]
+ko = ["whisper-turbo-ko-cuda-recognition"]
+nl = ["whisper-turbo-nl-cuda-voice"]
+no = ["nb-whisper-small-no-cuda-voice", "whisper-turbo-no-cuda-voice"]
+pl = ["whisper-turbo-pl-cuda-voice"]
+pt = ["whisper-turbo-pt-cuda-recognition"]
+pt-BR = ["whisper-turbo-pt-br-cuda-voice"]
+sv = ["kb-whisper-small-sv-cuda-voice", "whisper-turbo-sv-cuda-voice"]
+zh-CN = ["whisper-turbo-kokoro-zh-cn-cuda-voice"]
+zh-TW = ["whisper-turbo-kokoro-zh-tw-cuda-voice"]
 
 # On an RTX 5060 Ti (16 GB VRAM, also driving the desktop), FLUX.2 Klein 4B (10.7 GiB, 4.4 s an image)
 # and ACE-Step 1.5 Turbo (6.6 GiB, a 180 s song in 26 s) via CUDA. Z-Image Turbo peaks at 13.4 GiB, more
@@ -153,10 +307,52 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
-# Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
-# Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
-# default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
+# English uses Parakeet and Kokoro on CPU. Danish uses Whisper Small INT8 and Supertonic 3 INT8.
 [[class]]
 gpu = "cpu"
 ram_class = 32
-voice = ["parakeet-kokoro-voice"]
+[class.voice]
+ar = ["whisper-small-ar-cpu-voice"]
+bg = ["parakeet-bg-cpu-voice"]
+ca = ["whisper-small-ca-cpu-voice"]
+cs = ["parakeet-cs-cpu-voice"]
+el = ["whisper-small-el-cpu-voice"]
+et = ["parakeet-et-cpu-voice"]
+fa = ["whisper-small-fa-cpu-recognition"]
+fi = ["parakeet-fi-cpu-voice"]
+fil = ["whisper-small-fil-cpu-recognition"]
+he = ["whisper-small-he-cpu-recognition"]
+hi = ["collabora-whisper-small-hi-cpu-recognition"]
+hr = ["parakeet-hr-cpu-recognition"]
+hu = ["parakeet-hu-cpu-voice"]
+id = ["whisper-small-id-cpu-recognition"]
+lt = ["parakeet-lt-cpu-recognition"]
+lv = ["parakeet-lv-cpu-recognition"]
+ms = ["whisper-small-ms-cpu-recognition"]
+ro = ["parakeet-ro-cpu-voice"]
+ru = ["parakeet-ru-cpu-voice"]
+sk = ["parakeet-sk-cpu-voice"]
+sl = ["parakeet-sl-cpu-recognition"]
+sr = ["whisper-small-sr-cpu-recognition"]
+th = ["whisper-small-th-cpu-recognition"]
+tr = ["whisper-small-tr-cpu-recognition"]
+uk = ["parakeet-uk-cpu-voice"]
+ur = ["whisper-small-ur-cpu-recognition"]
+vi = ["whisper-small-vi-cpu-voice"]
+en = ["parakeet-kokoro-voice"]
+da = ["whisper-small-da-supertonic-voice"]
+de = ["parakeet-piper-de-voice"]
+es = ["parakeet-es-cpu-voice"]
+es-MX = ["parakeet-es-mx-cpu-voice"]
+fr = ["parakeet-fr-cpu-voice"]
+it = ["parakeet-piper-it-cpu-voice"]
+ja = ["whisper-small-kokoro-ja-cpu-voice", "whisper-small-ja-recognition"]
+ko = ["whisper-small-ko-cpu-recognition"]
+nl = ["parakeet-nl-cpu-voice"]
+no = ["nb-whisper-small-no-cpu-voice", "whisper-small-no-cpu-voice"]
+pl = ["parakeet-pl-cpu-voice"]
+pt = ["parakeet-pt-cpu-recognition"]
+pt-BR = ["parakeet-pt-br-cpu-voice"]
+sv = ["kb-whisper-small-sv-cpu-voice", "parakeet-sv-cpu-voice"]
+zh-CN = ["whisper-small-kokoro-zh-cn-cpu-voice"]
+zh-TW = ["whisper-small-kokoro-zh-tw-cpu-voice"]

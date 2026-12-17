@@ -1,23 +1,23 @@
 recipe = "z-image-turbo-sdcpp-cuda"
-measured_at = "2026-11-22"
+measured_at = "2026-12-14"
 image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda@sha256:946494cb833b513f10916867779f2f3833b37b8eb5bc7f68a5fb486e64777274"
-load_seconds = 3.7
+load_seconds = 4.0
 fileset = "f3474f68ad26d594"
-method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept"
+method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept. A 64 GB Dell XPS 16 booted with mem=31396M and 25.49 GiB Linux-visible RAM. Five loaded Chrome tabs and a terminal stayed open in Omarchy. The mounted-key run used up to 14.81 GiB by the baseline memory delta and reached a minimum of 6.79 GiB available RAM, with 1,383 swap pages written and no OOM kills. On 2026-12-16 the same pinned setup ran beside five Chrome tabs and a terminal on the 64 GB Dell booted with mem=48080M and 41.42 GiB visible. tools/bench recorded a 7.49 s median across three 1024x1024 images. Peak sampled model memory was 15.65 GiB, leaving 25.77 GiB outside the model."
 
 [machine]
 platform = "aarch64-n1x"
 gpu = "nvidia-n1x"
-ram_class = 128
-system = "ASUS ProArt P14 H7407BA"
-kernel = "7.3.0-75-omarchy"
+ram_class = 32
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
-gpu_driver = "615.78.08"
+gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 0.6
-min_available_during_bench_gib = 94.9
-total_gib = 120.3
+observed_at_load_gib = 0.5
+min_available_during_bench_gib = 6.8
+total_gib = 25.49
 peak_gpu_gib = 13.3
 
 [generation]
@@ -25,8 +25,8 @@ width = 1024
 height = 1024
 steps = 8
 images = 3
-first_image_s = 12.21
-seconds_per_image = 10.01
+first_image_s = 9.07
+seconds_per_image = 7.07
 
 [[artifacts]]
 repo = "Comfy-Org/Z-Image-Turbo"

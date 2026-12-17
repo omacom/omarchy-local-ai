@@ -1,0 +1,56 @@
+recipe = "edda-supertonic-voice"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-rocm@sha256:d59b744aa78150121d30c2428d25aed56ca72fc70573c92630185cab6ec8ad11"
+load_seconds = 2.801
+fileset = "8c372d8d33f85c07"
+method = "tools/bench: 1 warmup, then 3 repetitions through /v1/audio/speech; time to first PCM sample of the first clause and server-reported synthesis time divided by audio duration. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 64
+system = "Framework Desktop (AMD Ryzen AI Max 300 Series)"
+kernel = "7.3.6-13-omarchy"
+cpu = "AMD Eng Sample: 100-000001243-50_Y"
+
+[memory]
+peak_cgroup_gib = 2.08
+min_available_during_bench_gib = 51.3
+total_gib = 62.1
+
+[voice]
+listening_note = "Danish Supertonic F1 selected by ear by the maintainer on 2026-12-14."
+language = "da"
+samples = 24
+first_audio_p50_ms = 317.5
+first_audio_p90_ms = 476.9
+tts_rtf = 0.0965
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "danish-foundation-models/edda-v0.2"
+revision = "698f8d04b5970f963d31c4079c05a76fa7f4f5bb"
+
+[[artifacts]]
+repo = "SayedShaun/supertonic-3-sherpa-onnx-int8"
+revision = "98064b9a8e6bb84217aa2e3c456691114cf8baf3"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[recognition]
+dataset = "google/fleurs@86d16aee3bf3cff25a23a354882b8e36a721f9b1/da_dk/test-00000-of-00001.parquet"
+method = "Architecture-matched local runtime trial with the pinned model weights. One warmup, then sequential loopback requests with 16 kHz mono PCM16 WAV. Latency from request submission after the utterance to receipt of the final transcript. WER uses casefolded Unicode words with punctuation removed."
+utterances = 930
+beam_size = 5
+word_error_rate = 0.0748
+final_p50_ms = 947.8
+final_p90_ms = 1226.4

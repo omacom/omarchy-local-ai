@@ -16,4 +16,5 @@ checked = [
   "acceptance (2026-11-20): on the engine's internal network outbound connections fail (DNS fails)",
   "acceptance (2026-11-20): rejects requests without the key (401) on /sdcpp/v1/models/status and serves them with it (200); CORS preflight is open by design",
   "acceptance (2026-11-20): stops on SIGTERM in about a second with status 0, leaving its unit inactive rather than failed, for FLUX.2 Klein 4B and Z-Image Turbo after generating and for MiniMax H3 after loading; the 0571b9dd image ended with status 143",
+  "acceptance (2026-12-14, GPT-6 in Codex): the license hash matched. On a capped N1x, FLUX.2 Klein and Z-Image Turbo generated with the 0600 secret mount and no key variables in PID 1. Root and models were read-only, outbound HTTPS failed, and the status endpoint returned 401 without the key and 200 with it. Both servers exited 0 on SIGTERM.",
 ]

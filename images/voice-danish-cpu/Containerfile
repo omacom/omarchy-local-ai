@@ -1,0 +1,31 @@
+ARG BASE=docker.io/library/python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG BUILD=voice-danish-cpu-3
+FROM ${BASE} AS cjk-wheels
+
+# PyPI publishes an x86 wheel for mojimoji. Build the ARM wheel apart from the runtime.
+COPY voice-lite/kokoro-requirements.txt /tmp/kokoro-requirements.txt
+RUN mkdir /wheels \
+ && if [ "$(dpkg --print-architecture)" = arm64 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends g++ \
+      && python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /wheels \
+        "$(grep '^mojimoji==' /tmp/kokoro-requirements.txt)"; \
+    fi
+
+FROM ${BASE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 espeak-ng \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=cjk-wheels /tmp/kokoro-requirements.txt /tmp/kokoro-requirements.txt
+RUN --mount=type=bind,from=cjk-wheels,source=/wheels,target=/wheels \
+    python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --find-links /wheels ctranslate2==4.9.3 faster-whisper==1.2.1 \
+      sherpa-onnx==2.0.3 numpy==2.4.6 onnxruntime==1.32.0 scipy==1.18.1 piper-tts==1.9.1 \
+      -r /tmp/kokoro-requirements.txt
+COPY --chmod=0755 voice-lite/voice-server /usr/bin/voice-server
+COPY voice-lite/voice_cpu.py /usr/bin/voice_cpu.py
+
+ENV PATH="/opt/venv/bin:$PATH" HF_HUB_OFFLINE=1 HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 8086
+CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models"]
