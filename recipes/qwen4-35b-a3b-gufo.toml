@@ -26,22 +26,24 @@ files = [
 ]
 model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
-# Full 256K window with two concurrent sessions (--sessions 2) and demand-mapped K/V.
-# Measured on a 192 GB Strix Halo: 41.7 GiB at load in 11 s (123.3 GiB min available
-# during tools/bench with a 31.7K prompt). On 128 GB+ machines Gufo sizes its RAM
-# prompt cache automatically (up to 32 GiB).
+# Full 256K window with eight concurrent sessions (--sessions 8) and demand-mapped K/V,
+# so up to eight agents are batched together instead of queueing behind two.
+# Measured on a 192 GB Strix Halo: about 41 GiB at load in 11 s with two sessions, 43.6 GiB
+# with eight. On 128 GB+ machines Gufo sizes its RAM prompt cache automatically (up to
+# 32 GiB).
 [[variant]]
 ctx = 262144
 peak_ram_gib = 76
 peak_gpu_gib = 50
+args = ["--sessions", "8"]
 
-# On 64 GB machines cap the RAM prompt cache at 4 GiB so repeated prefixes stay warm
-# while leaving room for both 256K sessions and the desktop.
+# On 64 GB machines keep two sessions and cap the RAM prompt cache at 4 GiB so repeated
+# prefixes stay warm while leaving room for both 256K sessions and the desktop.
 [[variant]]
 ctx = 262144
 peak_ram_gib = 52
 peak_gpu_gib = 48
-args = ["--cache-ram-bytes", "4294967296"]
+args = ["--sessions", "2", "--cache-ram-bytes", "4294967296"]
 
 # Qwen4's recommended thinking-mode defaults.
 [sampling]
@@ -50,6 +52,7 @@ top_p = 0.95
 top_k = 20
 
 # Built-in MTP drafting uses blk.40 from the target GGUF directly (--speculative mtp)
-# and images load their projector through --mmproj.
+# and images load their projector through --mmproj. Each variant sets --sessions for its
+# memory.
 [server]
-args = ["--speculative", "mtp", "--sessions", "2", "--mmproj", "/models/mmproj-BF16.gguf"]
+args = ["--speculative", "mtp", "--mmproj", "/models/mmproj-BF16.gguf"]
