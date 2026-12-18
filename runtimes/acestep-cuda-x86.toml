@@ -17,6 +17,8 @@ health = { probe = ["/bin/sh", "-c", "curl -fsS -H \"Authorization: Bearer $OMAR
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 # Its CUDA kernels are built for Ampere (8.6), Ada Lovelace (8.9) and Blackwell (12.0 + 12.0 PTX).
 gpus = ["nvidia-discrete"]
+# Built with CUDA 13.4 for the 615+ driver; older drivers can't read its fatbins ("no kernel image").
+nvidia_driver = "615"
 compute_caps = ["8.6", "8.9", "12.0+"]
 reserved = ["--host", "--port", "--api-key", "--api-key-file", "ACE_API_KEY"]
 

@@ -17,6 +17,8 @@ health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/he
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 # Its CUDA kernels are built for Ampere (8.6), Ada Lovelace (8.9) and Blackwell (12.0 + 12.0 PTX).
 gpus = ["nvidia-rtx5070-ti-laptop"]
+# Built with CUDA 13.4 for the 615+ driver; older drivers can't read its fatbins ("no kernel image").
+nvidia_driver = "615"
 arch = "x86_64"
 compute_caps = ["8.6", "8.9", "12.0+"]
 reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]

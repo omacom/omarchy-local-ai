@@ -14,6 +14,8 @@ health = { probe = ["/bin/sh", "-c", "{ printf 'Authorization: Bearer '; cat /tm
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 # Its CUDA kernels are built for the GB10's sm_121 (the N1x shares its class).
 gpus = ["nvidia-gb10"]
+# Built with CUDA 13.4 for the 615+ driver; older drivers can't read its fatbins ("no kernel image").
+nvidia_driver = "615"
 reserved = ["--listen-ip", "--listen-port", "--api-key", "--api-key-file", "SD_API_KEY"]
 
 [inputs]
