@@ -1,0 +1,53 @@
+recipe = "glm-5.3-flash-tensorfold"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-glm53-spark@sha256:7d5313bd300f95e751cac3a667aeb16b963cb4fc8fe1e4273e3947fd26e8d76f"
+ctx = 262144
+load_seconds = 99.0
+fileset = "bb62a92787c10d69"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. The server used a temporary model ID to preserve an existing setup."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 97.2
+min_available_during_bench_gib = 19.6
+total_gib = 121.9
+
+[short]
+prompt_tokens = 34
+completion_tokens = 272
+ttft_s = 0.24
+prefill_tok_s = 140.7
+decode_tok_s = 45.1
+total_s = 6.25
+
+[long]
+prompt_tokens = 30225
+completion_tokens = 512
+ttft_s = 33.02
+prefill_tok_s = 915.3
+decode_tok_s = 32.6
+total_s = 48.69
+
+[edit]
+prompt_tokens = 2109
+completion_tokens = 512
+ttft_s = 2.44
+prefill_tok_s = 866.1
+decode_tok_s = 140.1
+total_s = 6.08
+
+[[artifacts]]
+repo = "tekosML/GLM-5.3-Flash-EXL3-91GB"
+revision = "fccd22498300804272b6eb7df8e3d4b0b4d4ee67"
+
+[[artifacts]]
+repo = "incoai/GLM-5.3-Flash-DFlash2"
+revision = "6cc6c481eee930a5139619ed919f78726371adbc"

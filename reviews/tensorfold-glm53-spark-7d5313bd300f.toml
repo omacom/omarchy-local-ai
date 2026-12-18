@@ -1,0 +1,16 @@
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-glm53-spark@sha256:7d5313bd300f95e751cac3a667aeb16b963cb4fc8fe1e4273e3947fd26e8d76f"
+publisher = "Omacom (Build runtime images run 49520187979, tag tensorfold-glm53-spark:81de26f6-235)"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-15"
+version = "TensorFold 81de26f6 (tensorfold-native 1.3.0), MiaAI-Lab ccfc2be6 (96 patches), CUDA 13.3.1 and Zig 0.17.0 on arm64"
+source = "https://github.com/omacom/omarchy-local-ai/tree/3159714e3272557e409c19c564e72fcdbc4cee7b/images/tensorfold-glm53-spark"
+license_url = "https://raw.githubusercontent.com/ashhart/TensorFold/81de26f649677aa72ae0034d4af6e010cd947038/LICENSE"
+license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+checked = [
+  "build: the ARM64 publication run built and invoked tensorfold-native 1.3.0, found the launcher and verified the MiaAI-Lab NOTICE and CREDITS in the image. The public registry served this manifest and its config without account credentials.",
+  "license: the image ships the Apache-2.0 TensorFold, Mia 1210, XGrammar and DLPack notices, libjpeg-turbo and libwebp notices, the NVIDIA CUDA EULA for cuBLASLt and the BSD-3-Clause NCCL notice. The target checkpoint's license is MIT and IncoAI's DFlash2 pin is Apache-2.0.",
+  "load: the engine pulled the published digest and installed the pinned Tekos and IncoAI artifacts on a 128 GB DGX Spark. The server loaded one 256K FP8 stream, used the Q4 DFlash2 drafter and left a minimum of 19.6 GiB available during tools/bench.",
+  "isolation: root and /models mounted read-only, root writes failed, CapEff was zero and NoNewPrivs was set. The internal Podman network blocked outbound HTTPS and the API was published on 127.0.0.1. The image had no rdma-core or ibverbs packages.",
+  "key: /v1/models returned 401 without a key and with the wrong key, and 200 with the key and the configured alias. The key was mounted with mode 0600 and its value was absent from PID 1's environment.",
+  "stop: the server exited in 1.35 seconds with Podman's SIGTERM stop signal. The service reported Result=success and ExecMainStatus=0.",
+]

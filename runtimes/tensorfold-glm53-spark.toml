@@ -1,0 +1,22 @@
+# One DGX Spark, with TensorFold 81de26f6 and MiaAI-Lab's 96 patches at ccfc2be6.
+# The launcher disables the checkpoint's MTP head in a tmpfs view for the separate DFlash2 drafter.
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-glm53-spark@sha256:7d5313bd300f95e751cac3a667aeb16b963cb4fc8fe1e4273e3947fd26e8d76f"
+tier = "third-party"
+review = "reviews/tensorfold-glm53-spark-7d5313bd300f.toml"
+arch = "aarch64"
+port = 8888
+command = ["serve-glm53"]
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", tmpfs = "/tmp" }
+gpus = ["nvidia-gb10"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--vision-urls", "--chat-template", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "TENSORFOLD_MEMORY_RESERVE_GIB", "HF_HUB_OFFLINE", "HF_TOKEN"]
+
+[inputs]
+model = { positional = true }
+draft = { arg = "--drafter" }
+ctx = { arg = "--context" }
+alias = { arg = "--name" }
+key = { file_arg = "--api-key-file" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

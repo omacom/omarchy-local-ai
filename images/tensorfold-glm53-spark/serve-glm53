@@ -1,0 +1,16 @@
+#!/bin/bash
+set -eu
+shopt -s dotglob
+
+model=$1
+shift
+view=$(mktemp -d /tmp/glm53.XXXXXXXX)
+
+# DFlash2 supplies its own head. The checkpoint's MTP projection cannot load on this engine.
+jq -e '.text_config.num_nextn_predict_layers = 0' "$model/config.json" > "$view/config.json"
+for file in "$model"/*; do
+  [ "${file##*/}" = config.json ] || ln -s "$file" "$view/"
+done
+
+exec tensorfold-native serve "$view" --host 0.0.0.0 --port 8888 --no-update-check \
+  --chat-template /opt/omarchy/chat_template.jinja "$@"
