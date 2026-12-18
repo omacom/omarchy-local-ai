@@ -1,0 +1,63 @@
+# Prompt: A bright yellow paper sailboat drifts across a tranquil blue pond. Ripples spread over the water, late afternoon sunlight sparkles, close up cinematic tracking shot. Gentle sound of water.
+# Additional clips used seeds 4082, 4083 and 4084 respectively. Frame counts include server padding.
+recipe = "minimax-h3-sdcpp-cuda-x86-7g"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+load_seconds = 4.0
+fileset = "74f340a66930dc5c"
+method = "One first and three warm 864x480 clips with sound, 56 frames at 24 fps and 4 steps using the turbo LoRA via /sdcpp/v1/vid_gen. Same prompt with seeds 4090 through 4093, median warm time. Flash attention, tiled VAE, mmap and --max-vram 7. Server process VRAM sampled with tools/bench every 0.5 s. Additional Fantasi-style requests for 48, 72 and 120 frames, reporting decoded frame counts. FFmpeg decoded both streams."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4080-super"
+ram_class = 32
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 7 7800X3D 8-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.5
+min_available_during_bench_gib = 16.99
+total_gib = 30.5
+peak_gpu_gib = 7.37
+
+[generation]
+width = 864
+height = 480
+steps = 4
+images = 3
+first_image_s = 46.72
+seconds_per_image = 35.43
+
+[[clip]]
+frames = 56
+peak_gpu_gib = 7.37
+seconds = 38.18
+
+[[clip]]
+frames = 73
+peak_gpu_gib = 7.37
+seconds = 50.24
+
+[[clip]]
+frames = 124
+peak_gpu_gib = 7.35
+seconds = 88.42
+
+[[artifacts]]
+repo = "leejet/MiniMax-H3-GGUF"
+revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"
+
+[[artifacts]]
+repo = "PrunaAI/P-H3-Image-Comfy"
+revision = "44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543"
+
+[[artifacts]]
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"
+
+# Repeated after reboot with the same prompt, seeds and settings.
+# First render 38.17 s. Warm renders 30.9, 30.65, 30.64 s.
+# Median 30.65 s. Peak server VRAM 7.37 GiB.
