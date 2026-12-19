@@ -1,8 +1,8 @@
 recipe = "qwen3.8-flash-next-tensorfold"
-measured_at = "2026-12-10"
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:3212a59a4149d5141b6c3abb064ce373532ee19795c9a5f5a60793706d41ae4d"
+measured_at = "2026-12-18"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:1e05049d7e9ac92eab4f191862a875a8d740d78ee17365c9e9add1de09b6692b"
 ctx = 262144
-load_seconds = 86.0
+load_seconds = 88.0
 fileset = "e7759ea18ac20345"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
@@ -11,37 +11,37 @@ platform = "aarch64-gb10"
 gpu = "nvidia-gb10"
 ram_class = 128
 system = "NVIDIA NVIDIA_DGX_Spark"
-kernel = "7.3.6-32-omarchy"
+kernel = "7.3.8-2-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
-gpu_driver = "620.73.04"
+gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 73.3
-min_available_during_bench_gib = 39.3
+observed_at_load_gib = 72.9
+min_available_during_bench_gib = 39.2
 total_gib = 121.9
 
 [short]
 prompt_tokens = 41
 completion_tokens = 45
-ttft_s = 0.12
-prefill_tok_s = 351.6
-decode_tok_s = 108.6
+ttft_s = 0.11
+prefill_tok_s = 357.4
+decode_tok_s = 108.5
 total_s = 0.52
 
 [long]
 prompt_tokens = 31705
 completion_tokens = 512
-ttft_s = 17.07
-prefill_tok_s = 1857.2
-decode_tok_s = 63.5
-total_s = 25.12
+ttft_s = 17.03
+prefill_tok_s = 1861.2
+decode_tok_s = 63.4
+total_s = 25.1
 
 [edit]
 prompt_tokens = 2306
 completion_tokens = 512
 ttft_s = 1.21
-prefill_tok_s = 1898.8
-decode_tok_s = 332.9
+prefill_tok_s = 1907.6
+decode_tok_s = 332.4
 total_s = 2.75
 
 [[artifacts]]
