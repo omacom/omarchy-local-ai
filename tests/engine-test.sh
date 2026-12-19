@@ -2159,6 +2159,62 @@ with patch.object(a.time, "sleep"), patch.object(a, "hf_token", return_value="")
 check("a download resumes from the origin when a mirror ignores the Range header",
       asked == [f"bytes={5 * step}-", f"bytes={7 * step}-"] and Path(a.fileset_dir("resume", resumed_set), "m.gguf").read_bytes() == whole, repr(asked))
 
+# Destinations sharing a digest use one download and one staging file.
+shared_bytes = b"shared-staging-fixture-" * 1024
+shared_sha = hashlib.sha256(shared_bytes).hexdigest()
+dup_a = {"repo": "o/a", "revision": "1" * 40, "path": "a.bin", "dest": "a/shared.bin", "size": len(shared_bytes), "sha256": shared_sha, "license": "apache-2.0"}
+dup_b = {"repo": "o/b", "revision": "2" * 40, "path": "b.bin", "dest": "b/shared.bin", "size": len(shared_bytes), "sha256": shared_sha, "license": "apache-2.0"}
+shared_hits = []
+def serve_shared(request, timeout=None):
+  shared_hits.append((request.full_url, request.get_header("Range")))
+  return Body(shared_bytes)
+a.begin_installing("shared-single", {"name": "Shared Single"})
+single_prog = a.Progress(rid="shared-single")
+shared_runtime = {"image": "ghcr.io/example/img"}
+shared_manifest = {"image": shared_runtime["image"], "recipe": {}}
+shared_recipe = {"artifacts": [{"repo": dup_a["repo"]}, {"repo": dup_b["repo"]}]}
+with patch.object(a.time, "sleep"), patch.object(a, "hf_token", return_value=""), \
+     patch.object(a, "build_artifacts", return_value=([dup_a, dup_b], {})), \
+     patch.object(a._SAFE_OPENER, "open", side_effect=serve_shared), \
+     patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=2 * 2**30 + len(shared_bytes))):
+  check("update estimate counts a missing shared blob once",
+        a.update_download_bytes(shared_manifest, shared_recipe, shared_runtime) == len(shared_bytes))
+  single_fs = a.materialize("shared-single", [dup_a, dup_b], {}, progress=single_prog)
+  check("update estimate omits a shared blob already in the store",
+        a.update_download_bytes(shared_manifest, shared_recipe, shared_runtime) == 0)
+single_inst = a.load_installing("shared-single")
+a.clear_installing("shared-single")
+out_a = Path(a.fileset_dir("shared-single", single_fs), "a/shared.bin")
+out_b = Path(a.fileset_dir("shared-single", single_fs), "b/shared.bin")
+check("materialize deduplicates destinations sharing a digest into one download and one space/progress share",
+      len(shared_hits) == 1
+      and single_prog.total == len(shared_bytes)
+      and single_prog.done == len(shared_bytes)
+      and single_inst["partials"] == [shared_sha + ".part"]
+      and out_a.read_bytes() == shared_bytes and out_b.read_bytes() == shared_bytes
+      and out_a.stat().st_ino == out_b.stat().st_ino
+      and not Path(a.partial_path(dup_a)).exists(),
+      f"hits={len(shared_hits)} total={single_prog.total} done={single_prog.done} partials={single_inst.get('partials')}")
+
+# A seed may contain either destination, or both as hardlinks from an earlier fileset.
+for both in (False, True):
+  os.unlink(a.blob_path(dup_a))
+  with tempfile.TemporaryDirectory() as seed_dir:
+    seed_b = Path(seed_dir, dup_b["dest"])
+    seed_b.parent.mkdir(parents=True)
+    seed_b.write_bytes(shared_bytes)
+    if both:
+      seed_a = Path(seed_dir, dup_a["dest"])
+      seed_a.parent.mkdir(parents=True)
+      os.link(seed_b, seed_a)
+    seed_rid = "shared-seed-both" if both else "shared-seed-second"
+    with patch.object(a._SAFE_OPENER, "open", side_effect=AssertionError("seed should prevent network fetch")):
+      seeded_fs = a.materialize(seed_rid, [dup_a, dup_b], {}, seed_dir=seed_dir)
+    seed_output = Path(a.fileset_dir(seed_rid, seeded_fs))
+    check(f"materialize adopts a shared seed with {'both destinations' if both else 'only the second destination'}",
+          (seed_output / dup_a["dest"]).read_bytes() == shared_bytes
+          and (seed_output / dup_a["dest"]).stat().st_ino == (seed_output / dup_b["dest"]).stat().st_ino)
+
 # Pre-sizing the runtime image reserves its download and unpack share upfront, skipped
 # layers don't spike download speed, and unpacking advances the bar without faking speed.
 planned = a.Progress()

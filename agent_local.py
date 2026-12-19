@@ -2648,8 +2648,15 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None):
   """Fetch a run's files and link them into their own file-set directory.
   Returns the file set id the unit mounts."""
   validate_files(files, roles)
-  missing = [record for record in files if not os.path.isfile(blob_path(record))]
-  missing = [record for record in missing if not adopt_seed(record, seed_dir)]
+  # Destinations sharing a digest use the same blob and staging file.
+  missing_by_blob = {}
+  for record in files:
+    target = blob_path(record)
+    if os.path.isfile(target) or adopt_seed(record, seed_dir):
+      missing_by_blob.pop(target, None)
+    else:
+      missing_by_blob.setdefault(target, record)
+  missing = list(missing_by_blob.values())
   if missing and load_installing(rid) is not None:
     update_installing(rid, partials=[os.path.basename(partial_path(record)) for record in missing])
   need = sum(record["size"] for record in missing)
@@ -5478,7 +5485,12 @@ def update_download_bytes(manifest, recipe, runtime):
     need += sum(size for digest, size in layers.items() if digest not in have)
   if recipe.get("artifacts") != manifest["recipe"].get("artifacts"):
     files, _ = build_artifacts(recipe)
-    need += sum(record["size"] for record in files if not os.path.isfile(blob_path(record)))
+    missing_sizes = {}
+    for record in files:
+      target = blob_path(record)
+      if not os.path.isfile(target):
+        missing_sizes.setdefault(target, record["size"])
+    need += sum(missing_sizes.values())
   return need
 
 
