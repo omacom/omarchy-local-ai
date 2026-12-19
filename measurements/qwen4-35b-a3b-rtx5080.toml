@@ -1,0 +1,54 @@
+recipe = "qwen4-35b-a3b-rtx5080"
+measured_at = "2026-12-17"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+ctx = 131072
+load_seconds = 9.06
+fileset = "1c7cc47b112cd230"
+method = "tools/bench: two warmups, then a short prompt, a 31,716-token prompt from bench/context.txt and a code-copying edit, temperature 0, thinking off, up to 512 output tokens. The RTX 5080 drove a live desktop using 2,368 MiB at startup. This record times the 28-layer CPU expert offload in a cold-cache 12 GiB model cgroup on a 32 GB host. The 135-second trial peaked at 11.48 GiB VRAM and 1.20 GiB anonymous RAM. Reclaimable mapped weights brought total process PSS to 12.19 GiB. A 405-second replay on December 19 kept the same cap, passed an uncached 124,867-token retrieval and the 2048×1536 vision probe, and peaked at 11.81 GiB VRAM and 1.34 GiB anonymous RAM. Both capped runs recorded zero model swap, zero new host swap writes and no OOM. The 7 GiB host admission estimate leaves room above the measured anonymous footprint, including prior Voice workloads with 2.89 GiB peak anonymous RAM. A separate 21 GiB model cgroup run passed five retrieval probes at about 125K inputs and vision, with zero model swap or OOM and 159 MiB of host swap writes."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5080"
+ram_class = 32
+vram_class = 16
+system = "Gigabyte Technology Co., Ltd. X870 GAMING WIFI6"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9900X3D 12-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 23.2
+total_gib = 30.4
+peak_gpu_gib = 11.5
+
+[short]
+prompt_tokens = 52
+completion_tokens = 143
+ttft_s = 0.51
+prefill_tok_s = 102.5
+decode_tok_s = 60.1
+total_s = 2.87
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 66.28
+prefill_tok_s = 478.5
+decode_tok_s = 52.3
+total_s = 76.04
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 7.94
+prefill_tok_s = 292.0
+decode_tok_s = 137.3
+total_s = 11.66
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"

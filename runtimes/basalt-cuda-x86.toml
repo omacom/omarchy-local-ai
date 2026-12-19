@@ -14,6 +14,7 @@ health = { probe = ["basalt-ready"] }
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 # Its CUDA kernels are built for compute 12.0 only: the FP4 and block-scaled instructions are 12.0's own.
 gpus = ["nvidia-discrete"]
+arch = "x86_64"
 compute_caps = ["12.0"]
 # The key, where it listens and who may call it, which model, engine and Python it runs, request logging, files it
 # writes or reads beyond the pack, image fetches by URL, and unloading or loading on its own, which would leave the unit

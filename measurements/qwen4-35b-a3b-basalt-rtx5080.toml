@@ -1,0 +1,50 @@
+recipe = "qwen4-35b-a3b-basalt-rtx5080"
+measured_at = "2026-12-17"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+ctx = 131072
+load_seconds = 9.03
+fileset = "b35d4d80e81cc01f"
+method = "tools/bench: two warmups, then a short prompt, a 31,716-token prompt from bench/context.txt and a code-copying edit, temperature 0, thinking off, up to 512 output tokens. Basalt NVFP4 used int8 KV, dynamic vision, a 2,304 MiB VRAM reserve and an 8,192 MiB host-RAM reserve. The 219-second cold-cache run used a 21 GiB no-swap model cgroup and started with 2,368 MiB of desktop VRAM use. It peaked at 10.93 GiB GPU memory, 10.77 GiB anonymous RAM and 19.92 GiB process PSS. At least 2,312 MiB VRAM and 10.89 GiB host MemAvailable remained. It passed four of five retrieval probes at about 125K input tokens and the 2048×1536 color probe, exited cleanly and generated zero new host swap writes, model swap or OOM events. At the default host-RAM reserve the 128K arm peaked at 15.77 GiB anonymous RAM, wrote 363 MiB to host swap and hit the 5 GiB host headroom guard. The selected setup answered all 20 same prompts and scored 10 of 10 on Needle64K in a separate replay with the same cap and no new swap writes. A separate uncapped run with the 8 GiB host reserve was stopped after 2.07 GiB of model swap. The recipe applies the tested 21 GiB limit and disables model swap. A December 19 replay with --fit-max-tokens accepted 108,039 input tokens and the agent's 65,536-token requested reply budget without swap or OOM. The same request returned HTTP 400 without the option."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5080"
+ram_class = 32
+vram_class = 16
+system = "Gigabyte Technology Co., Ltd. X870 GAMING WIFI6"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9900X3D 12-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 10.9
+total_gib = 30.4
+peak_gpu_gib = 10.9
+
+[short]
+prompt_tokens = 52
+completion_tokens = 303
+ttft_s = 1.41
+prefill_tok_s = 36.8
+decode_tok_s = 39.4
+total_s = 9.09
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 11.13
+prefill_tok_s = 2849.6
+decode_tok_s = 38.8
+total_s = 24.3
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 3.63
+prefill_tok_s = 638.8
+decode_tok_s = 47.3
+total_s = 14.44
+
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"

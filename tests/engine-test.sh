@@ -116,6 +116,13 @@ gpu = {"vendor": "amd", "family": "amd-strix-halo", "memory_gib": 48, "render_no
 profile = {"platform": "x86", "ram_class": 64, "ram_gib": 64, "gpus": [gpu]}
 entry = {"gpu": gpu["family"], "ram_class": 64, "recipes": ["model"]}
 check("valid recipe and runtime fixtures are accepted", not a.validate_runtime("server", runtime) and not a.validate_recipe("model", recipe, {"server": runtime}))
+check("variant memory limits accept integer GiB",
+      not a.validate_recipe("model", dict(recipe, variant=[dict(variant, memory_limit_gib=12)]), {"server": runtime}))
+for bad_limit in ("12g", 2**33):
+  bad_variant = dict(variant, memory_limit_gib=bad_limit)
+  check(f"variant memory limit rejects {bad_limit}",
+        any("memory_limit_gib" in error for error in
+            a.validate_recipe("model", dict(recipe, variant=[bad_variant]), {"server": runtime})))
 
 for rid in ("..", "a..b", "-a", "a-", ".a", "a."):
   check(f"recipe and runtime reject unsafe id {rid}", bool(a.validate_runtime(rid, runtime)) and bool(a.validate_recipe(rid, recipe, {"server": runtime})))
@@ -668,6 +675,46 @@ check("discrete NVIDIA GPUs parse name, VRAM, vram_class and unified=False",
           ("nvidia-rtx4090", 24, False),
           ("nvidia-rtx5090", 32, False),
       ], str(nv_cards))
+with patch.object(a, "_nvidia_smi", return_value=[
+    "0, NVIDIA GeForce RTX 5070 Ti, 16303, 12.0, GPU-4444",
+    "1, NVIDIA GeForce RTX 5060 Ti, 16303, 12.0, GPU-5555",
+    "2, NVIDIA GeForce RTX 5060 Ti, 8151, 12.0, GPU-6666",
+    "3, NVIDIA GeForce RTX 4060 Ti, 16303, 8.9, GPU-7777",
+    "4, NVIDIA GeForce RTX 5080, 16303, 12.0, GPU-8888",
+]):
+  blackwell_cards = a.nvidia_gpus()
+blackwell_text = {"gpu": "nvidia-blackwell-16gb", "vram_class": 16, "recipes": ["text"]}
+rtx5060_media = {"gpu": "nvidia-rtx5060-ti", "vram_class": 16, "images": ["image"]}
+blackwell_best = {"class": [blackwell_text, rtx5060_media]}
+check("16 GB Blackwell cards share text recommendations without inheriting another card's images",
+      a.match_class(blackwell_best, {}, blackwell_cards[0]) == blackwell_text
+      and a.match_class(blackwell_best, {}, blackwell_cards[1]) == blackwell_text
+      and a.match_class(blackwell_best, {}, blackwell_cards[2]) is None
+      and a.match_class(blackwell_best, {}, blackwell_cards[3]) is None
+      and a.match_class(blackwell_best, {}, blackwell_cards[0], "images") is None
+      and a.match_class(blackwell_best, {}, blackwell_cards[1], "images") == rtx5060_media)
+rtx5060_text = dict(rtx5060_media, recipes=["family-text"])
+check("the card's own list wins a same-size tie with the shared Blackwell list",
+      a.match_class({"class": [blackwell_text, rtx5060_text]}, {}, blackwell_cards[1]) == rtx5060_text)
+blackwell_catalog = a.load_catalog()
+blackwell_basalt = "qwen4-35b-a3b-basalt-rtx5080"
+blackwell_inkling = "inkling-2-mini-basalt-rtx5080"
+blackwell_llama = "qwen4-35b-a3b-rtx5080"
+with patch.object(a.platform, "machine", return_value="x86_64"):
+  for blackwell in (blackwell_cards[0], blackwell_cards[4]):
+    for visible, voice_picks in (
+        (30.45, [blackwell_basalt, blackwell_inkling, blackwell_llama]),
+        (15.2, [blackwell_llama]),
+    ):
+      blackwell_profile = {"platform": "x86", "ram_class": a.ram_class(visible), "ram_gib": visible, "gpus": [blackwell]}
+      voice = a.voice_brain_recommendations(blackwell_catalog, blackwell_profile)
+      blackwell_entry = a.match_class(blackwell_catalog.best, blackwell_profile, blackwell)
+      check(f"{blackwell['family']} with {visible} GiB RAM orders Voice choices and keeps Inkling out of Text",
+            voice == voice_picks and blackwell_inkling not in a.class_recipes(blackwell_entry, "recipes"), str(voice))
+      for field in ("recipes", "voice_brains"):
+        pick, selected_variant, _, _ = a.resolve_best(blackwell_catalog, blackwell_profile, blackwell, field=field)
+        check(f"{blackwell['family']} with {visible} GiB RAM selects {voice_picks[0]} at 128K for {field}",
+              pick == voice_picks[0] and selected_variant["ctx"] == 131072, str((pick, selected_variant)))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", return_value=[]), \
      patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", side_effect=AssertionError("unified platform should not probe discrete nvidia")), \
      patch.object(a, "meminfo", return_value={"MemTotal": 120 * 2**30}):
@@ -1248,6 +1295,9 @@ rt["inputs"]["alias"] = {"env": "MODEL_ALIAS"}
 rt["health"]["probe"] = ["probe", hostile]
 roles = {"model": hostile}
 text = a.render_container("model", changed, rt, variant, roles, gpu, "a" * 16)
+limited = a.render_container("model", changed, rt, dict(variant, memory_limit_gib=12), roles, gpu, "a" * 16)
+check("a model cgroup limit caps RAM and disables swap only for the capped variant",
+      "PodmanArgs=--memory=12g --memory-swap=12g\n" in limited and "PodmanArgs=--memory" not in text)
 check("unit stops with graphical-session without blocking compositor teardown", "PartOf=graphical-session.target\n" in text and "After=graphical-session.target\n" not in text)
 check("server args escape systemd substitutions, quotes and backslashes", '"50%% $$HOME \\"quoted space\\" \\\\tail"' in text)
 check("probe escapes substitutions while retaining JSON argv", "HealthCmd=" + json.dumps(["probe", hostile]).replace("%", "%%").replace("$", "$$") in text)
@@ -1285,7 +1335,7 @@ generator = next((p for p in ("/usr/lib/systemd/user-generators/podman-user-gene
 if generator:
   quadlets = Path(a.quadlet_dir())
   quadlets.mkdir(parents=True)
-  (quadlets / "omarchy-agent-local.container").write_text(text)
+  (quadlets / "omarchy-agent-local.container").write_text(limited)
   (quadlets / "omarchy-agent-local.network").write_text(a.render_network())
   env = dict(os.environ, QUADLET_UNIT_DIRS=str(quadlets))
   result = subprocess.run([generator, "--user", "--dryrun"], env=env, capture_output=True, text=True)
@@ -1298,6 +1348,7 @@ if generator:
     return f"{flag}={value}" in argv or any(argv[i:i+2] == [flag, value] for i in range(len(argv)))
   check("Quadlet keeps internal network and container restrictions", option("--network", "omarchy-agent-local") and "--read-only" in argv and option("--cap-drop", "all") and option("--security-opt", "no-new-privileges"), exec_line)
   check("Quadlet publishes only the loopback endpoint", option("--publish", f"127.0.0.1:{a.port_for('model')}:8080"), exec_line)
+  check("Quadlet passes the model RAM cap and zero swap allowance", option("--memory", "12g") and option("--memory-swap", "12g"), exec_line)
   check("hostile server argument survives Quadlet as one argument", hostile in argv, repr(argv))
 else:
   skip("Quadlet parser unavailable: Podman generator is not installed")
