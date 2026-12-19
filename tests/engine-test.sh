@@ -2001,7 +2001,7 @@ check("a full status rewrite keeps the setup's row", listed["models"]["fresh"]["
 # Set up before their recipes named a maker, both models' manifests carry none.
 marked = SimpleNamespace(version="test", best={"class": []}, recipes={"flux": {"vendor": "bfl"}, "plain": {}})
 with patch.object(a, "known_models", return_value=["flux", "plain"]), patch.object(a, "installing_models", return_value=[]), \
-     patch.object(a, "load_model", return_value={}), patch.object(a, "model_record", side_effect=lambda rid, manifest, profile: {"vendor": ""}):
+     patch.object(a, "load_model", return_value={}), patch.object(a, "model_record", side_effect=lambda rid, manifest, profile, catalog=None: {"vendor": ""}):
   vendors = {rid: row["vendor"] for rid, row in a.status_record(marked, profile)["models"].items()}
 check("a model set up before its recipe named a maker shows the catalog's mark", vendors == {"flux": "bfl", "plain": ""}, json.dumps(vendors))
 with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), patch.object(a, "free_memory", return_value=(64, 48)):
@@ -3675,6 +3675,282 @@ raises("a missing voice language has no English fallback",
 voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only_profile)}
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
+
+# Discrete AMD GPUs on shared Vulkan recipes (issue #155): unified-measured variants on shared
+# runtimes include peak_gpu_gib inside peak_ram_gib, so on a discrete card dedicated VRAM covers
+# min(peak_gpu_gib, vram_gib) while host RAM covers only host overhead plus any GTT spill.
+# Unified APUs and discrete-only CUDA runtimes (including CPU-offload recipes) stay unchanged.
+real_catalog = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+r9700 = {
+  "vendor": "amd", "family": "amd-gfx1201", "gfx": "gfx1201", "render_node": "/dev/dri/renderD128",
+  "vram_gib": 31.86, "gtt_gib": 15.37, "unified": False, "memory_gib": 31.86,
+  "max_memory_gib": 31.86, "vram_class": 32, "pdev": "0000:03:00.0", "sysfs": "",
+}
+r9700_profile = {"platform": "x86", "ram_gib": 30.75, "ram_class": 32, "gpus": [r9700]}
+vk_inkling_rt = real_catalog.runtimes["llamacpp-inkling2"]
+vk_sdcpp_rt = real_catalog.runtimes["sdcpp"]
+vk_llama_rt = real_catalog.runtimes["llamacpp"]
+inkling_recipe = real_catalog.recipes["inkling-2-mini-llamacpp"]
+inkling_262k = next(v for v in inkling_recipe["variant"] if v.get("ctx") == 262144)
+inkling_131k = next(v for v in inkling_recipe["variant"] if v.get("ctx") == 131072)
+inkling_64k = next(v for v in inkling_recipe["variant"] if v.get("ctx") == 65536)
+h3_vk_var = real_catalog.recipes["minimax-h3-sdcpp"]["variant"][0]
+qwen4_131k = next(v for v in real_catalog.recipes["qwen4-35b-a3b-llamacpp"]["variant"] if v.get("ctx") == 131072)
+
+check("discrete AMD GPU fits unified-measured shared Vulkan recipes within VRAM and host RAM reserve",
+      a.fits(inkling_262k, r9700_profile, r9700, runtime=vk_inkling_rt) == (True, "")
+      and a.fits(h3_vk_var, r9700_profile, r9700, runtime=vk_sdcpp_rt) == (True, "")
+      and a.fits(inkling_64k, r9700_profile, r9700, runtime=vk_inkling_rt) == (True, "")
+      and a.fits(qwen4_131k, r9700_profile, r9700, runtime=vk_llama_rt) == (True, "")
+      and not a.fits(dict(inkling_262k, peak_gpu_gib=35, peak_ram_gib=36), r9700_profile, r9700, runtime=vk_inkling_rt)[0]
+      and not a.fits(qwen4_131k, dict(r9700_profile, ram_gib=6.0), r9700, runtime=vk_llama_rt)[0])
+check("start_needs_gib and _host_ram_need_gib deduct dedicated VRAM only for unified-measured shared variants",
+      a.start_needs_gib(inkling_131k, r9700, vk_inkling_rt) == 1
+      and a._host_ram_need_gib(inkling_131k, 0.0, r9700, vk_inkling_rt) == 1
+      and a.start_needs_gib(inkling_64k, r9700, vk_inkling_rt) == 4
+      and a.start_needs_gib(h3_vk_var, r9700, vk_sdcpp_rt) == 2
+      and a.start_needs_gib(qwen4_131k, r9700, vk_llama_rt) == 1)
+
+r9700_manifest = {
+  "schema": 1, "recipe_id": "inkling-2-mini-llamacpp", "runtime_id": "llamacpp-inkling2",
+  "gpu": "amd-gfx1201", "variant": inkling_131k, "recipe": inkling_recipe, "runtime": vk_inkling_rt,
+}
+with patch.object(a, "free_memory", return_value=(21.0, 29.9)), \
+     patch.object(a, "reclaim_page_cache") as reclaim_mock, \
+     patch.object(a, "stop_unit") as stop_mock:
+  check("discrete AMD GPU admits Inkling 131K when 21 GiB RAM and 29.9 GiB VRAM are free",
+        a._has_headroom(inkling_131k, 21.0, 29.9, 0.0, r9700, vk_inkling_rt)
+        and a.start_fit(r9700_manifest, r9700_profile) == (True, "")
+        and a.check_headroom(inkling_131k, r9700, vk_inkling_rt) == (21.0, 29.9)
+        and reclaim_mock.call_args.args == (1,)
+        and not a.make_room(inkling_131k, r9700, r9700_profile, keep="inkling-2-mini-llamacpp", runtime=vk_inkling_rt)
+        and not stop_mock.called
+        and a.voice_variant(inkling_recipe, inkling_64k, r9700_profile, r9700, None, runtime=vk_inkling_rt)["ctx"] == 262144)
+
+with patch.object(a, "free_memory", return_value=(21.0, 10.0)), \
+     patch.object(a, "known_models", return_value=["other"]), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "active", "ControlGroup": "/other"}), \
+     patch.object(a, "load_model", return_value={"gpu": "amd-gfx1201", "variant": {"peak_gpu_gib": 15}}), \
+     patch.object(a, "drm_held_vram_bytes", return_value=15 * 2**30), \
+     patch.object(a, "held_bytes", return_value=0), \
+     patch.object(a, "stop_unit") as stop_mock, \
+     patch.object(a, "evict_idle_weights"):
+  check("make_room on discrete AMD stops VRAM holder without demanding unified peak_ram_gib in host RAM",
+        a.make_room(inkling_131k, r9700, r9700_profile, keep="inkling-2-mini-llamacpp", runtime=vk_inkling_rt)
+        and [c.args[0] for c in stop_mock.call_args_list] == ["other"])
+
+with patch.object(a, "free_memory", return_value=(21.0, 18.0)), \
+     patch.object(a.time, "sleep"), patch.object(a, "top_memory_users", return_value="game (10 GiB)"):
+  check("discrete AMD rejects start when free VRAM is below peak_gpu_gib",
+        not a._has_headroom(inkling_131k, 21.0, 18.0, 0.0, r9700, vk_inkling_rt)
+        and a.start_fit(r9700_manifest, r9700_profile) == (False, "Not enough memory"))
+  raises("check_headroom reports GPU memory shortfall when host RAM suffices on discrete GPU",
+         lambda: a.check_headroom(inkling_131k, r9700, vk_inkling_rt), "21 GiB GPU-addressable")
+  raises("check_headroom reports GPU memory shortfall for equal peak_ram_gib == peak_gpu_gib variant",
+         lambda: a.check_headroom(qwen4_131k, r9700, vk_llama_rt), "22 GiB GPU-addressable")
+
+with patch.object(a, "free_memory", return_value=(0.5, 29.9)), \
+     patch.object(a.time, "sleep"), patch.object(a, "top_memory_users", return_value="browser (20 GiB)"):
+  check("discrete AMD still rejects start when free host RAM is below host overhead",
+        not a._has_headroom(inkling_131k, 0.5, 29.9, 0.0, r9700, vk_inkling_rt)
+        and a.start_fit(r9700_manifest, r9700_profile) == (False, "Not enough memory"))
+  raises("check_headroom reports host RAM need when host RAM is short on discrete GPU",
+         lambda: a.check_headroom(inkling_131k, r9700, vk_inkling_rt), "needs 1 GiB RAM")
+
+r9700_rows = {row["id"]: row for row in a.recipe_listing(real_catalog, r9700_profile)}
+check("recipe_listing on discrete AMD reports shared Vulkan recipes available with VRAM and host RAM separated",
+      r9700_rows["inkling-2-mini-llamacpp"]["available"]
+      and r9700_rows["inkling-2-mini-llamacpp"]["context"] == 262144
+      and r9700_rows["inkling-2-mini-llamacpp"]["memory_gib"] == 28
+      and r9700_rows["inkling-2-mini-llamacpp"]["ram_gib"] == 1
+      and r9700_rows["inkling-2-mini-llamacpp"]["memory_kind"] == "vram"
+      and r9700_rows["minimax-h3-sdcpp"]["available"]
+      and r9700_rows["minimax-h3-sdcpp"]["memory_gib"] == 23
+      and r9700_rows["minimax-h3-sdcpp"]["ram_gib"] == 2
+      and r9700_rows["minimax-h3-sdcpp"]["memory_kind"] == "vram"
+      and r9700_rows["qwen4-35b-a3b-llamacpp"]["available"]
+      and r9700_rows["qwen4-35b-a3b-llamacpp"]["memory_gib"] == 25
+      and r9700_rows["qwen4-35b-a3b-llamacpp"]["ram_gib"] == 1
+      and r9700_rows["flux2-klein-4b-sdcpp"]["available"]
+      and r9700_rows["flux2-klein-4b-sdcpp"]["memory_gib"] == 10
+      and r9700_rows["flux2-klein-4b-sdcpp"]["ram_gib"] == 4
+      and r9700_rows["z-image-turbo-sdcpp"]["available"]
+      and r9700_rows["z-image-turbo-sdcpp"]["memory_gib"] == 11.5
+      and r9700_rows["z-image-turbo-sdcpp"]["ram_gib"] == 4,
+      repr({k: r9700_rows[k] for k in ("inkling-2-mini-llamacpp", "minimax-h3-sdcpp", "qwen4-35b-a3b-llamacpp", "flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp")}))
+
+# Unified APUs (e.g. Strix Point) remain gated by full peak_ram_gib.
+strix_point = {
+  "vendor": "amd", "family": "amd-strix-point", "gfx": "gfx1150", "render_node": "/dev/dri/renderD128",
+  "vram_gib": 0.5, "gtt_gib": 22.75, "unified": True, "memory_gib": 23.25, "max_memory_gib": 23.25, "sysfs": "",
+}
+strix_point_profile = {"platform": "x86", "ram_gib": 30.75, "ram_class": 32, "gpus": [strix_point]}
+strix_rows = {row["id"]: row for row in a.recipe_listing(real_catalog, strix_point_profile)}
+with patch.object(a, "free_memory", return_value=(21.0, 22.0)):
+  check("unified APU remains gated by full peak_ram_gib in fits, start_fit and recipe_listing",
+        not a.fits(inkling_262k, strix_point_profile, strix_point, runtime=vk_inkling_rt)[0]
+        and not a.fits(h3_vk_var, strix_point_profile, strix_point, runtime=vk_sdcpp_rt)[0]
+        and a.fits(inkling_131k, strix_point_profile, strix_point, runtime=vk_inkling_rt)[0]
+        and a.start_needs_gib(inkling_131k, strix_point, vk_inkling_rt) == 22
+        and a.start_fit(dict(r9700_manifest, gpu="amd-strix-point"), strix_point_profile) == (False, "Not enough memory")
+        and strix_rows["inkling-2-mini-llamacpp"]["context"] == 131072
+        and strix_rows["inkling-2-mini-llamacpp"]["ram_gib"] == 22
+        and strix_rows["inkling-2-mini-llamacpp"]["memory_kind"] == "ram"
+        and not strix_rows["minimax-h3-sdcpp"]["available"])
+
+# Discrete-only CUDA recipes (both standard and CPU-offload) keep peak_ram_gib as host-only RAM.
+rtx4090 = {
+  "vendor": "nvidia", "family": "nvidia-rtx4090", "render_node": "", "vram_gib": 24.0, "gtt_gib": 0,
+  "unified": False, "memory_gib": 24.0, "max_memory_gib": 24.0, "vram_class": 24,
+  "compute_cap": "8.9", "nvidia_index": "0", "nvidia_uuid": "GPU-4090", "sysfs": "",
+}
+rtx5090_lap = dict(rtx4090, family="nvidia-rtx5090-laptop", compute_cap="12.0", nvidia_uuid="GPU-5090L")
+cuda_offload_rt = real_catalog.runtimes["llamacpp-cuda-x86-keyfile"]
+cuda_sdcpp_rt = real_catalog.runtimes["sdcpp-cuda-x86"]
+cuda_basalt_rt = real_catalog.runtimes["basalt-cuda-x86"]
+cuda_llama_rt = real_catalog.runtimes["llamacpp-cuda-x86"]
+inkling_cuda_offload = real_catalog.recipes["inkling-2-mini-llamacpp-cuda-offload"]["variant"][0]
+qwen4_cuda_offload = real_catalog.recipes["qwen4-35b-a3b-llamacpp-cuda-offload"]["variant"][0]
+z_cuda_offload = next(v for v in real_catalog.recipes["z-image-turbo-sdcpp-cuda-x86"]["variant"] if v["peak_ram_gib"] >= v["peak_gpu_gib"])
+basalt_qwen4 = real_catalog.recipes["qwen4-35b-a3b-basalt-cuda-x86"]["variant"][0]
+inkling_cuda_std = real_catalog.recipes["inkling-2-mini-llamacpp-cuda"]["variant"][0]
+rtx4090_16g = {"platform": "x86", "ram_gib": 16.0, "ram_class": 16, "gpus": [rtx4090]}
+rtx4090_24g = {"platform": "x86", "ram_gib": 24.0, "ram_class": 32, "gpus": [rtx4090]}
+rtx5090_32g = {"platform": "x86", "ram_gib": 32.0, "ram_class": 32, "gpus": [rtx5090_lap]}
+rtx5090_48g = {"platform": "x86", "ram_gib": 48.0, "ram_class": 48, "gpus": [rtx5090_lap]}
+offload_manifest = {
+  "schema": 1, "recipe_id": "inkling-2-mini-llamacpp-cuda-offload", "runtime_id": "llamacpp-cuda-x86-keyfile",
+  "gpu": "nvidia-rtx4090", "variant": inkling_cuda_offload, "runtime": cuda_offload_rt,
+}
+with patch.object(a.platform, "machine", return_value="x86_64"):
+  check("discrete-only CUDA runtimes (including CPU-offload) still require full peak_ram_gib host RAM",
+        not a.runtime_supports_unified(cuda_offload_rt)
+        and not a.runtime_supports_unified(cuda_sdcpp_rt)
+        and not a.runtime_supports_unified(cuda_basalt_rt)
+        and a.start_needs_gib(inkling_cuda_offload, rtx4090, cuda_offload_rt) == 14
+        and a.start_needs_gib(qwen4_cuda_offload, rtx4090, cuda_offload_rt) == 18
+        and a.start_needs_gib(z_cuda_offload, rtx4090, cuda_sdcpp_rt) == 14
+        and a.start_needs_gib(basalt_qwen4, rtx5090_lap, cuda_basalt_rt) == 33
+        and a.start_needs_gib(inkling_cuda_std, rtx5090_lap, cuda_llama_rt) == 4
+        and not a.fits(inkling_cuda_offload, rtx4090_16g, rtx4090, runtime=cuda_offload_rt)[0]
+        and a.fits(inkling_cuda_offload, rtx4090_24g, rtx4090, runtime=cuda_offload_rt)[0]
+        and not a.fits(z_cuda_offload, rtx4090_16g, rtx4090, runtime=cuda_sdcpp_rt)[0]
+        and a.fits(z_cuda_offload, rtx4090_24g, rtx4090, runtime=cuda_sdcpp_rt)[0]
+        and not a.fits(basalt_qwen4, rtx5090_32g, rtx5090_lap, runtime=cuda_basalt_rt)[0]
+        and a.fits(basalt_qwen4, rtx5090_48g, rtx5090_lap, runtime=cuda_basalt_rt)[0]
+        and a.fits(inkling_cuda_std, dict(rtx5090_32g, ram_gib=16.0), rtx5090_lap, runtime=cuda_llama_rt)[0])
+with patch.object(a, "free_memory", return_value=(10.0, 20.0)):
+  check("discrete-only CUDA offload rejects start when free host RAM is below peak_ram_gib",
+        not a._has_headroom(inkling_cuda_offload, 10.0, 20.0, 0.0, rtx4090, cuda_offload_rt)
+        and a.start_fit(offload_manifest, rtx4090_24g) == (False, "Not enough memory"))
+with patch.object(a, "free_memory", return_value=(14.0, 20.0)):
+  check("discrete-only CUDA offload admits start once free host RAM covers full peak_ram_gib",
+        a.start_fit(offload_manifest, rtx4090_24g) == (True, ""))
+
+# Discrete GPU with GTT spill (peak_gpu_gib > vram_gib when memory_gib permits) charges spill to host RAM.
+spill_gpu = dict(r9700, vram_gib=16.0, memory_gib=24.0, max_memory_gib=24.0)
+check("discrete GPU GTT spill beyond dedicated vram_gib is charged to host RAM",
+      a.variant_ram_gib(h3_vk_var, spill_gpu, vk_sdcpp_rt) == 9.0
+      and not a.fits(h3_vk_var, {"platform": "x86", "ram_gib": 15.0, "ram_class": 16, "gpus": [spill_gpu]}, spill_gpu, runtime=vk_sdcpp_rt)[0]
+      and a.fits(h3_vk_var, {"platform": "x86", "ram_gib": 18.0, "ram_class": 32, "gpus": [spill_gpu]}, spill_gpu, runtime=vk_sdcpp_rt)[0]
+      and not a._has_headroom(h3_vk_var, 8.5, 24.0, 0.0, spill_gpu, vk_sdcpp_rt)
+      and a._has_headroom(h3_vk_var, 9.5, 24.0, 0.0, spill_gpu, vk_sdcpp_rt))
+
+# Existing/partial manifests on disk without newly added fields work gracefully in start_fit and check_headroom.
+partial_manifest = {"gpu": "amd-gfx1201", "runtime_id": "llamacpp-inkling2", "variant": inkling_131k}
+minimal_manifest = {"gpu": "amd-gfx1201", "variant": inkling_131k}
+with patch.object(a, "free_memory", return_value=(21.0, 29.9)):
+  check("existing and partial manifests work gracefully in start_fit",
+        a.start_fit(r9700_manifest, r9700_profile) == (True, "")
+        and a.start_fit(partial_manifest, r9700_profile, real_catalog) == (True, "")
+        and a.start_fit(partial_manifest, r9700_profile) == (False, "Not enough memory")
+        and a.start_fit(minimal_manifest, r9700_profile) == (False, "Not enough memory"))
+
+# Multilingual CUDA voice runtimes explicitly list nvidia-rtx4090 alongside nvidia-gb10, so they
+# must not deduct peak_gpu_gib from peak_ram_gib on a discrete RTX 4090.
+voice_cuda_rt = real_catalog.runtimes["voice-multilingual-cuda"]
+voice_cjk_cuda_rt = real_catalog.runtimes["voice-multilingual-cjk-cuda"]
+voice_rec_cuda_rt = real_catalog.runtimes["voice-multilingual-cuda-recognition"]
+sv_voice_var = real_catalog.recipes["kb-whisper-small-sv-cuda-voice"]["variant"][0]
+ko_rec_var = real_catalog.recipes["whisper-turbo-ko-cuda-recognition"]["variant"][0]
+check("multilingual CUDA voice runtimes naming nvidia-rtx4090 keep full peak_ram_gib on RTX 4090",
+      a._runtime_has_explicit_discrete(voice_cuda_rt)
+      and a._runtime_has_explicit_discrete(voice_cjk_cuda_rt)
+      and a._runtime_has_explicit_discrete(voice_rec_cuda_rt)
+      and a.variant_ram_gib(sv_voice_var, rtx4090, voice_cuda_rt) == 6
+      and a.start_needs_gib(sv_voice_var, rtx4090, voice_cuda_rt) == 6
+      and a.variant_ram_gib(ko_rec_var, rtx4090, voice_rec_cuda_rt) == 4
+      and a.start_needs_gib(ko_rec_var, rtx4090, voice_rec_cuda_rt) == 4
+      and a.variant_ram_gib({"peak_ram_gib": 6, "peak_gpu_gib": 4}, rtx4090, voice_cjk_cuda_rt) == 6
+      and not a._has_headroom(sv_voice_var, 3.0, 20.0, 0.0, rtx4090, voice_cuda_rt)
+      and a._has_headroom(sv_voice_var, 6.0, 20.0, 0.0, rtx4090, voice_cuda_rt)
+      and not a._has_headroom(ko_rec_var, 2.0, 20.0, 0.0, rtx4090, voice_rec_cuda_rt)
+      and a._has_headroom(ko_rec_var, 4.0, 20.0, 0.0, rtx4090, voice_rec_cuda_rt))
+
+# Equal peak_ram_gib == peak_gpu_gib variants deducted on a discrete GPU keep a positive host-RAM
+# floor (1 GiB, capped at peak_ram_gib), keeping headroom, reclaim, make_room and listing RAM > 0.
+sa3_vk_cat_rt = real_catalog.runtimes["stable-audio-3-vulkan"]
+sa3_vk_cat_var = real_catalog.recipes["stable-audio-3-medium-vulkan"]["variant"][0]
+r9700_exp_rows = {row["id"]: row for row in a.recipe_listing(real_catalog, r9700_profile, experimental=True)}
+with patch.object(a, "free_memory", return_value=(21.0, 29.9)), \
+     patch.object(a, "reclaim_page_cache") as reclaim_eq_mock:
+  check("equal-peak deducted variants keep a positive host-RAM floor across headroom, reclaim and listing",
+        a.variant_ram_gib(qwen4_131k, r9700, vk_llama_rt) == 1
+        and a.variant_ram_gib(sa3_vk_cat_var, r9700, sa3_vk_cat_rt) == 1
+        and a.variant_ram_gib({"peak_ram_gib": 0.5, "peak_gpu_gib": 0.5}, r9700, vk_llama_rt) == 0.5
+        and not a._has_headroom(qwen4_131k, 0.5, 29.9, 0.0, r9700, vk_llama_rt)
+        and a._has_headroom(qwen4_131k, 1.0, 29.9, 0.0, r9700, vk_llama_rt)
+        and a.check_headroom(qwen4_131k, r9700, vk_llama_rt) == (21.0, 29.9)
+        and reclaim_eq_mock.call_args.args == (1.0,)
+        and r9700_exp_rows["stable-audio-3-medium-vulkan"]["available"]
+        and r9700_exp_rows["stable-audio-3-medium-vulkan"]["ram_gib"] == 1
+        and r9700_exp_rows["stable-audio-3-medium-vulkan"]["memory_gib"] == 4)
+with patch.object(a, "free_memory", return_value=(0.5, 29.9)), \
+     patch.object(a, "known_models", return_value=["ram_holder"]), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "active", "ControlGroup": "/ram_holder"}), \
+     patch.object(a, "load_model", return_value={"gpu": "amd-gfx1201", "variant": {"peak_gpu_gib": 0}}), \
+     patch.object(a, "held_bytes", return_value=2 * 2**30), \
+     patch.object(a, "drm_held_vram_bytes", return_value=0), \
+     patch.object(a, "stop_unit") as stop_eq_mock, \
+     patch.object(a, "evict_idle_weights"):
+  check("make_room still frees host RAM for equal-peak deducted variants when free host RAM is below floor",
+        a.make_room(qwen4_131k, r9700, r9700_profile, keep="qwen4-35b-a3b-llamacpp", runtime=vk_llama_rt)
+        and [c.args[0] for c in stop_eq_mock.call_args_list] == ["ram_holder"])
+
+# On a discrete GPU, pick_variant does not fall through from an explicit discrete variant to a
+# unified-measured variant at the same ctx, while discrete-only offload fallbacks stay eligible.
+r9700_10g = {"platform": "x86", "ram_gib": 10.0, "ram_class": 16, "gpus": [r9700]}
+vk_acestep_rt = real_catalog.runtimes["acestep"]
+rtx_12g = dict(rtx4090, vram_gib=12.0, memory_gib=12.0, max_memory_gib=12.0, vram_class=12)
+rtx_16g_bw = dict(rtx5090_lap, vram_gib=16.0, memory_gib=16.0, max_memory_gib=16.0, vram_class=16)
+check("pick_variant on a discrete GPU does not fall through to unified variants when a discrete variant exists at the same ctx",
+      a.pick_variant(real_catalog.recipes["flux2-klein-4b-sdcpp"], r9700_10g, r9700, runtime=vk_sdcpp_rt)[0] is None
+      and a.pick_variant(real_catalog.recipes["z-image-turbo-sdcpp"], r9700_10g, r9700, runtime=vk_sdcpp_rt)[0] is None
+      and a.pick_variant(real_catalog.recipes["ace-step-1.5-turbo-acestep"], r9700_10g, r9700, runtime=vk_acestep_rt)[0] is None
+      and a.pick_variant(real_catalog.recipes["z-image-turbo-sdcpp-cuda-x86"],
+                         {"platform": "x86", "ram_gib": 24.0, "ram_class": 32, "gpus": [rtx_12g]}, rtx_12g, runtime=cuda_sdcpp_rt)[0] == z_cuda_offload
+      and a.pick_variant(real_catalog.recipes["inkling-2-mini-basalt-cuda-x86"],
+                         {"platform": "x86", "ram_gib": 48.0, "ram_class": 48, "gpus": [rtx_16g_bw]}, rtx_16g_bw, runtime=cuda_basalt_rt)[0]["peak_gpu_gib"] == 14.5)
+
+# status_record() and model_record() forward catalog to start_fit() so partial manifests without
+# embedded runtime.gpus still resolve their runtime and report fits accurately.
+partial_disk_manifest = {
+  "schema": 1, "recipe_id": "inkling-2-mini-llamacpp", "runtime_id": "llamacpp-inkling2",
+  "gpu": "amd-gfx1201", "variant": inkling_131k, "recipe": inkling_recipe,
+  "runtime": {}, "image": vk_inkling_rt["image"], "files": [], "roles": {"model": "m.gguf"}, "fileset": "a" * 16,
+}
+with patch.object(a, "free_memory", return_value=(21.0, 29.9)), \
+     patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}), \
+     patch.object(a, "known_models", return_value=["inkling-2-mini-llamacpp"]), \
+     patch.object(a, "installing_models", return_value=[]), \
+     patch.object(a, "load_model", return_value=partial_disk_manifest), \
+     patch.object(a, "updating", return_value=False):
+  mr_row = a.model_record("inkling-2-mini-llamacpp", partial_disk_manifest, r9700_profile, catalog=real_catalog)
+  sr = a.status_record(real_catalog, r9700_profile)
+check("model_record and status_record forward catalog to start_fit for partial manifests",
+      mr_row["fits"] is True
+      and sr["models"]["inkling-2-mini-llamacpp"]["fits"] is True,
+      repr((mr_row["fits"], sr["models"]["inkling-2-mini-llamacpp"]["fits"])))
 
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
