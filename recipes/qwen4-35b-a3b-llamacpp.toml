@@ -11,6 +11,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "intel-arc-b390"
 measured = "measurements/qwen4-35b-a3b-llamacpp-arc-b390.toml"
 
+[[hardware]]
+gpu = "amd-strix-point"
+measured = "measurements/qwen4-35b-a3b-llamacpp-strix-point.toml"
+
 # Unsloth's Dynamic v3.1 UD-IQ3_S build of Qwen4-35B-A3B (17.03 GiB main weights with embedded
 # Q4_K multi-token-prediction head + 10.73 GiB IQ4_NL Engram n-gram table) and the BF16 vision
 # projector (861 MiB). With --lazy-mode on, the Engram table stays lazily mapped from disk

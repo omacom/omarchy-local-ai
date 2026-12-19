@@ -1,0 +1,49 @@
+recipe = "qwen4-35b-a3b-llamacpp"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:a863f5bd4849cf86ed6d0488970d82ff61e4b40d19c20f5abd2c3cca2db28045"
+ctx = 262144
+load_seconds = 10.4
+fileset = "25b3650c783b1920"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-point"
+# The 48 GB setup was classified as 64 GB. The timing run saw 93.6 GiB.
+ram_class = 64
+system = "Framework Laptop 13 (AMD Ryzen AI 300 Series)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen AI 9 HX 370 w/ Radeon 890M"
+
+[memory]
+observed_at_load_gib = 23.9
+min_available_during_bench_gib = 57.8
+total_gib = 93.6
+
+[short]
+prompt_tokens = 52
+completion_tokens = 493
+ttft_s = 0.51
+prefill_tok_s = 102.1
+decode_tok_s = 30.6
+total_s = 16.57
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 96.06
+prefill_tok_s = 330.2
+decode_tok_s = 25.2
+total_s = 116.36
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 6.56
+prefill_tok_s = 353.3
+decode_tok_s = 124.1
+total_s = 10.68
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
