@@ -756,12 +756,33 @@ def machine_profile():
   return profile
 
 
+def _gpu_device_id(gpu):
+  """Stable per-card identifier for a discrete GPU, for distinguishing cards of the same family."""
+  return gpu.get("nvidia_uuid") or gpu.get("pdev") or gpu.get("render_node") or gpu.get("nvidia_index")
+
+
+def _gpu_selector(profile, gpu):
+  """The `--gpu` argument that re-selects `gpu` on `profile`: its family when unique, else its device id."""
+  family = gpu.get("family")
+  if sum(1 for card in profile.get("gpus", []) if card.get("family") == family) > 1:
+    return _gpu_device_id(gpu) or family
+  return family
+
+
+def _manifest_gpu(profile, manifest):
+  """Resolve the GPU recorded in `manifest`, honoring `gpu_device` when identical-family cards exist."""
+  target = manifest.get("gpu_device") or manifest.get("gpu")
+  return choose_gpu(profile, target) if target else choose_gpu(profile)
+
+
 def choose_gpu(profile, family=None):
   if family == "cpu":
     return cpu_device(profile)
   gpus = profile["gpus"]
   if family:
     matches = [gpu for gpu in gpus if gpu["family"] == family]
+    if not matches:
+      matches = [gpu for gpu in gpus if family in (gpu.get("nvidia_uuid"), gpu.get("pdev"), gpu.get("render_node"), gpu.get("nvidia_index"))]
     if not matches:
       raise LocalError(f"No {family} GPU on this machine (found: {', '.join(g['family'] for g in gpus) or 'none'})")
     return max(matches, key=gpu_rank)
@@ -774,11 +795,39 @@ def choose_gpu(profile, family=None):
   return best
 
 
-def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
+def _pick_discrete_gpu(profile, recipe, candidates, ctx=None, room_cache=None):
+  """Choose among multiple compatible discrete GPUs that statically fit `recipe`:
+  prefer the highest-ranked card that fits a variant in its current VRAM room
+  (free VRAM plus VRAM held by local models), falling back to another compatible
+  discrete card when the primary card lacks room."""
+  if len(candidates) < 2:
+    return max(candidates, key=gpu_rank)
+  ranked = ordered_variants(recipe, candidates[0])
+  order = {id(v): len(ranked) - i for i, v in enumerate(ranked)}
+  allow_shorter = ctx is None
+  roomy = []
+  for gpu in candidates:
+    variant, _ = pick_variant(recipe, profile, gpu, ctx)
+    if variant is None:
+      continue
+    if variant["peak_gpu_gib"] <= 0:
+      chosen = variant
+    else:
+      room = _gpu_room_gib(gpu, room_cache)
+      chosen = _roomy_variant(recipe, variant, profile, gpu, room, allow_shorter=allow_shorter)
+    if chosen is not None:
+      roomy.append((order.get(id(chosen), 0), gpu_rank(gpu), gpu))
+  if roomy:
+    return max(roomy, key=lambda item: (item[0], item[1]))[2]
+  return max(candidates, key=gpu_rank)
+
+
+def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None, *, _room_cache=None):
   """The GPU a recipe runs on here: the one named, else the best of this machine's GPUs its
   runtime runs on that fits a variant (a pair machine still runs single-node recipes on its own
   GPU, a CPU runtime runs on CPU even without a supported GPU, and when none fits it falls back
-  to the highest-ranked matching GPU so the caller reports that shortfall)."""
+  to the highest-ranked matching GPU so the caller reports that shortfall). When multiple
+  compatible discrete GPUs statically fit, prefers one that has live VRAM room."""
   if family:
     return choose_gpu(profile, family)
   if runtime is not None:
@@ -800,7 +849,11 @@ def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
         except LocalError:
           pass
       if fitting:
-        return max(fitting, key=gpu_rank)
+        top = max(fitting, key=gpu_rank)
+        if discrete_gpu(top) and top.get("nodes", 1) == 1:
+          discrete_fitting = [gpu for gpu in fitting if discrete_gpu(gpu) and gpu.get("nodes", 1) == 1]
+          return _pick_discrete_gpu(profile, recipe, discrete_fitting, ctx, _room_cache)
+        return top
     return max(matches, key=gpu_rank)
   return choose_gpu(profile)
 
@@ -1817,15 +1870,25 @@ def local_held_vram_gib(gpu):
   return gib(held)
 
 
-def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
-  """The variant to set up on a discrete card that something besides local models shares, such
-  as the desktop it drives. Fit goes by the card's size, so the largest variant can fit a card
-  and never what the desktop leaves of it: a 15 GiB variant on a 16 GB card whose desktop holds
-  2. Stopping every local model wouldn't make that room, so use the largest variant the card
-  can give. An explicitly requested context can only use variants at that context."""
+def _gpu_room_key(gpu):
+  return (gpu.get("family"), gpu.get("nvidia_uuid"), gpu.get("nvidia_index"), gpu.get("pdev"), gpu.get("render_node"))
+
+
+def _gpu_room_gib(gpu, room_cache=None):
+  """VRAM a discrete card can give a local model: free VRAM plus what local models hold."""
+  key = _gpu_room_key(gpu)
+  if room_cache is not None and key in room_cache:
+    return room_cache[key]
+  room = free_memory(gpu)[1] + local_held_vram_gib(gpu)
+  if room_cache is not None:
+    room_cache[key] = room
+  return room
+
+
+def _roomy_variant(recipe, variant, profile, gpu, room, *, allow_shorter=False):
+  """The largest variant that fits `room` on discrete card `gpu`, or None when none fits."""
   if not discrete_gpu(gpu) or variant["peak_gpu_gib"] <= 0:
     return variant
-  room = free_memory(gpu)[1] + local_held_vram_gib(gpu)
   if variant["peak_gpu_gib"] <= room:
     return variant
   ctx = variant.get("ctx")
@@ -1835,7 +1898,18 @@ def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
     if (other is not variant and context_fits and 0 < other["peak_gpu_gib"] <= room
         and fits(other, profile, gpu)[0]):
       return other
-  return variant
+  return None
+
+
+def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
+  """The variant to set up on a discrete card that something besides local models shares, such
+  as the desktop it drives. Fit goes by the card's size, so the largest variant can fit a card
+  and never what the desktop leaves of it: a 15 GiB variant on a 16 GB card whose desktop holds
+  2. Stopping every local model wouldn't make that room, so use the largest variant the card
+  can give. An explicitly requested context can only use variants at that context."""
+  if not discrete_gpu(gpu) or variant["peak_gpu_gib"] <= 0:
+    return variant
+  return _roomy_variant(recipe, variant, profile, gpu, _gpu_room_gib(gpu), allow_shorter=allow_shorter) or variant
 
 
 def class_recipes(entry, field, language="en"):
@@ -1868,7 +1942,7 @@ def match_class(best, profile, gpu, field="recipes", language="en"):
   return match if class_recipes(match, field, language) else None
 
 
-def resolve_best(catalog, profile, gpu=None, ctx=None, field="recipes", language="en"):
+def resolve_best(catalog, profile, gpu=None, ctx=None, field="recipes", language="en", *, _room_cache=None):
   """The first fitting recipe of the class of `gpu`, or, with none named, of this machine's
   GPUs from the strongest down (a pair's class first, then discrete GPUs, then integrated ones),
   falling back to the CPU class when best.toml recommends one for `field`.
@@ -1883,7 +1957,15 @@ def resolve_best(catalog, profile, gpu=None, ctx=None, field="recipes", language
   failures = []
   for candidate in candidates:
     try:
-      return _resolve_class(catalog, profile, candidate, ctx, field, language)
+      rid, variant, skipped, selected = _resolve_class(catalog, profile, candidate, ctx, field, language)
+      if discrete_gpu(selected) and selected.get("nodes", 1) == 1:
+        recipe = catalog.recipes[rid]
+        placed = recipe_gpu(profile, recipe, runtime=catalog.runtimes.get(recipe.get("runtime")), ctx=ctx, _room_cache=_room_cache)
+        if placed != selected:
+          placed_variant, _ = compatibility(catalog, rid, profile, placed, ctx)
+          if placed_variant is not None:
+            return rid, placed_variant, skipped, placed
+      return rid, variant, skipped, selected
     except LocalError as error:
       failures.append((candidate, error))
   # The most telling failure: the first candidate that has a recommendation for this field (else any).
@@ -1954,6 +2036,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
   shown = {"experimental": experimental, "retired": retired}
   rows = []
   ranks = {}
+  room_cache = {}
   try:
     gpu = choose_gpu(profile)
   except LocalError as error:
@@ -1961,7 +2044,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
   best_ids = set()
   for field in BEST_FIELDS.values():
     try:
-      best_ids.add(resolve_best(catalog, profile, field=field)[0])
+      best_ids.add(resolve_best(catalog, profile, field=field, _room_cache=room_cache)[0])
     except LocalError:
       pass
   for rid in sorted(catalog.recipes):
@@ -1969,9 +2052,14 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     if any(recipe.get(flag) and not shown[flag] for flag in HIDDEN_FLAGS) and not recipe_installed(rid):
       continue
     runtime = catalog.runtimes.get(recipe.get("runtime"), {})
-    if gpu or runtime_is_cpu(runtime):
-      own = recipe_gpu(profile, recipe, runtime=runtime)
-      variant, reason = compatibility(catalog, rid, profile, own)
+    if gpu or profile["gpus"] or runtime_is_cpu(runtime):
+      try:
+        own = recipe_gpu(profile, recipe, runtime=runtime, _room_cache=room_cache)
+        variant, reason = compatibility(catalog, rid, profile, own)
+        if variant is not None and _gpu_room_key(own) in room_cache:
+          variant = _roomy_variant(recipe, variant, profile, own, room_cache[_gpu_room_key(own)], allow_shorter=True) or variant
+      except LocalError as error:
+        own, variant, reason = None, None, str(error)
     else:
       own, variant, reason = None, None, gpu_error
     review = load_review(catalog, runtime) if runtime.get("tier") == "third-party" else {}
@@ -3752,7 +3840,7 @@ def make_room(variant, gpu, profile, keep):
     cgroup = props["ControlGroup"]
     manifest = load_model(rid) or {}
     try:
-      model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+      model_gpu = _manifest_gpu(profile, manifest)
     except LocalError:
       model_gpu = {}
     need_ram_measure = ram_gap > 0 or peer_gap > 0 or (not discrete_vram and gpu_gap > 0)
@@ -4934,7 +5022,7 @@ def cmd_use(argv):
   if not args.for_voice:
     raise_gpu_memory(variant, gpu, args.detach)
   if args.detach:
-    return detach_use(rid, args, catalog.recipes[rid], measured_load, gpu=gpu, variant=variant)
+    return detach_use(rid, args, catalog.recipes[rid], measured_load, gpu=gpu, variant=variant, profile=profile)
   # A first setup shows in the panel from now on: waiting for the lock, then
   # downloading, then loading once activate() writes its pending row.
   fresh = load_model(rid) is None
@@ -4981,7 +5069,7 @@ def cmd_use(argv):
     raise
 
 
-def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
+def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None, profile=None):
   """Run the setup as a transient user unit, so it outlives the panel or
   terminal that asked for it; its output goes to the journal."""
   unit = install_unit(rid)
@@ -5009,7 +5097,7 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
   ctx = args.ctx or (variant.get("ctx") if variant and not for_voice else None)
   if ctx:
     command += ["--ctx", str(ctx)]
-  gpu_family = args.gpu or (gpu.get("family") if gpu and gpu.get("family") != "cpu" else None)
+  gpu_family = args.gpu or ((_gpu_selector(profile, gpu) if profile else gpu.get("family")) if gpu and gpu.get("family") != "cpu" else None)
   if gpu_family:
     command += ["--gpu", gpu_family]
   if args.seed:
@@ -5092,6 +5180,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     "runtime_id": recipe["runtime"],
     "profile": profile,
     "gpu": gpu["family"],
+    **({"gpu_device": _gpu_device_id(gpu)} if sum(1 for card in profile.get("gpus", []) if card.get("family") == gpu["family"]) > 1 and _gpu_device_id(gpu) else {}),
     "variant": variant,
     "recipe": recipe,
     "runtime": runtime,
@@ -5211,7 +5300,7 @@ def start_fit(manifest, profile):
   Rewritten with every start and stop, the moments free memory changes."""
   variant = manifest["variant"]
   try:
-    gpu = choose_gpu(profile, manifest.get("gpu"))
+    gpu = _manifest_gpu(profile, manifest)
   except LocalError as error:
     return False, error.short
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > gpu["memory_gib"]:
@@ -5245,12 +5334,12 @@ def add_clip_lengths(record, catalog, profile, pending=None):
   manifest_of = lambda rid: pending.get(rid) or load_model(rid)
   def gpu_of(manifest):
     try:
-      gpu = choose_gpu(profile, manifest.get("gpu"))
+      gpu = _manifest_gpu(profile, manifest)
     except LocalError:
       return None
     # A pair's entry is this machine's own GPU, with its memory per node: the same card.
     family = next((single for single, pair in PAIR_FAMILIES.items() if pair == gpu["family"]), gpu["family"])
-    return gpu, (family, gpu.get("render_node", ""), gpu.get("sysfs", ""))
+    return gpu, (family, gpu.get("render_node", ""), gpu.get("sysfs", ""), _gpu_device_id(gpu) or "")
   holding = {}
   for rid, model in record["models"].items():
     loaded = rid in pending or model["unit"] in ("active", "activating", "deactivating", "removing")
@@ -5271,8 +5360,9 @@ def add_clip_lengths(record, catalog, profile, pending=None):
       room = min(room, profile["ram_gib"] + _uma_vram_gib(gpu) - RESERVE_GIB - sum(peak_ram for _, _, peak_ram in others.values()))
     elif gpu.get("vendor") == "nvidia":
       _, gpu_free = free_memory(gpu)
+      device = gpu.get("nvidia_uuid") or gpu.get("nvidia_index")
       managed_used = sum(
-        gib(held_vram_bytes(cg))
+        gib(held_vram_bytes(cg, device=device))
         for mid, (other_card, _, _) in holding.items()
         if other_card == card and (cg := unit_props(mid, "ControlGroup").get("ControlGroup"))
       )
@@ -5310,7 +5400,7 @@ def model_record(rid, manifest, profile):
   if not error and unit == "failed":
     error = "Stopped unexpectedly"
   try:
-    model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+    model_gpu = _manifest_gpu(profile, manifest)
   except LocalError:
     model_gpu = {}
   memory_kind = "vram" if (discrete_gpu(model_gpu) and manifest["variant"]["peak_gpu_gib"] > 0) else "ram"
@@ -5364,7 +5454,7 @@ def pending_update(manifest, catalog, profile):
     runtime = catalog.runtimes.get((recipe or {}).get("runtime"))
     if not recipe or not runtime:
       return None
-    gpu = choose_gpu(profile, manifest["gpu"])
+    gpu = _manifest_gpu(profile, manifest)
     # The context it was set up with stays the user's choice.
     variant, _ = compatibility(catalog, rid, profile, gpu, manifest["variant"].get("ctx"))
     if variant is None:
@@ -5746,7 +5836,7 @@ def cmd_memory(argv):
     if props.get("ActiveState") in ("active", "activating", "reloading") and props.get("ControlGroup"):
       manifest = load_model(rid) or {}
       try:
-        gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+        gpu = _manifest_gpu(profile, manifest)
       except LocalError:
         gpu = {}
       if discrete_gpu(gpu):
@@ -5856,7 +5946,8 @@ def cmd_update(argv):
         was_running = unit_active(rid)
         default = _read(os.path.join(state_dir(), "last"))
         ctx = manifest["variant"].get("ctx")
-        code = cmd_use([rid, "--gpu", manifest["gpu"]] + (["--ctx", str(ctx)] if ctx else []))
+        gpu_arg = manifest.get("gpu_device") or manifest["gpu"]
+        code = cmd_use([rid, "--gpu", gpu_arg] + (["--ctx", str(ctx)] if ctx else []))
         if code == 0 and not was_running and unit_active(rid):
           code = cmd_stop([rid])
         # An update is upkeep: the agents' default stays the model the user last started.
@@ -6019,7 +6110,7 @@ def _start(args, catalog, profile):
       raise LocalError(f"{rid} is stopping")
   # Here too, not only at refresh: refresh may be what the old hooks failed to run.
   repair_unit_hooks()
-  gpu = choose_gpu(profile, manifest["gpu"])
+  gpu = _manifest_gpu(profile, manifest)
   # Shown as loading from the click on; the memory checks below take seconds.
   clear_error(rid)
   if voice_requested_ms is None:
@@ -6699,7 +6790,7 @@ def shared_listing(record, catalog, profile, dns):
     recipe = catalog.recipes.get(rid) or manifest.get("recipe") or {}
     runtime = catalog.runtimes.get(recipe.get("runtime")) or manifest.get("runtime")
     try:
-      gpu = recipe_gpu(profile, recipe, manifest.get("gpu"), runtime) if recipe else None
+      gpu = recipe_gpu(profile, recipe, manifest.get("gpu_device") or manifest.get("gpu"), runtime) if recipe else None
     except LocalError:
       gpu = None
     measured = load_measurement(catalog, recipe, profile, gpu).get("long", {}) if gpu and recipe else {}

@@ -3676,6 +3676,245 @@ voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
 
+# Two discrete GPUs: automatic placement falls back to a compatible discrete card with live VRAM room
+# when --gpu is omitted, while preserving explicit --gpu pinning and single-dGPU / iGPU policy.
+nv_4090 = {
+  "vendor": "nvidia", "family": "nvidia-rtx4090", "render_node": "", "vram_gib": 24.0, "gtt_gib": 0,
+  "unified": False, "memory_gib": 24.0, "max_memory_gib": 24.0, "vram_class": 24,
+  "compute_cap": "8.9", "nvidia_index": "0", "nvidia_uuid": "GPU-4090", "sysfs": "",
+}
+nv_3080ti = {
+  "vendor": "nvidia", "family": "nvidia-rtx3080-ti", "render_node": "", "vram_gib": 12.0, "gtt_gib": 0,
+  "unified": False, "memory_gib": 12.0, "max_memory_gib": 12.0, "vram_class": 12,
+  "compute_cap": "8.6", "nvidia_index": "1", "nvidia_uuid": "GPU-3080TI", "sysfs": "",
+}
+dual_nv_profile = {"platform": "x86", "ram_gib": 64.0, "ram_class": 64, "gpus": [nv_4090, nv_3080ti]}
+dual_nv_rt = dict(runtime, gpus=["nvidia-discrete"], compute_caps=["8.6", "8.9", "12.0+"], run={"devices": ["cdi-nvidia"]})
+dual_nv_music = {
+  "name": "Dual GPU Music", "kind": "music", "runtime": "cuda-x86",
+  "hardware": [{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}],
+  "artifacts": [artifact], "variant": [{"peak_ram_gib": 4, "peak_gpu_gib": 8}],
+}
+dual_nv_image = {
+  "name": "Dual GPU Image", "kind": "image", "runtime": "cuda-x86",
+  "hardware": [{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}],
+  "artifacts": [artifact],
+  "variant": [
+    {"peak_ram_gib": 4, "peak_gpu_gib": 15},
+    {"peak_ram_gib": 14, "peak_gpu_gib": 8, "args": ["--offload-to-cpu"]},
+  ],
+}
+dual_nv_text = {
+  "name": "Dual GPU Text", "kind": "text", "runtime": "cuda-x86",
+  "hardware": [{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}],
+  "artifacts": [artifact],
+  "variant": [
+    {"ctx": 131072, "peak_ram_gib": 4, "peak_gpu_gib": 11},
+    {"ctx": 65536, "peak_ram_gib": 4, "peak_gpu_gib": 8},
+  ],
+}
+dual_nv_huge = {
+  "name": "Dual GPU Huge", "kind": "image", "runtime": "cuda-x86",
+  "hardware": [{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}],
+  "artifacts": [artifact], "variant": [{"peak_ram_gib": 4, "peak_gpu_gib": 32}],
+}
+dual_nv_cat = SimpleNamespace(
+  root=str(shared),
+  recipes={
+    "dual-music": dual_nv_music,
+    "dual-image": dual_nv_image,
+    "dual-text": dual_nv_text,
+    "dual-huge": dual_nv_huge,
+  },
+  runtimes={"cuda-x86": dual_nv_rt},
+  best={"class": [{"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dual-text"], "images": ["dual-image"], "music": ["dual-music"]}]},
+)
+
+def dual_nv_free(vram_by_uuid):
+  return lambda g: (50.0, vram_by_uuid[g["nvidia_uuid"]])
+
+# 1. Primary (4090) has plenty of free VRAM -> picks primary.
+with (patch.object(a, "free_memory", side_effect=dual_nv_free({"GPU-4090": 20.0, "GPU-3080TI": 11.65})),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  rows_primary = {row["id"]: row for row in a.recipe_listing(dual_nv_cat, dual_nv_profile)}
+  check("two discrete NVIDIA cards pick the primary card when it has plenty of free VRAM",
+        a.recipe_gpu(dual_nv_profile, dual_nv_music, runtime=dual_nv_rt) == nv_4090
+        and a.recipe_gpu(dual_nv_profile, dual_nv_image, runtime=dual_nv_rt) == nv_4090
+        and a.resolve_best(dual_nv_cat, dual_nv_profile, field="music")[3] == nv_4090
+        and rows_primary["dual-music"]["available"] and rows_primary["dual-music"]["memory_gib"] == 8
+        and rows_primary["dual-image"]["available"] and rows_primary["dual-image"]["memory_gib"] == 15)
+
+# 2. Primary (4090) has 6 GiB free while secondary (3080 Ti) has 11.65 GiB free -> selects secondary
+#    for listing, resolve_best, detach, and cmd_use placement (including smaller variant).
+busy_primary_vram = {"GPU-4090": 6.0, "GPU-3080TI": 11.65}
+with (patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  rows_fallback = {row["id"]: row for row in a.recipe_listing(dual_nv_cat, dual_nv_profile)}
+  best_music_pick = a.resolve_best(dual_nv_cat, dual_nv_profile, field="music")
+  best_image_pick = a.resolve_best(dual_nv_cat, dual_nv_profile, field="images")
+  check("two discrete NVIDIA cards fall back to the secondary card when the primary lacks live VRAM room",
+        a.recipe_gpu(dual_nv_profile, dual_nv_music, runtime=dual_nv_rt) == nv_3080ti
+        and a.recipe_gpu(dual_nv_profile, dual_nv_image, runtime=dual_nv_rt) == nv_3080ti
+        and best_music_pick[0] == "dual-music" and best_music_pick[3] == nv_3080ti
+        and best_image_pick[0] == "dual-image" and best_image_pick[3] == nv_3080ti and best_image_pick[1]["peak_gpu_gib"] == 8
+        and rows_fallback["dual-music"]["available"] and rows_fallback["dual-music"]["memory_gib"] == 8
+        and rows_fallback["dual-image"]["available"] and rows_fallback["dual-image"]["memory_gib"] == 8,
+        repr((rows_fallback, best_music_pick, best_image_pick)))
+
+# Secondary card stepping down to a smaller variant to fit its own live VRAM room (9 GiB -> 8 GiB / 64K).
+with (patch.object(a, "free_memory", side_effect=dual_nv_free({"GPU-4090": 6.0, "GPU-3080TI": 9.0})),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  rows_smaller = {row["id"]: row for row in a.recipe_listing(dual_nv_cat, dual_nv_profile)}
+  check("fallback onto a secondary discrete card steps down to a fitting smaller variant in list and recipe_gpu",
+        a.recipe_gpu(dual_nv_profile, dual_nv_text, runtime=dual_nv_rt) == nv_3080ti
+        and rows_smaller["dual-text"]["available"]
+        and rows_smaller["dual-text"]["memory_gib"] == 8
+        and rows_smaller["dual-text"]["context"] == 65536,
+        repr(rows_smaller["dual-text"]))
+
+# Local model VRAM held on the primary card counts as reclaimable room, keeping placement on primary.
+with (patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", side_effect=lambda g: 16.0 if g["nvidia_uuid"] == "GPU-4090" else 0.0)):
+  check("VRAM held by local models on the primary card counts as room and keeps placement on primary",
+        a.recipe_gpu(dual_nv_profile, dual_nv_music, runtime=dual_nv_rt) == nv_4090)
+
+# End-to-end cmd_use without --gpu places onto the secondary card and activates it there.
+activated_gpus = []
+def record_activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_running=True):
+  activated_gpus.append((manifest["recipe_id"], manifest["gpu"], manifest["variant"]["peak_gpu_gib"], gpu["nvidia_uuid"], a.device_lines(runtime, gpu)))
+  manifest["observed"] = {"load_seconds": 1.0, "ram_used_gib": 4.0, "gpu_used_gib": manifest["variant"]["peak_gpu_gib"]}
+
+with (patch.object(a, "load_catalog", return_value=dual_nv_cat),
+      patch.object(a, "machine_profile", return_value=dual_nv_profile),
+      patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0),
+      patch.object(a, "reclaim_page_cache"),
+      patch.object(a, "preflight"),
+      patch.object(a, "build_artifacts", return_value=([], {"model": "model.gguf"})),
+      patch.object(a, "materialize", return_value="a" * 16),
+      patch.object(a, "ensure_image"),
+      patch.object(a, "ensure_key", return_value="test-key"),
+      patch.object(a, "unit_active", return_value=False),
+      patch.object(a, "activate", side_effect=record_activate),
+      patch.object(a, "refresh_list_cache"),
+      patch.object(a, "write_status"),
+      patch.object(a, "prune_filesets")):
+  use_rc = a.cmd_use(["dual-image"])
+  placed_manifest = a.load_model("dual-image")
+  Path(a.model_manifest_path("dual-image")).unlink(missing_ok=True)
+  check("cmd_use without --gpu places onto the fitting secondary discrete card and selects its fitting variant",
+        use_rc == 0
+        and activated_gpus == [("dual-image", "nvidia-rtx3080-ti", 8, "GPU-3080TI", ["AddDevice=nvidia.com/gpu=GPU-3080TI"])]
+        and placed_manifest is not None and placed_manifest["gpu"] == "nvidia-rtx3080-ti",
+        repr((activated_gpus, placed_manifest)))
+
+with (patch.object(a, "load_catalog", return_value=dual_nv_cat),
+      patch.object(a, "machine_profile", return_value=dual_nv_profile),
+      patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0),
+      patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=3)),
+      patch.object(a, "load_model", return_value=None),
+      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run):
+  a.cmd_use(["dual-image", "--detach"])
+  detach_argv = run.call_args.args[0]
+  a.clear_installing("dual-image")
+  check("cmd_use --detach without --gpu forwards the selected secondary discrete card",
+        detach_argv[-4:] == ["use", "dual-image", "--gpu", "nvidia-rtx3080-ti"], " ".join(detach_argv))
+
+# 3. Two discrete cards where neither fits -> reports unavailable with clear reason.
+check("two discrete cards where neither fits still report unavailable with a clear reason",
+      not rows_fallback["dual-huge"]["available"]
+      and "32 GiB" in rows_fallback["dual-huge"]["reason"]
+      and "24.0" in rows_fallback["dual-huge"]["reason"],
+      repr(rows_fallback["dual-huge"]))
+with (patch.object(a, "load_catalog", return_value=dual_nv_cat),
+      patch.object(a, "machine_profile", return_value=dual_nv_profile),
+      patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  raises("cmd_use fails cleanly when neither discrete card fits", lambda: a.cmd_use(["dual-huge"]), "32 GiB")
+
+# 4. Explicit --gpu pinned to the busy primary card does NOT fall back to the secondary card.
+with (patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  check("explicit --gpu pinned to the busy primary card never falls back to the secondary card",
+        a.recipe_gpu(dual_nv_profile, dual_nv_music, family="nvidia-rtx4090", runtime=dual_nv_rt) == nv_4090
+        and a.recipe_gpu(dual_nv_profile, dual_nv_music, family="GPU-4090", runtime=dual_nv_rt) == nv_4090
+        and a.resolve_best(dual_nv_cat, dual_nv_profile, gpu=nv_4090, field="music")[3] == nv_4090)
+
+written_units = []
+with (patch.object(a, "load_catalog", return_value=dual_nv_cat),
+      patch.object(a, "machine_profile", return_value=dual_nv_profile),
+      patch.object(a, "free_memory", side_effect=dual_nv_free(busy_primary_vram)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0),
+      patch.object(a, "preflight"),
+      patch.object(a, "build_artifacts", return_value=([], {"model": "model.gguf"})),
+      patch.object(a, "materialize", return_value="a" * 16),
+      patch.object(a, "ensure_image"),
+      patch.object(a, "ensure_key", return_value="test-key"),
+      patch.object(a, "unit_active", return_value=False),
+      patch.object(a, "write_unit_files", side_effect=lambda r, text: written_units.append(text)),
+      patch.object(a, "refresh_list_cache"),
+      patch.object(a, "write_status"),
+      patch.object(a, "prune_filesets"),
+      patch.object(a.time, "sleep")):
+  pinned_rc = a.cmd_use(["dual-music", "--gpu", "nvidia-rtx4090"])
+  pinned_manifest = a.load_model("dual-music")
+  Path(a.model_manifest_path("dual-music")).unlink(missing_ok=True)
+  check("cmd_use with explicit --gpu on the busy primary stays pinned to primary instead of falling back",
+        pinned_rc == 0
+        and pinned_manifest is not None and pinned_manifest["gpu"] == "nvidia-rtx4090"
+        and pinned_manifest.get("unchecked")
+        and "AddDevice=nvidia.com/gpu=GPU-4090" in written_units[-1],
+        repr((pinned_manifest, written_units[-1] if written_units else "")))
+
+# Identical-family discrete cards fall back to the free sibling and select it by device id.
+nv_4090_b = dict(nv_4090, nvidia_index="1", nvidia_uuid="GPU-4090-B")
+twin_nv_profile = {"platform": "x86", "ram_gib": 64.0, "ram_class": 64, "gpus": [nv_4090, nv_4090_b]}
+with (patch.object(a, "free_memory", side_effect=dual_nv_free({"GPU-4090": 6.0, "GPU-4090-B": 22.0})),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  picked_twin = a.recipe_gpu(twin_nv_profile, dual_nv_music, runtime=dual_nv_rt)
+  check("identical-family discrete cards fall back to the free sibling card and select it by device id",
+        picked_twin == nv_4090_b
+        and a._gpu_selector(twin_nv_profile, picked_twin) == "GPU-4090-B"
+        and a._manifest_gpu(twin_nv_profile, {"gpu": "nvidia-rtx4090", "gpu_device": "GPU-4090-B"}) == nv_4090_b)
+
+twin_video_cat = SimpleNamespace(recipes={
+  "twin-vid": {"kind": "video", "video": {"fps": 24, "reference_frames": 24, "gib_per_frame": 1.0 / 24, "max_seconds": 10}},
+})
+twin_record = {"models": {"twin-other": {"kind": "text", "unit": "active"}, "twin-vid": {"kind": "video", "unit": "active"}}}
+twin_manifests = {
+  "twin-other": {"gpu": "nvidia-rtx4090", "gpu_device": "GPU-4090", "variant": {"peak_gpu_gib": 18, "peak_ram_gib": 4}},
+  "twin-vid": {"gpu": "nvidia-rtx4090", "gpu_device": "GPU-4090-B", "variant": {"peak_gpu_gib": 16, "peak_ram_gib": 4}},
+}
+clip_vram_devices = []
+def twin_held_vram(cg, device=None):
+  clip_vram_devices.append((cg, device))
+  return (16 * 2**30) if (cg == "/twin-vid" and device == "GPU-4090-B") else (18 * 2**30 if cg == "/twin-other" and device == "GPU-4090" else 0)
+with (patch.object(a, "load_model", side_effect=twin_manifests.get),
+      patch.object(a, "free_memory", side_effect=dual_nv_free({"GPU-4090": 6.0, "GPU-4090-B": 8.0})),
+      patch.object(a, "unit_props", side_effect=lambda rid, *_: {"ControlGroup": f"/{rid}"}),
+      patch.object(a, "held_vram_bytes", side_effect=twin_held_vram)):
+  a.add_clip_lengths(twin_record, twin_video_cat, twin_nv_profile)
+check("add_clip_lengths isolates identical-family NVIDIA cards by UUID when computing video max_seconds",
+      twin_record["models"]["twin-vid"]["max_seconds"] == 9
+      and clip_vram_devices == [("/twin-vid", "GPU-4090-B")],
+      repr((twin_record["models"]["twin-vid"], clip_vram_devices)))
+
+# 5. Single discrete GPU + integrated GPU: busy discrete GPU does NOT silently downgrade to iGPU,
+#    and even two busy discrete GPUs beside an iGPU never silently downgrade to the iGPU.
+dual_amd_plus_igpu = {"platform": "x86", "ram_gib": 64, "ram_class": 64, "gpus": [
+  igpu_big_gtt,
+  dgpu_card,
+  dict(dgpu_card, family="amd-gfx1200", render_node="/dev/dri/renderD130", memory_gib=12.0, max_memory_gib=12.0),
+]}
+with (patch.object(a, "free_memory", side_effect=lambda g: (40.0, 6.0 if not g.get("unified") else 40.0)),
+      patch.object(a, "local_held_vram_gib", return_value=0.0)):
+  check("a single busy discrete GPU beside an integrated GPU does not downgrade to the iGPU",
+        a.recipe_gpu(dual_amd, small_img, runtime=amd_rt) == dgpu_card
+        and a.recipe_gpu(dual_amd, big_vid, runtime=amd_rt) == igpu_big_gtt)
+  check("two busy discrete GPUs beside an integrated GPU stay on discrete rather than downgrading to the iGPU",
+        a.recipe_gpu(dual_amd_plus_igpu, small_img, runtime=amd_rt) == dgpu_card)
+
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
 # Caddy's startup TLS cleaner tries to create $XDG_DATA_HOME/caddy/{instance.uuid,locks}.
