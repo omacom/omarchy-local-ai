@@ -1,0 +1,17 @@
+image = "ghcr.io/lorismaz/omarchy-local-ai/llamacpp-aurora@sha256:e58ba5441ea0081a5009e07a7a1e5000f0b82c50ee477a211d2fa499f356eefb"
+publisher = "lorismaz/omarchy-local-ai CI (images/llamacpp-aurora/Containerfile: ggml-org/llama.cpp v1.1.1, no patches; no Mesa, the host's AGX driver is mounted)"
+reviewer = "lorismaz"
+date = "2026-12-05"
+version = "llama.cpp v1.1.1, commit 1579b02545274244eb159d204218d8dfab37baf0, Vulkan backend, scratch rootfs built on Ubuntu 26.04 (published by .github/workflows/images.yml from lorismaz/omarchy-local-ai as llamacpp-aurora:v1.1.1-3)"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image built from https://github.com/omacom/omarchy-local-ai/tree/master/images/llamacpp-aurora"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp and ggml are MIT (the LICENSE at 1579b025 hashes as above); the image copies every LICENSE/COPYING/NOTICE from the source tree to /usr/share/licenses/llama.cpp",
+  "build: images/llamacpp-aurora/Containerfile at llama.cpp v1.1.1 (1579b025), the first release with Qwen4, on a base pinned by digest; only llama-server, its CPU backends, the Vulkan loader, libgomp, curl, static busybox and their exact shared libraries in a scratch rootfs; no Mesa, no ICD, no weights",
+  "behavior: loads the model, its Engram n-gram table (read on demand with --lazy-mode on) and the vision projector from the read-only /models path; --offline keeps it from fetching anything of its own accord; its only writable path is /tmp",
+  "acceptance (2026-12-05): on a 32 GB MacBook Pro M1 Pro (Omarchy, linux-aurora 7.3, aurora driver) with the host's ICD, AGX driver, its host libraries and /usr/share/drirc.d mounted read-only, lists Vulkan0: Apple M1 Pro (G13S C0) and serves Qwen4 35B-A3B UD-Q3_K_XL with its vision projector on it through omarchy-local-ai use; read-only root, CapEff 0, NoNewPrivs 1",
+  "acceptance (2026-12-05): outbound connections from the container fail (curl exit 6)",
+  "acceptance (2026-12-05): rejects requests without the key or with a wrong key (401) and serves them with it (200) on /v1/models; /health is open by design (200)",
+  "acceptance (2026-12-05): describes a 1024x1024 image in 13 s; stops on SIGTERM in 0.7 s and leaves no container behind",
+]
