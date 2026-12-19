@@ -53,6 +53,8 @@ jobs:
             [voice-lite-kokoro-cuda]=ubuntu-latest
             [llamacpp]=ubuntu-latest [llamacpp-inkling2]=ubuntu-latest [gufo]=ubuntu-latest [gufo-ds41]=ubuntu-latest [sdcpp]=ubuntu-latest [acestep]=ubuntu-latest [stable-audio-3-vulkan]=ubuntu-latest
             [stable-audio-3]="ubuntu-latest ubuntu-24.04-arm"
+            # arm64, but built on x86 where the Snapdragon toolchain runs natively; its arm64 stages run under qemu.
+            [llamacpp-hexagon]=ubuntu-latest
             [voice-lite]="ubuntu-latest ubuntu-24.04-arm"
             [voice-cuda]="ubuntu-latest ubuntu-24.04-arm" [voice-rocm]=ubuntu-latest
             [voice-danish-cpu]="ubuntu-latest ubuntu-24.04-arm"
@@ -73,6 +75,7 @@ jobs:
             [basalt-cuda-x86]="basalt --version && command -v basalt-serve basalt-ready && /opt/basalt/.venv/bin/python -c 'import numpy, jinja2, regex, yaml, PIL, pypdf, psutil' && ! ldd /opt/basalt/bin/basalt /opt/basalt/bin/basalt-vision | grep 'not found' | grep -qv 'libcuda\.so\.1'"
             [sdcpp-cuda]="command -v sd-server" [acestep-cuda]="command -v ace-server" [stable-audio-3-cuda]="command -v sa3-server" [llamacpp-cuda]="llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\.so\.1'" [tensorfold]="command -v tensorfold-native"
             [tensorfold-dsv41]="command -v tensorfold-native" [tensorfold-glm53]="command -v tensorfold-native"
+            [llamacpp-hexagon]="test \"\$(uname -m)\" = aarch64 && llama-server --version && ls /usr/local/lib/libggml-htp-v73.so /usr/local/lib/libcdsprpc.so /usr/local/lib/libcdsprpc.so.1 /usr/local/lib/libcdsp_default_listener.so >/dev/null && ! ldd /usr/local/bin/llama-server /usr/local/lib/libggml-hexagon.so /usr/local/lib/libcdsprpc.so.1 | grep -q 'not found'"
             [tensorfold-nemotron-bolt]="command -v tensorfold-native" [tensorfold-inkling2]="command -v tensorfold-native" [tensorfold-inkling2-small]="command -v tensorfold-native && ! ldd /opt/tensorfold/native/bin/tensorfold-native /opt/cuda/lib/libcublasLt.so.13 /opt/cuda/nccl/libnccl.so.2 /opt/tensorfold/native/lib/libtfgrammar.so /opt/tensorfold/native/lib/libturbojpeg.so.0 /opt/tensorfold/native/lib/libwebpdecoder.so.3 | grep 'not found' | grep -qv 'libcuda\.so\.1'" [llamacpp-hy4]="command -v llama-server" [inkling2-exl3]="command -v serve && python3 -c 'import exllamav3, fastapi, transformers'"
           )
           all=$(printf '%s\n' "$(ls images)" voice-lite-kokoro-cuda)
@@ -163,6 +166,15 @@ jobs:
       - name: Install podman
         run: command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
 
+      # The NPU image is arm64 built on x86: its arm64 stages and its check run under qemu.
+      # qemu-user-binfmt registers the static qemu (it provides qemu-user-static since Ubuntu
+      # 26.04); podman's build containers need it opened at registration, the F flag.
+      - name: Install qemu
+        if: matrix.name == 'llamacpp-hexagon'
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user-binfmt
+          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+
       # A pull request controls the Containerfile, so what it says reaches the shell only through
       # environment variables, and the version only once it is a plain tag.
       - name: Name the image
@@ -202,7 +214,10 @@ jobs:
           fi
           context="images/$directory"
           case $NAME in voice-cuda|voice-rocm|voice-danish-cpu) context=images ;; esac
-          podman build --pull --format docker "${target[@]}" -t "$TAG" -f "images/$directory/Containerfile" \
+          # The NPU image targets arm64 from an x86 runner; its toolchain stage names amd64 itself.
+          platform=()
+          [[ $NAME == llamacpp-hexagon ]] && platform=(--platform linux/arm64)
+          podman build --pull --format docker "${platform[@]}" "${target[@]}" -t "$TAG" -f "images/$directory/Containerfile" \
             --label org.opencontainers.image.source="$SOURCE" \
             --label org.opencontainers.image.revision="$REVISION" "$context"
 
