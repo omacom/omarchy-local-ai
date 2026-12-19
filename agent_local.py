@@ -3854,6 +3854,46 @@ def admit_voice_variant(recipe, variant, profile, gpu, ctx):
     return ready, check_headroom(ready, gpu)
 
 
+def admit_fresh_variant(recipe, variant, profile, gpu, ctx=None, for_voice=False):
+  """Check fresh setup headroom, then try variants with lower RAM or GPU needs."""
+  try:
+    check_headroom(variant, gpu)
+    return variant
+  except LocalError as error:
+    if not error.short.startswith(NOT_ENOUGH_MEMORY):
+      raise
+    available, gpu_free = free_memory(gpu)
+    uma_free = _uma_vram_free_gib(gpu)
+    # As at selection time, ordinary use keeps room that local models can free.
+    if (not for_voice and discrete_gpu(gpu) and gpu_free < variant["peak_gpu_gib"]
+        and _has_headroom(variant, available, gpu_free + local_held_vram_gib(gpu), uma_free)):
+      raise
+    for candidate in ordered_variants(recipe, gpu):
+      if (candidate["peak_ram_gib"] >= variant["peak_ram_gib"]
+          and candidate["peak_gpu_gib"] >= variant["peak_gpu_gib"]):
+        continue
+      if not for_voice:
+        if candidate.get("ctx") != variant.get("ctx"):
+          continue
+      elif ctx and candidate.get("ctx") != ctx:
+        continue
+      if not fits(candidate, profile, gpu)[0]:
+        continue
+      if candidate["peak_gpu_gib"] > 0 and candidate["peak_gpu_gib"] > gpu["memory_gib"]:
+        continue
+      if not _has_headroom(candidate, available, gpu_free, uma_free):
+        continue
+      try:
+        check_headroom(candidate, gpu)
+        return candidate
+      except LocalError as candidate_error:
+        if not candidate_error.short.startswith(NOT_ENOUGH_MEMORY):
+          break
+        available, gpu_free = free_memory(gpu)
+        uma_free = _uma_vram_free_gib(gpu)
+    raise error
+
+
 # ---------------------------------------------------------------- ranks on two machines
 #
 # A paired recipe's file set is materialized here as any other, then copied to the peer over the
@@ -5102,43 +5142,54 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     "measured_load_seconds": measured_load,
   }
+  if runtime.get("pair"):
+    pair_setup(rid, manifest, runtime, profile["pair"])
+  # Re-evaluate headroom after the download or keep the setup stopped for later.
+  admission_error = None
+  if not unit_active(rid) and load_model(rid) is None:
+    try:
+      admitted = admit_fresh_variant(
+        recipe, variant, profile, gpu, ctx=getattr(args, "ctx", None), for_voice=for_voice)
+    except LocalError as error:
+      admission_error = error
+    else:
+      if admitted != variant:
+        mem = (f"{admitted['peak_ram_gib']:g} GiB RAM and {admitted['peak_gpu_gib']:g} GiB GPU"
+               if admitted["peak_gpu_gib"] > 0 else f"{admitted['peak_ram_gib']:g} GiB RAM")
+        ctx_note = f", context {admitted['ctx']}" if admitted.get("ctx") and admitted.get("ctx") != variant.get("ctx") else ""
+        say(f"Free memory dropped during setup; starting the setup sized for {mem}{ctx_note}")
+        variant = admitted
+        manifest["variant"] = variant
   if variant != compatibility(catalog, rid, profile, gpu, variant.get("ctx"))[0]:
     # Set up for the room the card had: kept, so the larger variant isn't offered as an update.
     manifest["variant_for_room"] = True
-  if runtime.get("pair"):
-    pair_setup(rid, manifest, runtime, profile["pair"])
   _, _, _, skipped = server_invocation(runtime, recipe, variant, roles, rid)
   if skipped:
     say(f"Note: runtime {recipe['runtime']} takes no {', '.join(skipped)} default; clients choose their own")
-  # Downloaded is installed: when other models hold the memory it needs,
-  # the setup is kept, stopped, and starts later from the panel's play.
-  if not unit_active(rid) and load_model(rid) is None:
-    try:
-      check_headroom(variant, gpu)
-    except LocalError as error:
-      if for_voice:
-        require_idle_voice_unit(rid)
-      write_unit_files(rid, render_container(rid, recipe, runtime, variant, roles, gpu, fileset))
-      write_pair_setup(manifest)
-      clear_error(rid)
-      # Its first start runs the checks activate() would have.
-      manifest["unchecked"] = True
-      path = save_model(manifest, started=False)
-      clear_installing(rid)
-      prune_filesets(rid, fileset)
-      refresh_list_cache(catalog, profile)
-      write_status(catalog, profile)
-      say("")
-      say(f"Installed {rid}, but it can't start now: {error}")
-      if error.short == REBOOT_FOR_GPU_MEMORY:
-        first = "Reboot, then press"
-      elif error.short.startswith(NOT_ENOUGH_MEMORY):
-        first = "Stop another model, then press"
-      else:
-        first = "Then press"
-      say(f"{first} play in the local models panel or run: omarchy models start {rid}")
-      say(f"Manifest: {path}")
-      return 0
+  if admission_error is not None:
+    if for_voice:
+      require_idle_voice_unit(rid)
+    write_unit_files(rid, render_container(rid, recipe, runtime, variant, roles, gpu, fileset))
+    write_pair_setup(manifest)
+    clear_error(rid)
+    # Its first start runs the checks activate() would have.
+    manifest["unchecked"] = True
+    path = save_model(manifest, started=False)
+    clear_installing(rid)
+    prune_filesets(rid, fileset)
+    refresh_list_cache(catalog, profile)
+    write_status(catalog, profile)
+    say("")
+    say(f"Installed {rid}, but it can't start now: {admission_error}")
+    if admission_error.short == REBOOT_FOR_GPU_MEMORY:
+      first = "Reboot, then press"
+    elif admission_error.short.startswith(NOT_ENOUGH_MEMORY):
+      first = "Stop another model, then press"
+    else:
+      first = "Then press"
+    say(f"{first} play in the local models panel or run: omarchy models start {rid}")
+    say(f"Manifest: {path}")
+    return 0
   activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_running=not for_voice)
   path = save_model(manifest, keep_default=for_voice)
   clear_installing(rid)

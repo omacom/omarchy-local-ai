@@ -3676,6 +3676,167 @@ voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
 
+# Fresh setups re-evaluate smaller variants when free memory drops during the download (#265).
+drop_gpu = {
+  "vendor": "amd", "family": "amd-gfx1200", "unified": False,
+  "vram_gib": 16.0, "memory_gib": 16.0, "max_memory_gib": 16.0, "vram_class": 16,
+  "render_node": "/dev/dri/renderD128",
+}
+drop_profile = {"platform": "x86", "ram_class": 64, "ram_gib": 64.0, "gpus": [drop_gpu]}
+drop_v15 = {"ctx": 65536, "peak_ram_gib": 4, "peak_gpu_gib": 15, "args": ["--slots", "4"]}
+drop_v12 = {"ctx": 65536, "peak_ram_gib": 4, "peak_gpu_gib": 12, "args": ["--slots", "1"]}
+drop_v32k = {"ctx": 32768, "peak_ram_gib": 4, "peak_gpu_gib": 12, "args": ["--slots", "1"]}
+drop_same_ctx_recipe = dict(recipe, variant=[drop_v15, drop_v12])
+drop_diff_ctx_recipe = dict(recipe, variant=[drop_v15, drop_v32k])
+drop_catalog = SimpleNamespace(
+  root=img_catalog.root,
+  runtimes={"server": runtime},
+  recipes={"drop-same": drop_same_ctx_recipe, "drop-diff": drop_diff_ctx_recipe},
+  best={"class": []},
+)
+
+def run_fresh_drop(use_argv, target_rid, after_vram, before_vram=15.5, held_vram=0.0):
+  for path in (a.model_manifest_path(target_rid), a.installing_path(target_rid),
+               a.quadlet_path(target_rid), a.error_path(target_rid)):
+    if os.path.exists(path):
+      os.unlink(path)
+  vram_now = [before_vram]
+  written_units = []
+  def fake_materialize(rid_arg, files_arg, roles_arg, seed_arg, progress_arg, cancel=None):
+    vram_now[0] = after_vram
+    return "d" * 16
+  with a.contextlib.ExitStack() as stack:
+    for target, kwargs in (
+      ("load_catalog", {"return_value": drop_catalog}),
+      ("machine_profile", {"return_value": drop_profile}),
+      ("preflight", {}),
+      ("build_artifacts", {"return_value": ([], {"model": "model.gguf"})}),
+      ("ensure_key", {"return_value": "test-key"}),
+      ("unit_active", {"return_value": False}),
+      ("unit_props", {"return_value": {"ActiveState": "inactive"}}),
+      ("local_held_vram_gib", {"return_value": held_vram}),
+      ("free_memory", {"side_effect": lambda g: (40.0, vram_now[0])}),
+      ("reclaim_page_cache", {}),
+      ("evict_idle_weights", {}),
+      ("write_unit_files", {"side_effect": lambda r, text: written_units.append(text)}),
+      ("post_start_checks", {}),
+      ("warm_up", {}),
+      ("systemctl", {"return_value": SimpleNamespace(returncode=0, stdout="", stderr="")}),
+      ("refresh_list_cache", {}),
+      ("write_status", {}),
+      ("prune_filesets", {}),
+      ("top_memory_users", {"return_value": "desktop (3 GiB)"}),
+    ):
+      stack.enter_context(patch.object(a, target, **kwargs))
+    mat_mock = stack.enter_context(patch.object(a, "materialize", side_effect=fake_materialize))
+    img_mock = stack.enter_context(patch.object(a, "ensure_image"))
+    start_mock = stack.enter_context(patch.object(a, "start_unit", return_value=1.0))
+    stack.enter_context(patch.object(a.time, "sleep"))
+    rc = a.cmd_use(use_argv)
+  return rc, a.load_model(target_rid), written_units, mat_mock.call_count, img_mock.call_count, start_mock.call_count
+
+rc, saved_held, units, mat_n, img_n, start_n = run_fresh_drop(
+  ["drop-same"], "drop-same", after_vram=12.0, before_vram=12.0, held_vram=4.0)
+check("fresh use saves the larger setup stopped when another model holds the missing VRAM",
+      rc == 0 and start_n == 0 and mat_n == 1 and img_n == 1
+      and saved_held["variant"] == drop_v15 and saved_held.get("unchecked") is True
+      and not saved_held.get("variant_for_room") and units and '"--slots" "4"' in units[-1],
+      f"rc={rc} start_n={start_n} manifest={saved_held and saved_held['variant']}")
+
+rc, saved_shared_drop, _, _, _, start_n = run_fresh_drop(
+  ["drop-same"], "drop-same", after_vram=12.0, before_vram=13.0, held_vram=2.0)
+check("fresh use still falls back when stopping other models would no longer make enough room",
+      rc == 0 and start_n == 1 and saved_shared_drop["variant"] == drop_v12
+      and saved_shared_drop.get("variant_for_room") is True)
+
+# 1. Reported 15.5 -> 13 GiB fixture on ordinary fresh `use`: falls back to 12 GiB same-context variant and starts it.
+rc, saved_drop, units, mat_n, img_n, start_n = run_fresh_drop(["drop-same"], "drop-same", after_vram=13.0)
+check("fresh use falls back to fitting same-context variant when VRAM drops 15.5 -> 13 GiB during download",
+      rc == 0 and start_n == 1 and mat_n == 1 and img_n == 1
+      and saved_drop is not None and saved_drop["variant"] == drop_v12
+      and not saved_drop.get("unchecked") and saved_drop.get("variant_for_room") is True
+      and units and '"--slots" "1"' in units[-1] and '"--slots" "4"' not in units[-1] and '"--ctx" "65536"' in units[-1],
+      f"rc={rc} start_n={start_n} mat_n={mat_n} img_n={img_n} manifest={saved_drop and {k: saved_drop.get(k) for k in ('variant', 'unchecked', 'variant_for_room')}}")
+check("fresh fallback manifest with variant_for_room does not offer the larger variant as an update",
+      a.pending_update(saved_drop, drop_catalog, drop_profile) is None)
+
+# 2. Normal high-memory path: VRAM stays 15.5 GiB -> keeps and starts the 15 GiB variant.
+rc, saved_high, units, mat_n, img_n, start_n = run_fresh_drop(["drop-same"], "drop-same", after_vram=15.5)
+check("fresh use keeps and starts the larger variant when free VRAM stays high",
+      rc == 0 and start_n == 1 and mat_n == 1 and img_n == 1
+      and saved_high["variant"] == drop_v15
+      and not saved_high.get("unchecked") and not saved_high.get("variant_for_room")
+      and units and '"--slots" "4"' in units[-1])
+
+# 3. Reported 15.5 -> 13 GiB fixture through Voice (`use --for-voice`): starts 12 GiB variant and keeps default model.
+a.write_atomic(os.path.join(a.state_dir(), "last"), "existing-default\n")
+rc, saved_voice_drop, units, mat_n, img_n, start_n = run_fresh_drop(
+  ["--for-voice", "drop-same"], "drop-same", after_vram=13.0, held_vram=4.0)
+check("fresh Voice use falls back to fitting same-context variant when VRAM drops 15.5 -> 13 GiB during download",
+      rc == 0 and start_n == 1 and mat_n == 1 and img_n == 1
+      and saved_voice_drop["variant"] == drop_v12
+      and not saved_voice_drop.get("unchecked") and saved_voice_drop.get("variant_for_room") is True
+      and units and '"--slots" "1"' in units[-1] and '"--ctx" "65536"' in units[-1]
+      and a._read(os.path.join(a.state_dir(), "last")) == "existing-default")
+
+# 4. Context preferences: ordinary use (with or without --ctx) and Voice with explicit --ctx do not drop context.
+for label, argv in (
+  ("ordinary use without --ctx keeps context when only shorter context fits", ["drop-diff"]),
+  ("ordinary use with explicit --ctx keeps requested context", ["drop-diff", "--ctx", "65536"]),
+  ("Voice use with explicit --ctx keeps requested context", ["--for-voice", "drop-diff", "--ctx", "65536"]),
+):
+  rc, saved_ctx, units, mat_n, img_n, start_n = run_fresh_drop(argv, "drop-diff", after_vram=13.0)
+  check(label,
+        rc == 0 and start_n == 0 and mat_n == 1 and img_n == 1
+        and saved_ctx["variant"] == drop_v15 and saved_ctx.get("unchecked") is True
+        and units and '"--slots" "4"' in units[-1])
+
+# 5. Voice without explicit --ctx can fall back to a shorter context variant, matching pre-download Voice admission.
+rc, saved_voice_short, units, mat_n, img_n, start_n = run_fresh_drop(["--for-voice", "drop-diff"], "drop-diff", after_vram=13.0)
+check("fresh Voice use without --ctx can fall back to a smaller-context variant",
+      rc == 0 and start_n == 1 and mat_n == 1 and img_n == 1
+      and saved_voice_short["variant"] == drop_v32k and not saved_voice_short.get("unchecked")
+      and units and '"--slots" "1"' in units[-1] and '"--ctx" "32768"' in units[-1])
+
+# 6. When memory drops below every fitting variant (15.5 -> 8 GiB), preserve original variant stopped with unchecked=True.
+rc, saved_none, units, mat_n, img_n, start_n = run_fresh_drop(["drop-same"], "drop-same", after_vram=8.0)
+check("fresh use saves original variant stopped when no smaller variant fits",
+      rc == 0 and start_n == 0 and mat_n == 1 and img_n == 1
+      and saved_none["variant"] == drop_v15 and saved_none.get("unchecked") is True
+      and units and '"--slots" "4"' in units[-1])
+
+with (
+  patch.object(a, "check_headroom", side_effect=[a.LocalError(a.NOT_ENOUGH_MEMORY), (40.0, 15.5)]),
+  patch.object(a, "free_memory", return_value=(40.0, 15.5)),
+):
+  raises("fresh fallback does not upgrade the selected variant when free VRAM rebounds",
+         lambda: a.admit_fresh_variant(drop_same_ctx_recipe, drop_v12, drop_profile, drop_gpu),
+         a.NOT_ENOUGH_MEMORY)
+
+# 7. Reboot-pending GPU memory cap errors are not bypassed by a smaller variant.
+with (
+  patch.object(a, "check_headroom", side_effect=a.LocalError("wait for reboot", short=a.REBOOT_FOR_GPU_MEMORY)),
+  patch.object(a, "free_memory", return_value=(40.0, 13.0)),
+):
+  raises("admit_fresh_variant does not downgrade past a pending GPU cap reboot",
+         lambda: a.admit_fresh_variant(drop_same_ctx_recipe, drop_v15, drop_profile, drop_gpu),
+         "wait for reboot")
+
+# 8. Unified GPU fresh download fallback: when free RAM/GPU drops during download, admit_fresh_variant picks the smaller same-context variant.
+unified_drop_gpu = dict(gpu, unified=True, memory_gib=88.0, max_memory_gib=88.0)
+unified_drop_profile = dict(profile, ram_class=128, ram_gib=125.0, gpus=[unified_drop_gpu])
+unified_big = {"ctx": 262144, "peak_ram_gib": 64, "peak_gpu_gib": 52}
+unified_small = {"ctx": 262144, "peak_ram_gib": 46, "peak_gpu_gib": 44, "args": ["--cache-ram-bytes", "8589934592"]}
+unified_recipe = dict(recipe, variant=[unified_big, unified_small])
+with (
+  patch.object(a, "free_memory", return_value=(60.0, 50.0)),
+  patch.object(a, "reclaim_page_cache"),
+  patch.object(a, "top_memory_users", return_value="other-model (40 GiB)"),
+  patch.object(a.time, "sleep"),
+):
+  check("admit_fresh_variant falls back to smaller same-context variant on unified GPU",
+        a.admit_fresh_variant(unified_recipe, unified_big, unified_drop_profile, unified_drop_gpu) == unified_small)
+
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
 # Caddy's startup TLS cleaner tries to create $XDG_DATA_HOME/caddy/{instance.uuid,locks}.
