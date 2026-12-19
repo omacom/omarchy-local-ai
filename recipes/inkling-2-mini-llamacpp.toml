@@ -25,6 +25,10 @@ measured = "measurements/inkling-2-mini-llamacpp-strix-halo.toml"
 gpu = "amd-gfx1200"
 measured = "measurements/inkling-2-mini-llamacpp-rx9060xt.toml"
 
+[[hardware]]
+gpu = "amd-gfx1100"
+measured = "measurements/inkling-2-mini-llamacpp-rx7900xt.toml"
+
 # ISTA-DASLab's GSQ-RCO mixed-precision IQ3_S build (11.43 GB: 10.50 GB on GPU, 0.93 GB BF16
 # token embedding in system RAM; 99.2% task recovery against the NVFP4/MXFP8 base checkpoint)
 # plus the BF16 vision projector. Cuts 3.6 GB vs Q4_0 so 131K context fits inside a 32 GB
@@ -58,6 +62,17 @@ peak_gpu_gib = 28
 ctx = 131072
 peak_ram_gib = 22
 peak_gpu_gib = 21
+
+# For a 20 GB discrete card: the 16 GB variant's all-in-VRAM setup and q8_0 KV cache at 160K
+# context, which only 4 of Inkling's 24 layers attend over in full (the rest use a 1024-token
+# window). Measured on an RX 7900 XT (20 GB, driving the desktop): 16.9 GiB of VRAM at its peak
+# with a 38.6K-token prompt, 1.4 GiB of RAM at load. At 192K the card spills into GTT and long
+# prefill drops 42%; at 256K its VRAM is full.
+[[variant]]
+ctx = 163840
+peak_ram_gib = 4
+peak_gpu_gib = 17
+args = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 
 # For a 16 GB discrete card: the IQ3_S weights, vision projector and DFlash2 drafter all in its
 # VRAM, with a q8_0 KV cache for 64K context. Measured on an RX 9060 XT (16 GB, desktop on the
