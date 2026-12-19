@@ -10,6 +10,10 @@ reasoning_efforts = ["low", "medium", "high", "xhigh"]
 gpu = "amd-strix-halo"
 measured = "measurements/muse-glimmer-1.5-30b-llamacpp-strix-halo.toml"
 
+[[hardware]]
+gpu = "amd-strix-point"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-strix-point.toml"
+
 # Meta's quantization-aware INT4 build: the trained 4-bit codes kept losslessly in Q4_K (14.6 GiB),
 # its DFlash 2 drafter (1.8 GiB) and vision projector (1.5 GiB).
 [[artifacts]]
