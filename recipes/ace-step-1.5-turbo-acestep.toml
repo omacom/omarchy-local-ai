@@ -43,9 +43,12 @@ dest = "acestep"
 model = "."
 
 # Measured: 6.9 GiB of GPU memory at its peak, making a 180 s song in 45 s; none between songs.
+# Decode the VAE in 256-frame tiles on integrated GPUs: the 1024-frame default can outlast
+# amdgpu's compute ring timeout on smaller APUs (Radeon 780M, 860M) and trigger a GPU reset.
 [[variant]]
 peak_ram_gib = 8
 peak_gpu_gib = 8
+args = ["--vae-chunk", "256"]
 
 # On a discrete card the weights sit in its VRAM, not RAM: 6.7 GiB of VRAM at its peak on an RX 9060 XT,
 # making a 180 s song in 30 s (35 s on an Arc B580).

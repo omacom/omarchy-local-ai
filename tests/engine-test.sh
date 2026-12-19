@@ -3336,6 +3336,62 @@ for name, answers, message in (("that answers without the key", [(200, found)], 
   with patch.object(a, "http_status", side_effect=answers):
     raises(f"an ace-server {name} is refused", lambda: a.post_start_checks("song", "test-key", ace_rt), message)
 
+# The catalog's ACE-Step Vulkan recipe uses 256-frame VAE tiles on unified GPUs (to stay within
+# amdgpu's compute ring timeout on APUs like Radeon 780M / 860M) while discrete cards take the
+# discrete variant without --vae-chunk.
+ace_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+ace_errors = ace_cat.errors()
+check("catalog validates with ACE-Step unified VAE chunk override", not ace_errors, "\n".join(ace_errors))
+ace_rid = "ace-step-1.5-turbo-acestep"
+ace_recipe = ace_cat.recipes[ace_rid]
+ace_runtime = ace_cat.runtimes[ace_recipe["runtime"]]
+ace_roles = {"model": "acestep"}
+for unified_name, unified_gpu in (
+  ("Radeon 780M (amd-gfx1103)",
+   {"vendor": "amd", "family": "amd-gfx1103", "render_node": "/dev/dri/renderD128",
+    "vram_gib": 0.5, "gtt_gib": 22.63, "unified": True, "memory_gib": 23.13, "max_memory_gib": 24.5, "sysfs": ""}),
+  ("Strix Point (amd-strix-point)",
+   {"vendor": "amd", "family": "amd-strix-point", "render_node": "/dev/dri/renderD128",
+    "vram_gib": 0.5, "gtt_gib": 22.63, "unified": True, "memory_gib": 23.13, "max_memory_gib": 24.5, "sysfs": ""}),
+):
+  unified_profile = {"platform": "x86", "ram_class": 32, "ram_gib": 31.5, "gpus": [unified_gpu]}
+  ace_uv, ace_ureason = a.compatibility(ace_cat, ace_rid, unified_profile, unified_gpu)
+  check(f"{unified_name} picks the unified ACE-Step variant with --vae-chunk 256",
+        ace_uv is not None and not ace_ureason and not a.discrete_variant(ace_uv)
+        and ace_uv.get("args") == ["--vae-chunk", "256"],
+        repr((ace_uv, ace_ureason)))
+  _, ace_uargv, _, _ = a.server_invocation(ace_runtime, ace_recipe, ace_uv, ace_roles, ace_rid)
+  check(f"{unified_name} passes --vae-chunk 256 to ace-server",
+        ace_uargv == ["ace-server", "--host", "0.0.0.0", "--port", "8085", "--models", "/models/acestep", "--vae-chunk", "256"],
+        repr(ace_uargv))
+  ace_uunit = a.render_container(ace_rid, ace_recipe, ace_runtime, ace_uv, ace_roles, unified_gpu, "a" * 16)
+  ace_uexec = next((line for line in ace_uunit.splitlines() if line.startswith("Exec=")), "")
+  check(f"{unified_name} Quadlet Exec line includes --vae-chunk 256",
+        '"--vae-chunk" "256"' in ace_uexec, repr(ace_uexec))
+rx_gpu = {"vendor": "amd", "family": "amd-gfx1200", "render_node": "/dev/dri/renderD128",
+          "vram_gib": 15.92, "gtt_gib": 0, "unified": False, "memory_gib": 15.92,
+          "max_memory_gib": 15.92, "vram_class": 16, "sysfs": ""}
+rx_profile = {"platform": "x86", "ram_class": 32, "ram_gib": 32.0, "gpus": [rx_gpu]}
+ace_dv, ace_dreason = a.compatibility(ace_cat, ace_rid, rx_profile, rx_gpu)
+check("RX 9060 XT (amd-gfx1200) picks the discrete ACE-Step variant without --vae-chunk",
+      ace_dv is not None and not ace_dreason and a.discrete_variant(ace_dv) and "args" not in ace_dv,
+      repr((ace_dv, ace_dreason)))
+_, ace_dargv, _, _ = a.server_invocation(ace_runtime, ace_recipe, ace_dv, ace_roles, ace_rid)
+check("RX 9060 XT runs ace-server without --vae-chunk 256",
+      ace_dargv == ["ace-server", "--host", "0.0.0.0", "--port", "8085", "--models", "/models/acestep"]
+      and "--vae-chunk" not in ace_dargv,
+      repr(ace_dargv))
+ace_dunit = a.render_container(ace_rid, ace_recipe, ace_runtime, ace_dv, ace_roles, rx_gpu, "a" * 16)
+ace_dexec = next((line for line in ace_dunit.splitlines() if line.startswith("Exec=")), "")
+check("RX 9060 XT Quadlet Exec line omits --vae-chunk",
+      ace_dexec.startswith('Exec="ace-server"') and "--vae-chunk" not in ace_dexec,
+      repr(ace_dexec))
+small_vram_gpu = dict(rx_gpu, vram_gib=6.0, memory_gib=6.0, max_memory_gib=6.0, vram_class=8)
+check("ACE-Step variants do not cross over between discrete and unified GPUs when memory falls short",
+      a.pick_variant(ace_recipe, dict(rx_profile, ram_gib=10.0), rx_gpu)[0] is None
+      and a.pick_variant(ace_recipe, dict(rx_profile, gpus=[small_vram_gpu]), small_vram_gpu)[0] is None
+      and a.pick_variant(ace_recipe, dict(unified_profile, ram_gib=14.0), unified_gpu)[0] is None)
+
 # Stable Audio 3 music runtime: api = "sa3" checks /props for dit, decoder, text_encoder, tokenizer,
 # and vocals = false marks an instrumental-only music recipe.
 sa3_cuda_rt = {"image": "registry.example/test/sa3-cuda@sha256:" + "d" * 64, "tier": "omarchy", "api": "sa3", "port": 8085,
