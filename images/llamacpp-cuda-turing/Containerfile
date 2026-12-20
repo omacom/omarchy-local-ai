@@ -1,0 +1,111 @@
+# llama.cpp's llama-server, built with CUDA for x86_64 Turing NVIDIA GPUs
+# (compute capability 7.5), as runtimes/llamacpp-cuda-turing.toml runs it,
+# published as ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-turing.
+# Built from ggml-org/llama.cpp commit 2924a0e26b10f75e3f970443d5fca204cea4cae1
+# (b12864) with no patches. The driver's libcuda arrives
+# through CDI; the image carries only the CUDA runtime libraries the CUDA
+# backend links, which NVIDIA's CUDA EULA lists as redistributable (Attachment A).
+# CPU backends for every x86-64 instruction set are built too, so a model's
+# experts can run from system RAM when needed.
+
+# CUDA 12.4.1, retaining support for Turing (sm_75), on Ubuntu 22.04.
+ARG BUILD_BASE=docker.io/nvidia/cuda@sha256:5645fec64549cc35930eee9d85aafd2b0006c0c3f22632be5a1d85e2604e9749
+
+FROM ${BUILD_BASE} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates curl busybox-static \
+ && rm -rf /var/lib/apt/lists/*
+# git describe for COMMIT, which names the published image (<BUILD>-<n>).
+ARG BUILD=b12864
+ARG COMMIT=2924a0e26b10f75e3f970443d5fca204cea4cae1
+RUN git init /src \
+ && git -C /src remote add origin https://github.com/ggml-org/llama.cpp \
+ && git -C /src fetch --depth 1 origin "$COMMIT" \
+ && git -C /src checkout --quiet FETCH_HEAD
+# Build native CUDA SASS for Turing compute capability 7.5. No newer architecture
+# is included: this image exists for RTX 20-series cards that the CUDA 13 image drops.
+# GGML_CUDA_FA_ALL_QUANTS=ON enables quantized KV caches (e.g. q8_0) with Flash Attention.
+# One CPU backend per instruction set, picked at start, so the image runs on any x86-64.
+ARG CUDA_ARCHITECTURES="75-real"
+RUN cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+      -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_FA_ALL_QUANTS=ON \
+      -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES" \
+      -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
+ && cmake --build /build -j"$(nproc)" \
+ && DESTDIR=/out cmake --install /build --strip \
+ && find /out/usr/bin -type f ! -name llama-server ! -name 'libggml-*.so' -delete \
+ && rm -rf /out/usr/lib/x86_64-linux-gnu/cmake /out/usr/lib/x86_64-linux-gnu/pkgconfig \
+ && find /out/usr/lib/x86_64-linux-gnu -maxdepth 1 -type f -name 'libllama-*-impl.so*' ! -name 'libllama-server-impl.so*' -delete
+# Fail the build if CUDA did not put Turing SASS in the server's backend.
+RUN /usr/local/cuda/bin/cuobjdump --list-elf /out/usr/bin/libggml-cuda.so | grep -q 'sm_75'
+# The CUDA libraries the CUDA backend needs at run time, by what it links, with
+# cuBLASLt, which cuBLAS loads. Normalized metadata lets Podman deduplicate
+# this layer across all x86 CUDA images. Their packages' copyright files hold the EULA.
+RUN mkdir -p /cuda /licenses/nvidia \
+ && LD_LIBRARY_PATH=/out/usr/lib/x86_64-linux-gnu ldd /out/usr/bin/libggml-cuda.so | awk '/\/usr\/local\/cuda/ { print $3 }' \
+    | while read -r lib; do cp -L "$lib" /cuda/; done \
+ && cp -L /usr/local/cuda/lib64/libcublasLt.so.12 /cuda/ \
+ && chmod 0644 /cuda/* \
+ && touch -d @0 /cuda /cuda/* \
+ && for package in cuda-cudart-12-4 libcublas-12-4; do \
+      install -Dm644 "/usr/share/doc/$package/copyright" "/licenses/nvidia/$package"; \
+    done \
+ && ls -la /cuda
+# The licenses of llama.cpp, ggml and the third-party code built in.
+RUN cd /src \
+ && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
+    | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
+# Stage a minimal runtime rootfs with curl, static busybox (sh/grep/ls), ldd,
+# OpenMP, C/C++ runtime libs and ldconfig cache (no apt, perl or Ubuntu base bloat).
+RUN set -eu \
+ && mkdir -p /rootfs/bin /rootfs/usr/bin /rootfs/usr/lib/x86_64-linux-gnu /rootfs/lib/x86_64-linux-gnu \
+             /rootfs/lib64 /rootfs/usr/local/lib/x86_64-linux-gnu /rootfs/etc/ld.so.conf.d /rootfs/etc/ssl/certs /rootfs/tmp \
+ && chmod 1777 /rootfs/tmp \
+ && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nnogroup:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && printf '/usr/local/lib\n/usr/local/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n/usr/lib\n' > /rootfs/etc/ld.so.conf \
+ && cp -L /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
+ && install -Dm755 /bin/busybox /rootfs/usr/bin/busybox \
+ && for cmd in sh grep ls env awk sed cat; do ln -s /usr/bin/busybox "/rootfs/usr/bin/$cmd"; done \
+ && ln -s /usr/bin/busybox /rootfs/bin/sh \
+ && printf '#!/bin/sh\nLD_TRACE_LOADED_OBJECTS=1 exec /lib64/ld-linux-x86-64.so.2 "$@"\n' > /rootfs/usr/bin/ldd \
+ && chmod 0755 /rootfs/usr/bin/ldd \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && LD_LIBRARY_PATH=/out/usr/lib/x86_64-linux-gnu ldd /out/usr/bin/llama-server /out/usr/bin/libggml-*.so /out/usr/lib/x86_64-linux-gnu/*.so* /usr/bin/curl /usr/lib/x86_64-linux-gnu/libgomp.so.1 2>/dev/null \
+    | awk '/=> \// { print $3 } /^\t\// { print $1 }' \
+    | grep -v '^/usr/local/cuda' | grep -v '^/out/' | sort -u \
+    | while read -r lib; do \
+        real=$(readlink -f "$lib"); \
+        base=$(basename "$lib"); rbase=$(basename "$real"); \
+        case "$lib" in \
+          /lib64/*) cp -L "$real" "/rootfs/lib64/$base" ;; \
+          *) \
+            [ -e "/rootfs/lib/x86_64-linux-gnu/$rbase" ] || cp -a "$real" "/rootfs/lib/x86_64-linux-gnu/$rbase"; \
+            [ "$base" = "$rbase" ] || [ -L "/rootfs/lib/x86_64-linux-gnu/$base" ] || ln -s "$rbase" "/rootfs/lib/x86_64-linux-gnu/$base" ;; \
+        esac; \
+      done \
+ && cp -a /usr/lib/x86_64-linux-gnu/libgomp.so.1* /rootfs/lib/x86_64-linux-gnu/ \
+ && cp -a /rootfs /tmp-ld && cp -a /cuda/* /tmp-ld/usr/local/lib/ \
+ && cp -a /out/usr/lib/x86_64-linux-gnu/* /tmp-ld/usr/local/lib/x86_64-linux-gnu/ \
+ && ldconfig -r /tmp-ld \
+ && cp -a /tmp-ld/etc/ld.so.cache /rootfs/etc/ld.so.cache \
+ && rm -rf /tmp-ld \
+ && find /rootfs -exec touch -h -d @0 {} +
+
+FROM scratch
+# Shared CUDA runtime layer first so Podman deduplicates it across x86 CUDA images.
+COPY --from=build /cuda/ /usr/local/lib/
+COPY --from=build /rootfs/ /
+COPY --from=build /out/usr/lib/ /usr/local/lib/
+# The backends load from beside the server, in /usr/bin.
+COPY --from=build /out/usr/bin/ /usr/bin/
+COPY --from=build /licenses /usr/share/licenses/llama.cpp
+ENV PATH=/usr/bin:/bin
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="llama.cpp's llama-server, built with CUDA for x86_64 Turing NVIDIA GPUs (sm_75) in omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT"
+EXPOSE 8080
+CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]
