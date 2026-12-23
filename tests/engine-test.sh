@@ -1247,7 +1247,8 @@ rt = copy.deepcopy(runtime)
 rt["inputs"]["alias"] = {"env": "MODEL_ALIAS"}
 rt["health"]["probe"] = ["probe", hostile]
 roles = {"model": hostile}
-text = a.render_container("model", changed, rt, variant, roles, gpu, "a" * 16)
+render_unit = lambda c=changed, r=rt: a.render_container("model", c, r, variant, roles, gpu, "a" * 16)
+text = render_unit()
 check("unit stops with graphical-session without blocking compositor teardown", "PartOf=graphical-session.target\n" in text and "After=graphical-session.target\n" not in text)
 check("server args escape systemd substitutions, quotes and backslashes", '"50%% $$HOME \\"quoted space\\" \\\\tail"' in text)
 check("probe escapes substitutions while retaining JSON argv", "HealthCmd=" + json.dumps(["probe", hostile]).replace("%", "%%").replace("$", "$$") in text)
@@ -3680,6 +3681,59 @@ raises("a missing voice language has no English fallback",
 voice_cpu_rows = {row["id"]: row for row in a.recipe_listing(voice_cat, cpu_only_profile)}
 check("recipe_listing marks the cpu voice pick as best and available on a CPU-only machine",
       voice_cpu_rows["parakeet-kokoro-voice"]["available"] and voice_cpu_rows["parakeet-kokoro-voice"]["best"], repr(voice_cpu_rows))
+
+# keep: lingering keeps the user's manager running with nobody logged in, and dropping the
+# graphical-session tie keeps a desktop logout from stopping the models under it.
+linger_dir = Path(tempfile.mkdtemp())
+user = a.login_user()
+unit_text = render_unit()
+reloaded = SimpleNamespace(returncode=0, stderr="")
+with patch.object(a, "LINGER_DIR", str(linger_dir)), patch.object(a, "known_models", return_value=["model"]), patch.object(a, "systemctl", return_value=reloaded) as systemctl:
+  a.write_atomic(a.quadlet_path("model"), unit_text)
+  with patch.dict(os.environ, {"WAYLAND_DISPLAY": "", "DISPLAY": ""}), patch.object(a, "say") as said:
+    a.hint_keep()
+    check("a start over SSH without lingering points at keep", said.called and said.call_args_list[-1].args[0] == a.KEEP_HINT, repr(said.call_args_list))
+
+  refuse = set()
+  def fake_loginctl(argv, **kwargs):
+    if argv[0] == "loginctl" or argv[-2] in refuse:
+      return SimpleNamespace(returncode=1)
+    (linger_dir / user).touch() if argv[-2] == "enable-linger" else (linger_dir / user).unlink(missing_ok=True)
+    return SimpleNamespace(returncode=0)
+  with patch.object(a.subprocess, "run", side_effect=fake_loginctl) as run, patch.object(a, "say"):
+    check("keep turns lingering on, through logind without a prompt first, then sudo", a.cmd_keep([]) == 0 and (linger_dir / user).exists()
+          and [c.args[0][0] for c in run.call_args_list] == ["loginctl", "sudo"], repr(run.call_args_list))
+    unit = Path(a.quadlet_path("model")).read_text()
+    check("keep unties written units from the graphical session, so logout leaves kept models running",
+          "PartOf=graphical-session.target" in unit_text and "PartOf=" not in unit and a.cmd_keep(["--active"]) == 0, unit)
+    check("units written while kept carry no session tie", "PartOf=" not in render_unit())
+    refuse.add("disable-linger")
+    raises("a refused disable fails keep --off", lambda: a.cmd_keep(["--off"]), "Couldn't turn off lingering")
+    refuse.clear()
+    check("keep --off keeps its record until lingering is off, so a retry still lets go of it",
+          a.cmd_keep(["--off"]) == 0 and Path(a.quadlet_path("model")).read_text() == unit_text and not (linger_dir / user).exists() and not a.kept())
+    a.cmd_keep([])
+    def use_while_disabling(enable):
+      (linger_dir / user).unlink()
+      a.write_atomic(a.quadlet_path("late"), render_unit())
+    with patch.object(a, "known_models", return_value=["model", "late"]), patch.object(a, "set_linger", side_effect=use_while_disabling):
+      a.cmd_keep(["--off"])
+    check("a unit a use writes while keep --off waits on lingering is tied back too", "PartOf=graphical-session.target" in Path(a.quadlet_path("late")).read_text())
+    (linger_dir / user).touch()
+    a.cmd_keep([])
+    a.cmd_keep(["--off"])
+    check("keep --off leaves lingering the user had before keep", (linger_dir / user).exists())
+  with patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+    (linger_dir / user).unlink()
+    raises("keep checks that lingering actually took", lambda: a.cmd_keep([]), "is missing")
+  (linger_dir / user).touch()
+  systemctl.return_value = SimpleNamespace(returncode=1, stderr="Failed to reload")
+  with patch.object(a, "say"):
+    raises("a failed reload fails keep rather than leaving running models tied", lambda: a.cmd_keep([]), "daemon-reload failed")
+    systemctl.return_value = reloaded
+    systemctl.reset_mock()
+    a.cmd_keep([])
+    check("a retry reloads the units the failed attempt already wrote", any(c.args == ("daemon-reload",) for c in systemctl.call_args_list), repr(systemctl.call_args_list))
 
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
