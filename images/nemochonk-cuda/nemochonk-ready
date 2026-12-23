@@ -1,0 +1,4 @@
+#!/bin/sh
+# Healthy once the model has loaded: the HTTP server starts only after the engine opens its socket, and /health asks
+# the engine itself.
+curl -fsS --max-time 4 http://127.0.0.1:8888/health >/dev/null

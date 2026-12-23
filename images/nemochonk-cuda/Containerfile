@@ -1,0 +1,77 @@
+# NemoChonk Nano engine, Mia's lab's CUDA engine for Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview) on the DGX Spark's
+# GB10 (compute 12.1), as runtimes/nemochonk-cuda.toml runs it, published as ghcr.io/omacom/omarchy-local-ai/nemochonk-cuda.
+# Built from MiaAI-Lab/NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark on ARM64 with one patch: the loader reads the weights
+# with pread() into pinned buffers rather than handing the GPU the mmap, which on GB10 faulted file pages in one at a time
+# and made a cold start take 18-19 minutes instead of 29 seconds. It runs Mistral's own checkpoint, quantizing the trunk
+# and LM head to MXFP8 on the GPU as it loads.
+# The driver's libcuda arrives through CDI; the image carries only the cuBLAS libraries the engine links, which NVIDIA's
+# CUDA EULA lists as redistributable (Attachment A), and links the CUDA runtime statically.
+
+# CUDA 13.4.3, the toolkit matching the 615+ driver's CUDA 13.4, on Ubuntu 24.04; Ubuntu 24.04 to run, for the
+# Python 3.12 the server's venv is built against.
+ARG BUILD_BASE=docker.io/nvidia/cuda@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9
+ARG BASE=docker.io/library/ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+
+FROM ${BUILD_BASE} AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends make g++ git ca-certificates python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+# The engine's version, which names the published image (v1.02-<n>), and the commit on main it is built from: upstream
+# tags no releases, and v1.02 is the version its README and CHANGELOG give.
+ARG BUILD=v1.02
+ARG COMMIT=0b5803fdf2714056939c37cce43e8325fb2458d9
+RUN git init /src \
+ && git -C /src remote add origin https://github.com/MiaAI-Lab/NemoChonk-Nano-Mistral-5-Nano-DGX-RTX-Spark \
+ && git -C /src fetch --depth 1 origin "$COMMIT" \
+ && git -C /src checkout --quiet FETCH_HEAD
+COPY patches/ /patches/
+COPY requirements.lock /requirements.lock
+WORKDIR /src
+# Only the serving binaries, for sm_121a; the test suite is not built. The server's packages come from requirements.lock
+# by hash.
+RUN git apply /patches/*.patch \
+ && make -j"$(nproc)" TARGET=spark build/nemochonk_engine build/libnc_shm.so \
+ && strip --strip-unneeded build/nemochonk_engine build/libnc_shm.so \
+ && python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --require-hashes --only-binary :all: -r /requirements.lock
+# The engine links cuBLAS and cuBLASLt. Their package's copyright file ships for the EULA; any other CUDA library would
+# ship without its license, so the build stops if the engine links one.
+RUN mkdir -p /cuda /licenses/nvidia \
+ && ! ldd build/nemochonk_engine | grep /usr/local/cuda/ | grep -v 'libcublas\(Lt\)\?\.so\.13' \
+ && cp -L /usr/local/cuda/lib64/libcublas.so.13 /usr/local/cuda/lib64/libcublasLt.so.13 /cuda/ \
+ && chmod 0644 /cuda/* \
+ && touch -d @0 /cuda /cuda/* \
+ && install -Dm644 /usr/share/doc/libcublas-13-4/copyright /licenses/nvidia/libcublas-13-4 \
+ && install -Dm644 /usr/share/doc/cuda-cudart-13-4/copyright /licenses/nvidia/cuda-cudart-13-4 \
+ && install -Dm644 LICENSE /licenses/LICENSE \
+ && ls -la /cuda
+
+FROM ${BASE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /cuda/ /usr/local/lib/
+RUN ldconfig
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /src/build/nemochonk_engine /src/build/libnc_shm.so /opt/nemochonk/build/
+COPY --from=build /src/server /opt/nemochonk/server
+COPY --from=build /src/scripts/config.sh /src/scripts/build_pca_head.py /opt/nemochonk/scripts/
+COPY --from=build /src/docker/entrypoint.sh /usr/local/bin/nemochonk-entrypoint
+COPY --from=build /licenses /usr/share/licenses/nemochonk
+COPY patches/ /usr/share/doc/nemochonk/patches/
+COPY nemochonk-serve nemochonk-ready /usr/bin/
+# The engine's socket, the run folder and the PCA draft head it builds at each start go on the /tmp tmpfs under a
+# read-only root. NC_NO_LOCAL keeps upstream's config from reading a local.sh or .env.
+ENV HOME=/tmp \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ROOT=/opt/nemochonk \
+    PY_BIN=/opt/venv/bin/python \
+    RUN_DIR=/tmp/nemochonk-run \
+    NC_NO_LOCAL=1 \
+    PATH=/opt/venv/bin:/usr/bin:/bin
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="NemoChonk Nano engine for Mistral 5 Nano, built with CUDA for the ARM64 NVIDIA GB10 in omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+EXPOSE 8888
+CMD ["nemochonk-serve", "--host", "0.0.0.0", "--port", "8888"]

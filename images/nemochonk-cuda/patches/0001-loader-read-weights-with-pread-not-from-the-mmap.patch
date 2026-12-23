@@ -1,0 +1,151 @@
+From 7c442a9602eb938521e7928cdddde9adb1fcf144 Mon Sep 17 00:00:00 2001
+From: Omacom <noreply@omarchy.org>
+Date: Wed, 23 Dec 2026 05:20:39 +0100
+Subject: [PATCH] loader: read weights with pread into pinned buffers, not from
+ the mmap
+
+Copies to the GPU took the mmap pointer straight from the safetensors
+shards. On GB10's unified memory the GPU then pulls file pages that are
+not resident yet in one fault at a time: a cold load ran at a few MB/s
+and took 18-19 minutes (340 s for the 1.5 GiB LM head alone). Read each
+tensor with pread() into two pinned 64 MiB bounce buffers and copy from
+there, dropping the file pages behind the read so the page cache does not
+compete with the weights for unified memory. A cold load now takes 29 s
+on a DGX Spark, and greedy output is byte-identical.
+---
+ src/weight_loader.cpp | 73 ++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 61 insertions(+), 12 deletions(-)
+
+diff --git a/src/weight_loader.cpp b/src/weight_loader.cpp
+index 097c8a0..e7eb4ae 100644
+--- a/src/weight_loader.cpp
++++ b/src/weight_loader.cpp
+@@ -111,7 +111,56 @@ public:
+         return static_cast<const uint8_t*>(sh.base) + sh.data_start + tv.data_off;
+     }
+ 
++    // Copy [off, off+n) of a tensor to device memory. The bytes are read with pread() into pinned
++    // bounce buffers and copied from there. Handing the mmap pointer straight to cudaMemcpy makes
++    // the GPU pull not-yet-resident file pages one fault at a time on unified-memory parts (GB10):
++    // a cold load then crawls at a few MB/s and takes 15-20 minutes. The file pages are dropped
++    // behind the read so the page cache doesn't compete with the weights for unified memory.
++    void copy_to_device(void* dst, const TensorView& tv, size_t off, size_t n, cudaStream_t stream) const {
++        if (!bounce_[0]) {
++            for (int b = 0; b < 2; ++b) {
++                NC_CUDA_CHECK(cudaHostAlloc(&bounce_[b], kBounceBytes, cudaHostAllocDefault));
++                NC_CUDA_CHECK(cudaEventCreateWithFlags(&bounce_ev_[b], cudaEventDisableTiming));
++                NC_CUDA_CHECK(cudaEventRecord(bounce_ev_[b], stream));
++            }
++        }
++        const auto& sh = shards_[tv.shard_idx];
++        off_t file_off = static_cast<off_t>(sh.data_start + tv.data_off + off);
++        uint8_t* d = static_cast<uint8_t*>(dst);
++        for (size_t done = 0; done < n;) {
++            size_t len = std::min(kBounceBytes, n - done);
++            int b = bounce_next_; bounce_next_ ^= 1;
++            NC_CUDA_CHECK(cudaEventSynchronize(bounce_ev_[b]));
++            for (size_t got = 0; got < len;) {
++                ssize_t r = pread(sh.fd, static_cast<uint8_t*>(bounce_[b]) + got, len - got,
++                                  file_off + static_cast<off_t>(done + got));
++                if (r <= 0) {
++                    std::fprintf(stderr, "[loader] pread failed at offset %lld\n",
++                                 static_cast<long long>(file_off + static_cast<off_t>(done + got)));
++                    std::abort();
++                }
++                got += static_cast<size_t>(r);
++            }
++            NC_CUDA_CHECK(cudaMemcpyAsync(d + done, bounce_[b], len, cudaMemcpyHostToDevice, stream));
++            NC_CUDA_CHECK(cudaEventRecord(bounce_ev_[b], stream));
++            posix_fadvise(sh.fd, file_off + static_cast<off_t>(done), static_cast<off_t>(len), POSIX_FADV_DONTNEED);
++            done += len;
++        }
++    }
++
++    void copy_to_device(void* dst, const TensorView& tv, cudaStream_t stream) const {
++        copy_to_device(dst, tv, 0, tv.data_size, stream);
++    }
++
+     void close_all(bool evict_page_cache) {
++        for (int b = 0; b < 2; ++b) {
++            if (bounce_[b]) {
++                cudaEventSynchronize(bounce_ev_[b]);
++                cudaEventDestroy(bounce_ev_[b]);
++                cudaFreeHost(bounce_[b]);
++                bounce_[b] = nullptr;
++            }
++        }
+         for (auto& sh : shards_) {
+             if (sh.base) {
+                 if (evict_page_cache) {
+@@ -132,6 +181,11 @@ public:
+     }
+ 
+ private:
++    static constexpr size_t kBounceBytes = 64ull << 20;
++    mutable void* bounce_[2] = {nullptr, nullptr};
++    mutable cudaEvent_t bounce_ev_[2] = {};
++    mutable int bounce_next_ = 0;
++
+     static void skip_ws(const std::string& s, size_t& i) {
+         while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+     }
+@@ -282,7 +336,7 @@ T* upload_tensor(const SafetensorsArchive& arc, ModelWeights& w, const std::stri
+         return nullptr;
+     }
+     void* dst = alloc_gpu(w, tv->data_size);
+-    NC_CUDA_CHECK(cudaMemcpyAsync(dst, arc.ptr(*tv), tv->data_size, cudaMemcpyHostToDevice, stream));
++    arc.copy_to_device(dst, *tv, stream);
+     return static_cast<T*>(dst);
+ }
+ 
+@@ -319,8 +373,7 @@ bool load_linear_stacked(
+             std::fprintf(stderr, "[loader] Missing linear weight: %s\n", wn.c_str());
+             return false;
+         }
+-        NC_CUDA_CHECK(cudaMemcpyAsync(
+-            bf16_dst + row_off * K, arc.ptr(*tv), tv->data_size, cudaMemcpyHostToDevice, stream));
++        arc.copy_to_device(bf16_dst + row_off * K, *tv, stream);
+         row_off += tv->data_size / (static_cast<size_t>(K) * sizeof(__nv_bfloat16));
+     }
+     if (static_cast<int>(row_off) != N) {
+@@ -345,8 +398,7 @@ bool load_linear_stacked(
+         int blocks_k = K / 32;
+         for (const auto& sn : scale_names) {
+             const TensorView* tv = arc.find(sn);
+-            NC_CUDA_CHECK(cudaMemcpyAsync(
+-                staging_qscale + s_off * blocks_k, arc.ptr(*tv), tv->data_size, cudaMemcpyHostToDevice, stream));
++            arc.copy_to_device(staging_qscale + s_off * blocks_k, *tv, stream);
+             s_off += tv->data_size / (static_cast<size_t>(blocks_k) * sizeof(float));
+         }
+     }
+@@ -751,13 +803,10 @@ bool load_nemochonk_weights(const RuntimeConfig& rt, ModelWeights& w, cudaStream
+         std::printf("[loader] Skipped unused 408 MiB MXFP4 lm_head_draft (PCA-128 covers all B=1..4).\n");
+     }
+ 
+-    const uint8_t* src_base = arc.ptr(*lm_tv);
+     for (int r0 = 0; r0 < w.cfg.vocab_size; r0 += MAX_STAGING_ROWS) {
+         int nr = std::min(MAX_STAGING_ROWS, w.cfg.vocab_size - r0);
+         size_t chunk_bytes = static_cast<size_t>(nr) * w.cfg.dim * sizeof(__nv_bfloat16);
+-        NC_CUDA_CHECK(cudaMemcpyAsync(
+-            staging_bf16, src_base + static_cast<size_t>(r0) * w.cfg.dim * 2,
+-            chunk_bytes, cudaMemcpyHostToDevice, stream));
++        arc.copy_to_device(staging_bf16, *lm_tv, static_cast<size_t>(r0) * w.cfg.dim * 2, chunk_bytes, stream);
+         if (rt.lm_head_quant == WeightQuantMode::BF16) {
+             NC_CUDA_CHECK(cudaMemcpyAsync(
+                 static_cast<__nv_bfloat16*>(w.lm_head.data) + static_cast<size_t>(r0) * w.cfg.dim,
+@@ -840,9 +889,9 @@ bool load_nemochonk_weights(const RuntimeConfig& rt, ModelWeights& w, cudaStream
+             const TensorView* kc = arc.find(mpfx + ".attention.k_conv1d.weight");
+             const TensorView* vc = arc.find(mpfx + ".attention.v_conv1d.weight");
+             if (!qc || !kc || !vc) { cleanup_staging(); return false; }
+-            NC_CUDA_CHECK(cudaMemcpyAsync(blk.gdp.conv_weight, arc.ptr(*qc), qc->data_size, cudaMemcpyHostToDevice, stream));
+-            NC_CUDA_CHECK(cudaMemcpyAsync(blk.gdp.conv_weight + 3072 * 4, arc.ptr(*kc), kc->data_size, cudaMemcpyHostToDevice, stream));
+-            NC_CUDA_CHECK(cudaMemcpyAsync(blk.gdp.conv_weight + (3072 + 9216) * 4, arc.ptr(*vc), vc->data_size, cudaMemcpyHostToDevice, stream));
++            arc.copy_to_device(blk.gdp.conv_weight, *qc, stream);
++            arc.copy_to_device(blk.gdp.conv_weight + 3072 * 4, *kc, stream);
++            arc.copy_to_device(blk.gdp.conv_weight + (3072 + 9216) * 4, *vc, stream);
+ 
+             blk.gdp.A_log   = upload_tensor<__nv_bfloat16>(arc, w, mpfx + ".attention.decay.A_log", stream);
+             blk.gdp.dt_bias = upload_tensor<__nv_bfloat16>(arc, w, mpfx + ".attention.decay.dt_bias", stream);
+-- 
+2.56.1
+
