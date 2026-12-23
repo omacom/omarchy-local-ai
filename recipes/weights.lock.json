@@ -818,6 +818,13 @@
         "size": 1068103
       }
     ],
+    "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF@8b218357ba980f6f20a235683ab4084b402a58a3": [
+      {
+        "path": "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "sha256": "8c7f297ec5675c5c722c898ee9ce8370922012cc3c12aef7f829914a16ed034c",
+        "size": 4923041440
+      }
+    ],
     "Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw@deadcf390b3057d7d4b359ba26dc42fb9a071635": [
       {
         "git_oid": "fbba15c53d5a69da7fd0cbb886bcd5c650153c56",
@@ -4450,6 +4457,43 @@
         "path": "tokenizer_config.json",
         "sha256": "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636",
         "size": 13235
+      }
+    ],
+    "unsloth/DeepSeek-V4.1-Flash-1214-GGUF@d84dcdef7b153330554f89c54070152486b12b8f": [
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "sha256": "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0",
+        "size": 5782365
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf",
+        "sha256": "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0",
+        "size": 49955898528
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf",
+        "sha256": "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993",
+        "size": 49950677152
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf",
+        "sha256": "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0",
+        "size": 48971472032
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf",
+        "sha256": "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773",
+        "size": 16419623840
+      },
+      {
+        "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
+        "sha256": "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e",
+        "size": 135172021792
+      },
+      {
+        "path": "mmproj-BF16.gguf",
+        "sha256": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346",
+        "size": 972208288
       }
     ],
     "unsloth/Inkling-2-Mini-GGUF@8078d149286eec7193795413b9e0643da6d11fa1": [
