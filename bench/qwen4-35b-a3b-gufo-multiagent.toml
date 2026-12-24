@@ -1,5 +1,5 @@
-name = "Qwen4 35B-A3B (16 sessions, experimental)"
-runtime = "gufo"
+name = "Qwen4 35B-A3B (Multiagent Extended, 16 × 262K, KV8)"
+runtime = "gufo-batch16-kv8"
 vendor = "qwen"
 architecture = "moe"
 # Screenshots and photos through its vision projector, which loads on first use.
@@ -23,9 +23,9 @@ model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
 # Checkout-only proposal, NOT a measured catalog entry. Requires a reviewed
 # Gufo build with gufo-org/gufo#2437. No hardware entry or memory claim yet.
-# Retain a smaller context for the first desktop trial, not 16 x 256K.
+# 262144 input tokens + 4096 tokens for the reply, including template overhead in input.
 [[variant]]
-ctx = 65536
+ctx = 266240
 
 [sampling]
 temperature = 1.0

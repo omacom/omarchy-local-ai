@@ -103,13 +103,13 @@ BENCH_LONG_QUESTION = "Above are shell scripts from a Linux desktop project. Pic
 BENCH_EDIT_QUESTION = "Rename the function `ensure_dir` to `make_dir` everywhere in the file above. Reply with the complete updated file and nothing else."
 
 
-def bench_burst(model, key, clients, request=None):
+def bench_burst(model, key, clients, request=None, prompts=None):
   """One fixed burst. Include time spent waiting for a free server slot."""
   request = request or bench_request
   gate = threading.Barrier(clients + 1, timeout=30)
 
   def worker(index):
-    prompt = f"Task {index}: Write a detailed tutorial on implementing a FIFO queue in Python with examples and tests."
+    prompt = prompts[index] if prompts is not None else f"Task {index}: Write a detailed tutorial on implementing a FIFO queue in Python with examples and tests."
     gate.wait()
     return request(prompt, model, key, require_usage=True)
 
@@ -389,7 +389,10 @@ def cmd_bench(argv):
   parser.add_argument("--voice-fleurs", help="one local FLEURS test split in parquet format")
   parser.add_argument("--voice-roundtrip", action="store_true", help="transcribe the rendered complete replies")
   parser.add_argument("--clients", type=int, choices=range(1, 17), help="text only: one concurrent burst as JSON on stdout")
+  parser.add_argument("--prompts-262k", metavar="DIR", help="one UTF-8 prompt per client (0.txt, 1.txt, ...); require 262144 input tokens each")
   args = parser.parse_args(argv)
+  if args.prompts_262k and not args.clients:
+    parser.error("--prompts-262k requires --clients")
   if args.clients and args.output:
     parser.error("burst results are not catalog measurements; redirect stdout instead")
   active = resolve_model(args.recipe, running_only=True)
@@ -400,7 +403,21 @@ def cmd_bench(argv):
     with open(key_path()) as handle:
       key = handle.read().strip()
     rid = active["recipe_id"]
-    burst = bench_burst(rid, key, args.clients)
+    prompts = None
+    if args.prompts_262k:
+      if active["variant"]["ctx"] < 262144 + 4096:
+        parser.error("262K trial requires 266240 context including reply reserve")
+      prompts = []
+      for i in range(args.clients):
+        with open(os.path.join(args.prompts_262k, f"{i}.txt"), encoding="utf-8") as source:
+          prompts.append(source.read())
+      if not all(p.strip() for p in prompts) or len(set(prompts)) != args.clients:
+        parser.error("expected distinct, nonempty prompts")
+    burst = bench_burst(rid, key, args.clients, prompts=prompts)
+    if prompts is not None:
+      counts = [row["prompt_tokens"] for row in burst["requests"]]
+      if any(count != 262144 for count in counts):
+        raise LocalError(f"Expected 262144 input tokens including template, got {counts}")
     burst.update(recipe=rid, sessions=server_arg(active, "--sessions"),
                  speculative=server_arg(active, "--speculative"), image=active["image"], ctx=active["variant"]["ctx"])
     print(json.dumps(burst, indent=2))
