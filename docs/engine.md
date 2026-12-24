@@ -189,6 +189,21 @@ line per update.
 
 `remove --switch-voice-language <from> <to>` removes installed local Voice recipes for the old language. It keeps recipes that also support the new language and keeps English available when there is no installed replacement. It refuses to remove running, held or shared models. Only blobs from the removed manifests can be reclaimed. Remaining setups and the new language's recommended recipe keep their weights and runtime image, including when the new recipe has yet to be set up. The command reports the weight bytes reclaimed per recipe.
 
+## Where images come from
+
+A runtime pins its image as `ghcr.io/omacom/omarchy-local-ai/<name>@sha256:<digest>`. That
+is its name, not where it is fetched: the engine asks `registry.omarchy.org` first, a
+Cloudflare R2 bucket holding the same digests, and `ai.omarchy.cn` before it in China, and
+goes to `ghcr.io` only when those fail. An image keeps its digest wherever it comes from, so
+pins, reviews and measurements hold for all of them. `omarchy-local-ai mirror-check`
+verifies that both have every pinned image.
+
+`.github/workflows/images.yml` publishes a new image to `ghcr.io` and then copies it to the
+bucket with `.github/registry.py`. The base images the builds start from are copied there
+too, under `bases/<registry>/`, and `.github/buildkitd.toml` has builds look there first.
+NVIDIA's are not copied: builds take them from `nvcr.io`, which has its Docker Hub images
+under the same digests.
+
 ## Paired machines
 
 A DGX Spark cabled to another through their ConnectX-7 ports is a pair once

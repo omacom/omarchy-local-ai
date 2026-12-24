@@ -1,0 +1,10 @@
+# Where the image builds look for base images before the registry their Containerfile names. BuildKit asks each in turn
+# and goes on to the named one when none has the image. All are pinned by digest, so where one comes from can't change it.
+#
+# registry.omarchy.org has them from .github/registry.py. NVIDIA's own registry has its Docker Hub images under the same
+# names and digests, so those are taken from there rather than hosted by us.
+[registry."docker.io"]
+  mirrors = ["registry.omarchy.org/bases/docker.io", "nvcr.io"]
+
+[registry."ghcr.io"]
+  mirrors = ["registry.omarchy.org/bases/ghcr.io"]
