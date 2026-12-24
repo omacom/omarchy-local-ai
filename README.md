@@ -37,6 +37,34 @@ The engine reads the catalog beside `agent_local.py`, following the installed en
 3. Run `./tools/bench <id> --output measurements/<id>-<gpu>.toml` and reference the measurement in the recipe.
 4. Submit the recipe, review and measurement together. CI validates the catalog online and runs engine tests. Merging catalog changes grants software publication authority within the engine's security boundary.
 
+## Comparing Qwen4 session counts on Strix Halo
+
+`./tools/bench qwen4-35b-a3b-gufo --clients 16` sends one burst to the running
+recipe. It does not change server flags. Run 1, 2, 8 and 16 clients after warmup,
+repeat in alternating order and keep the JSON from each run. `output_tok_s` is
+all reported output tokens divided by wall time, including queueing and prefill.
+TTFT p95 is nearest rank (the slowest request for these small bursts). This is a
+short prompt concurrency probe, not a long-context or tool-calling benchmark.
+Check request lengths and failures before comparing runs. Keep the ordinary
+`tools/bench --output` measurement separate.
+
+[The candidate](../bench/qwen4-35b-a3b-gufo-multiagent.toml) is an incomplete,
+checkout-only recipe, not an installed model. It retains the catalog's pinned
+Unsloth weights and vision projector, drops the external drafter and uses MTP.
+Sixteen slots do not prove 16-way decode. Use a reviewed, digest-pinned Gufo
+image incorporating [batch-16](https://github.com/gufo-org/gufo/pull/2437)
+before testing the candidate. Do not substitute the stock image or copy the
+stock recipe's measurements. Neither cross-process IPC nor experimental KV8 is
+required by this proposal.
+
+Compare 2, 8 and 16 server slots on **the same** patched image with MTP, the
+same 64K context and cache settings. Record the shipping DFlash2 configuration
+as a separate baseline. Verify actual batch widths in Gufo logs, tool calls,
+images, desktop responsiveness and memory under simultaneous long prefills on
+128 GB and 192 GB machines. Stop at memory pressure. Fill in measured RAM/GPU
+peaks and the hardware measurement only after these checks, then validate the
+catalog before proposing an opt-in entry. No change to `best.toml` is implied.
+
 ## Build a runtime image
 
 A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `basalt-cuda`, `gufo`, `gufo-ds41`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `voice-danish-cpu`, `voice-cuda`, `voice-rocm`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-dsv41-1x`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small` and `basalt-cuda-x86`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:

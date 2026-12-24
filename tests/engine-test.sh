@@ -57,6 +57,37 @@ def raises(name, fn, message=""):
   check(name, False, "expected LocalError")
 
 
+# A simultaneous burst measures client-visible queueing, not a sum of per-stream rates.
+import threading
+started = threading.Barrier(2, timeout=5)
+prompts = set()
+def stream(prompt, model, key, **kwargs):
+  prompts.add(prompt)
+  started.wait()
+  return {"ttft_s": 0.25, "completion_tokens": 9, "total_s": 1.0}
+
+burst = bench.bench_burst("model", "test", 2, request=stream)
+check("burst sends distinct prompts concurrently", len(prompts) == 2 and len(burst["requests"]) == 2)
+check("burst counts all output tokens", burst["completion_tokens"] == 18 and burst["ttft_p95_s"] == 0.25)
+raises("burst rejects missing usage", lambda: bench.bench_burst("model", "test", 1, request=lambda *a, **k: {}), "usage")
+
+
+# Exercise the CLI against an in-memory stream without GPU, Podman or a model.
+from contextlib import redirect_stdout
+active_burst = {"recipe_id": "model", "recipe": {"server": {"args": ["--speculative", "mtp"]}},
+                "variant": {"args": ["--sessions", "16"], "ctx": 65536}, "image": "test-image"}
+def fake_stream(*args, **kwargs):
+  return io.BytesIO(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"usage":{"completion_tokens":3}}\n\ndata: [DONE]\n')
+
+with patch.dict(bench.cmd_bench.__globals__, resolve_model=lambda *a, **k: active_burst,
+                endpoint=lambda rid: "http://localhost/v1", key_path=lambda: os.devnull), \
+     patch("urllib.request.urlopen", side_effect=fake_stream), redirect_stdout(io.StringIO()) as out:
+  bench.cmd_bench(["model", "--clients", "16"])
+record = json.loads(out.getvalue())
+check("burst CLI reports the variant and SSE usage rather than chunk counts",
+      record["sessions"] == "16" and record["speculative"] == "mtp" and record["completion_tokens"] == 48)
+
+
 # The launchers put the key in /tmp on a read-only root. Exercise them without a
 # GPU, substituting only the container's tmpfs path and the TensorFold binary.
 launchers_exercised = 0
