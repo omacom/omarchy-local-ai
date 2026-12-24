@@ -18,6 +18,12 @@ run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 gpus = ["nvidia-gb10"]
 reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
 
+# What omarchy models settings may change, by the flags that set it: llama-server's KV cache type
+# for keys and values, and flash attention, which a quantized V cache needs.
+[settings]
+kv_cache = { args = ["--cache-type-k", "--cache-type-v"], replaces = ["-ctk", "-ctv"], values = ["f16", "q8_0", "q4_0"], default = "f16" }
+flash_attn = { args = ["--flash-attn"], replaces = ["-fa"], values = ["on", "off"], default = "auto" }
+
 [inputs]
 model = { arg = "--model" }
 ctx = { arg = "--ctx-size" }

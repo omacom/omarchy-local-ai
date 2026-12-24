@@ -1,0 +1,41 @@
+name = "Gemma 4 12B"
+runtime = "llamacpp"
+vendor = "google"
+architecture = "dense"
+# Images through its projector, loaded via --mmproj.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "amd-gfx1201"
+measured = "measurements/gemma-4-12b-llamacpp-rx9070xt.toml"
+
+# Unsloth's Q4_K_M (7.12 GB) plus the F16 vision projector (0.18 GB). On BFCL V4 through
+# llama.cpp at Q4_K_M: 92.75% simple, 94% multiple and 72% multi-turn tool calls.
+[[artifacts]]
+repo = "unsloth/gemma-4-12b-it-GGUF"
+revision = "fc034cfff751157913579611efad8462ac1be606"
+license = "apache-2.0"
+files = ["gemma-4-12b-it-Q4_K_M.gguf", "mmproj-F16.gguf"]
+model = "gemma-4-12b-it-Q4_K_M.gguf"
+
+# For a discrete card, weights, projector and cache in its VRAM: 8.6 GiB measured at 64K on an
+# RX 9070 XT; 32K estimated below that.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 2
+peak_gpu_gib = 9
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 2
+peak_gpu_gib = 8
+
+# Google's generation defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[server]
+args = ["--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--mmproj", "/models/mmproj-F16.gguf", "--mmproj-offload"]

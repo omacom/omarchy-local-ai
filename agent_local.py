@@ -38,6 +38,7 @@ import termios
 import threading
 import time
 import tomllib
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -257,6 +258,9 @@ MAX_SHM_GIB = 16
 # A machine joined to another of its kind by a direct ConnectX-7 cable runs recipes across both
 # as one GPU family of its own, with each machine's memory as the per-node figure.
 PAIR_FAMILIES = {"nvidia-gb10": "nvidia-gb10-pair"}
+# Several discrete cards in this machine run a recipe across all of them as one GPU of its own,
+# with their VRAM summed, when its runtime splits a model's layers over every card it is given
+# (split_cards) and runs on each of them.
 # The link's NCCL settings, which the engine finds on each machine at every start.
 PAIR_NCCL = ("NCCL_SOCKET_IFNAME", "NCCL_IB_HCA", "NCCL_IB_GID_INDEX")
 
@@ -440,6 +444,9 @@ def amd_gpus(kfd_root="/sys/class/kfd/kfd/topology/nodes", drm_root="/sys/class/
       "unified": unified,
       "memory_gib": round(gib(vram + gtt if unified else vram), 2),
       "sysfs": device,
+      # A card's PCI address, which fdinfo's drm-pdev carries: a discrete card holds a model in
+      # its own VRAM, an APU in the BIOS-carved UMA VRAM, and both are found by this address.
+      "pdev": os.path.basename(os.path.realpath(device)),
     }
     if not unified:
       # A discrete card holds a model in its own VRAM, like a discrete NVIDIA card: what spills
@@ -448,7 +455,6 @@ def amd_gpus(kfd_root="/sys/class/kfd/kfd/topology/nodes", drm_root="/sys/class/
         "memory_gib": card["vram_gib"],
         "max_memory_gib": card["vram_gib"],
         "vram_class": vram_class(card["vram_gib"]),
-        "pdev": os.path.basename(os.path.realpath(device)),
       })
     gpus.append(card)
   return gpus
@@ -543,6 +549,7 @@ def intel_gpus(ram_gib, drm_root="/sys/class/drm"):
       "unified": True,
       "memory_gib": round(memory, 2),
       "sysfs": "",
+      "pdev": address,
     })
   return gpus
 
@@ -584,12 +591,13 @@ def _nvidia_smi(query, device=None):
 
 def nvidia_gpus():
   gpus = []
-  for line in _nvidia_smi("index,name,memory.total,compute_cap,uuid,driver_version"):
+  for line in _nvidia_smi("index,name,memory.total,compute_cap,uuid,pci.bus_id,driver_version"):
     parts = [part.strip() for part in line.split(",")]
     if len(parts) < 5:
       continue
     index, name, total_mib, compute_cap, uuid = parts[:5]
-    driver = parts[5] if len(parts) > 5 else ""
+    bus = parts[5].lower()[-12:] if len(parts) > 5 else ""
+    driver = parts[6] if len(parts) > 6 else ""
     try:
       vram_gib = round(float(total_mib) / 1024, 2)
     except ValueError:
@@ -610,6 +618,7 @@ def nvidia_gpus():
       "driver_version": driver,
       "nvidia_index": index,
       "nvidia_uuid": uuid,
+      "pdev": bus,
       "sysfs": "",
     })
   return gpus
@@ -625,6 +634,201 @@ def gpu_rank(gpu):
 def discrete_gpu(gpu):
   """A card with its own VRAM, a discrete NVIDIA, AMD or Intel GPU: its weights live apart from host RAM."""
   return gpu.get("vendor") in ("nvidia", "amd", "intel") and not gpu.get("unified", True)
+
+
+def gpu_cards(gpu):
+  """The cards behind a GPU entry: each card of a combined one, else the GPU itself."""
+  return gpu.get("cards") or [gpu]
+
+
+def combined_gpus(gpus):
+  """One combined GPU of all the discrete cards one image can drive together, their VRAM summed:
+  AMD and Intel cards through Vulkan on their render nodes, NVIDIA cards through CUDA. It is
+  named for its families, each with its count: amd-gfx1201-x2, amd-gfx1100+amd-gfx1201. Where
+  the cards are of several families, each family of two or more is combined on its own as well,
+  for a runtime that can't drive the others: two RTX 4090s beside a card its CUDA targets leave out."""
+  pools = {}
+  for gpu in gpus:
+    if discrete_gpu(gpu):
+      pools.setdefault(gpu["vendor"] == "nvidia", []).append(gpu)
+  groups = []
+  for cards in pools.values():
+    groups.append(cards)
+    families = {card["family"] for card in cards}
+    if len(families) > 1:
+      groups.extend(same for family in sorted(families) if len(same := [card for card in cards if card["family"] == family]) > 1)
+  combined = []
+  for cards in groups:
+    if len(cards) < 2:
+      continue
+    counts = {}
+    for card in cards:
+      counts[card["family"]] = counts.get(card["family"], 0) + 1
+    family = "+".join(name if count == 1 else f"{name}-x{count}" for name, count in sorted(counts.items()))
+    vram = round(sum(card["vram_gib"] for card in cards), 2)
+    combined.append(dict(cards[0], family=family, cards=cards, vram_gib=vram,
+                         memory_gib=vram, max_memory_gib=vram, vram_class=vram_class(vram)))
+  return combined
+
+
+# A card driving a display keeps this much of its VRAM for the desktop when a model could go on
+# another, and one busier than BUSY_PERCENT (a game, say) isn't given a model another card can take.
+DISPLAY_RESERVE_GIB = 1.5
+BUSY_PERCENT = 40
+
+
+def card_id(card):
+  """What names one card from run to run: its CUDA UUID, else its render node."""
+  return card.get("nvidia_uuid") or card.get("render_node") or card.get("family", "")
+
+
+def card_pool(profile, gpu, runtime=None):
+  """The combined GPU a discrete card, or several, belongs to, or None: the one of all the cards
+  driven together, or with a runtime, the largest that runtime can split a model across."""
+  ids = {card_id(card) for card in gpu_cards(gpu)}
+  pools = [pool for pool in profile["gpus"] if pool.get("cards") and ids <= {card_id(card) for card in pool["cards"]}]
+  if runtime is not None:
+    pools = [pool for pool in pools if runtime_supports(runtime, pool)]
+  return max(pools, key=lambda pool: len(pool["cards"]), default=None)
+
+
+def card_device_dir(card):
+  if card.get("sysfs"):
+    return card["sysfs"]
+  if card.get("render_node"):
+    return os.path.realpath(os.path.join("/sys/class/drm", os.path.basename(card["render_node"]), "device"))
+  return ""
+
+
+def drives_display(card, drm_root="/sys/class/drm"):
+  """Whether a monitor is connected to the card: NVIDIA's says so itself, another's DRM connectors do."""
+  if card.get("vendor") == "nvidia":
+    return any(value.lower() == "enabled" for value in _nvidia_smi("display_active", card.get("nvidia_uuid") or card.get("nvidia_index")))
+  try:
+    names = [name for name in os.listdir(os.path.join(card_device_dir(card), "drm")) if re.fullmatch(r"card\d+", name)]
+    connectors = os.listdir(drm_root)
+  except OSError:
+    return False
+  return any(_read(os.path.join(drm_root, connector, "status")) == "connected"
+             for name in names for connector in connectors if connector.startswith(name + "-"))
+
+
+def card_busy_percent(card, samples=3, interval=0.2):
+  """How busy the card is, over a moment: a game or another job keeps it high. 0 where the driver doesn't say."""
+  readings = []
+  for sample in range(samples):
+    if sample:
+      time.sleep(interval)
+    if card.get("vendor") == "nvidia":
+      values = _nvidia_smi("utilization.gpu", card.get("nvidia_uuid") or card.get("nvidia_index"))
+      value = values[0] if values else ""
+    else:
+      value = _read(os.path.join(card_device_dir(card), "gpu_busy_percent"))
+    try:
+      readings.append(float(value))
+    except ValueError:
+      return 0.0
+  return sum(readings) / len(readings)
+
+
+def card_speeds(catalog, recipe, profile, cards):
+  """Each card's measured decode speed for the recipe, when every one has one; else None, as which
+  is faster can't be told."""
+  speeds = [(load_measurement(catalog, recipe, profile, card).get("long") or {}).get("decode_tok_s") for card in cards]
+  return speeds if all(speeds) else None
+
+
+def place(profile, manifest, variant=None, catalog=None, probe=True):
+  """The cards a model starts on. One that fits a card runs on one, chosen among those with room
+  for it now: one not busy with something else first (a game), then the faster where the recipe
+  was measured on each, then one driving no display, then the one with the most free. A
+  display's card needs room for the desktop beside the model. When no one card has that room, a
+  runtime that can split the model across the cards does, and a model too big for any card always
+  is split. probe=False leaves out how busy the cards are and how fast, for the status written
+  twice a second, which only asks whether a start would fit."""
+  gpu = choose_gpu(profile, manifest.get("gpu"))
+  pool = card_pool(profile, gpu) if discrete_gpu(gpu) else None
+  if not pool:
+    return gpu
+  pinned = pinned_card(profile, manifest)
+  if pinned:
+    return pinned
+  variant = variant or manifest["variant"]
+  runtime = manifest.get("runtime") or {}
+  need = variant["peak_gpu_gib"]
+  frees = {}
+  for card in pool["cards"]:
+    if card["memory_gib"] >= need and runtime_supports(runtime, card):
+      frees[card_id(card)] = (card, free_memory(card)[1], drives_display(card))
+  roomy = [(card, free, display) for card, free, display in frees.values()
+           if free >= need + (DISPLAY_RESERVE_GIB if display else 0)]
+  if roomy:
+    busy = {card_id(card): probe and card_busy_percent(card) >= BUSY_PERCENT for card, _, _ in roomy}
+    speeds = None
+    if probe and catalog is not None and len({card["family"] for card, _, _ in roomy}) > 1:
+      speeds = card_speeds(catalog, manifest["recipe"], profile, [card for card, _, _ in roomy])
+    fast = {card_id(card): bool(speeds) and speed >= 0.9 * max(speeds) for (card, _, _), speed in zip(roomy, speeds or [0] * len(roomy))}
+    return max(roomy, key=lambda item: (not busy[card_id(item[0])], fast[card_id(item[0])], not item[2], item[1]))[0]
+  split = card_pool(profile, gpu, runtime)
+  if split:
+    return split
+  tight = [(card, free) for card, free, _ in frees.values() if free >= need]
+  return max(tight, key=lambda item: item[1])[0] if tight else gpu
+
+
+def single_cards(profile):
+  return [card for card in profile["gpus"] if not card.get("cards") and not card.get("nodes")]
+
+
+def pinned_card(profile, manifest):
+  """The card a model is pinned to with omarchy models settings --gpu, while it's in the pool of
+  the GPU it was set up for; else None, and place() chooses."""
+  pin = manifest.get("pin")
+  if not pin:
+    return None
+  try:
+    gpu = choose_gpu(profile, manifest.get("gpu"))
+  except LocalError:
+    # The kind of card it was set up for is gone with the pinned one: a stale pin.
+    return None
+  pool = card_pool(profile, gpu) if discrete_gpu(gpu) else None
+  return next((card for card in (pool["cards"] if pool else []) if card_id(card) == pin), None)
+
+
+def pci_address(card):
+  """The card's PCI address, as 0000:0c:00.0, which GPU tools (rocm-smi, nvidia-smi, Vulkan,
+  btop) number cards in the order of; else ""."""
+  for address in (os.path.basename(card_device_dir(card)), card.get("pdev") or ""):
+    if re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", address.lower()):
+      return address.lower()
+  return ""
+
+
+def gpu_numbers(profile, gpu):
+  """The numbers of the cards a GPU entry runs on: [1] for the second, [0, 1] for both. Counted
+  from 0 in PCI address order, as GPU tools number them (not the kernel's cardN, which can run the
+  other way), where every card has one; else in the order they're found. Empty with only one GPU."""
+  singles = single_cards(profile)
+  if len(singles) < 2:
+    return []
+  addresses = [pci_address(card) for card in singles]
+  ordered = sorted(singles, key=lambda card: addresses[singles.index(card)]) if all(addresses) else singles
+  numbers = {card_id(card): number for number, card in enumerate(ordered)}
+  return [numbers[card_id(card)] for card in gpu_cards(gpu) if card_id(card) in numbers]
+
+
+def model_gpu(profile, manifest):
+  """The GPU a model runs on as last started: the cards place() chose, else the one it was set up for."""
+  gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+  placed = manifest.get("placement")
+  pool = card_pool(profile, gpu) if placed and discrete_gpu(gpu) else None
+  # Any of the pool's cards, or any smaller pool of them: a model can split over a pair of
+  # the three cards when its runtime can't drive the third.
+  members = {card_id(card) for card in pool["cards"]} if pool else set()
+  for candidate in profile["gpus"] if pool else []:
+    if {card_id(card) for card in gpu_cards(candidate)} <= members and [card_id(card) for card in gpu_cards(candidate)] == placed:
+      return candidate
+  return gpu
 
 
 def discrete_variant(variant):
@@ -768,6 +972,7 @@ def machine_profile():
     gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": "", "driver_version": driver})
   else:
     gpus.extend(nvidia_gpus())
+  gpus.extend(combined_gpus(gpus))
   uma_vram = sum(_uma_vram_gib(gpu) for gpu in gpus)
   profile = {"platform": platform, "ram_gib": round(ram, 2),
              "ram_class": ram_class(ram + uma_vram, spark=platform in NVIDIA_UNIFIED_FAMILIES), "gpus": gpus}
@@ -803,8 +1008,9 @@ def choose_gpu(profile, family=None):
 def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
   """The GPU a recipe runs on here: the one named, else the best of this machine's GPUs its
   runtime runs on that fits a variant (a pair machine still runs single-node recipes on its own
-  GPU, a CPU runtime runs on CPU even without a supported GPU, and when none fits it falls back
-  to the highest-ranked matching GPU so the caller reports that shortfall)."""
+  GPU, a CPU runtime runs on CPU even without a supported GPU, a model that fits one card stays
+  off the other cards, and when none fits it falls back to the highest-ranked matching GPU so
+  the caller reports that shortfall)."""
   if family:
     return choose_gpu(profile, family)
   if runtime is not None:
@@ -826,7 +1032,7 @@ def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
         except LocalError:
           pass
       if fitting:
-        return max(fitting, key=gpu_rank)
+        return max(fitting, key=lambda gpu: (-len(gpu_cards(gpu)), gpu_rank(gpu)))
     return max(matches, key=gpu_rank)
   return choose_gpu(profile)
 
@@ -1124,6 +1330,30 @@ def validate_runtime(rid, runtime, root=None):
       errors.append(f"{where}.compute_caps: only applies to NVIDIA runtimes using cdi-nvidia")
   if "arch" in runtime and runtime["arch"] not in ("x86_64", "aarch64"):
     errors.append(f"{where}.arch: must be x86_64 or aarch64")
+  settings = runtime.get("settings", {})
+  if not isinstance(settings, dict):
+    errors.append(f"{where}.settings: must be a table")
+    settings = {}
+  for name, mapping in settings.items():
+    if name not in SETTING_VALUES:
+      errors.append(f"{where}.settings.{name}: not a setting ({', '.join(SETTING_VALUES)})")
+      continue
+    if not isinstance(mapping, dict) or set(mapping) - {"args", "replaces", "values", "default"}:
+      errors.append(f"{where}.settings.{name}: must have args, values and default, and may have replaces")
+      continue
+    flags = mapping.get("args", []) + mapping.get("replaces", []) if isinstance(mapping.get("args"), list) and isinstance(mapping.get("replaces", []), list) else None
+    if not mapping.get("args") or flags is None or not all(isinstance(flag, str) and ARG_RE.match(flag) for flag in flags):
+      errors.append(f"{where}.settings.{name}: args and replaces must be lists of flags, args not empty")
+    values = mapping.get("values")
+    if not isinstance(values, list) or not values or not all(value in SETTING_VALUES[name] for value in values):
+      errors.append(f"{where}.settings.{name}.values: must list some of {', '.join(SETTING_VALUES[name])}")
+    elif mapping.get("default") not in SETTING_VALUES[name]:
+      errors.append(f"{where}.settings.{name}.default: must be one of {', '.join(SETTING_VALUES[name])}")
+  if "split_cards" in runtime:
+    if not isinstance(runtime["split_cards"], bool):
+      errors.append(f"{where}.split_cards: must be true or false")
+    elif runtime["split_cards"] and not {"render", "cdi-nvidia"} & set(devices):
+      errors.append(f"{where}.split_cards: only applies to runtimes using render or cdi-nvidia devices")
   port = runtime.get("port")
   if not isinstance(port, int) or not 1 <= port <= 65535:
     errors.append(f"{where}.port: must be 1-65535")
@@ -1723,6 +1953,10 @@ class Catalog:
     self.recipes = _load_toml_dir(root, "recipes")
     with open(os.path.join(root, "best.toml"), "rb") as handle:
       self.best = tomllib.load(handle)
+    self.fleets = {}
+    if os.path.exists(os.path.join(root, "fleets.toml")):
+      with open(os.path.join(root, "fleets.toml"), "rb") as handle:
+        self.fleets = tomllib.load(handle)
 
   def errors(self):
     errors = []
@@ -1738,6 +1972,7 @@ class Catalog:
     for rid, recipe in self.recipes.items():
       errors += validate_recipe(rid, recipe, valid, self.root, invalid)
     errors += validate_best(self.best, self.recipes, self.root, self.runtimes)
+    errors += validate_fleets(getattr(self, "fleets", {}), self.recipes)
     return errors
 
 
@@ -1811,6 +2046,8 @@ def runtime_supports(runtime, gpu):
     return False
   if bool(runtime.get("pair")) != (gpu.get("nodes", 1) == 2):
     return False
+  if gpu.get("cards"):
+    return bool(runtime.get("split_cards")) and all(runtime_supports(runtime, card) for card in gpu["cards"])
   if runtime_is_cpu(runtime):
     return True
   if gpu["vendor"] == "cpu":
@@ -1914,7 +2151,7 @@ def local_held_vram_gib(gpu):
   return gib(held)
 
 
-def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
+def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False, runtime=None):
   """The variant to set up on a discrete card that something besides local models shares, such
   as the desktop it drives. Fit goes by the card's size, so the largest variant can fit a card
   and never what the desktop leaves of it: a 15 GiB variant on a 16 GB card whose desktop holds
@@ -1922,7 +2159,10 @@ def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
   can give. An explicitly requested context can only use variants at that context."""
   if not discrete_gpu(gpu) or variant["peak_gpu_gib"] <= 0:
     return variant
-  room = free_memory(gpu)[1] + local_held_vram_gib(gpu)
+  # One card of several is judged by the roomiest its runtime can run on, where its start places it.
+  pool = card_pool(profile, gpu) if not gpu.get("cards") else None
+  cards = [card for card in (pool["cards"] if pool else [gpu]) if runtime is None or runtime_supports(runtime, card)] or [gpu]
+  room = max(free_memory(card)[1] + local_held_vram_gib(card) for card in cards)
   if variant["peak_gpu_gib"] <= room:
     return variant
   ctx = variant.get("ctx")
@@ -2086,6 +2326,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
       cls_rank,
       specific_gpu,
       bool(measured),
+      own is None or len(gpu_cards(own)) == 1,
       (variant.get("ctx") or 0) if variant else 0,
       variant_memory_gib(variant) or 0,
     )
@@ -2123,8 +2364,9 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     })
   # Only offer one build of each (kind, name) on a machine: keep the strongest fitting recipe
   # (non-hidden over experimental/retired, GPU over CPU, recommended over not, chip-specific
-  # runtime over vendor-wide, measured on this chip over unmeasured, then larger context and
-  # memory footprint) and hide the smaller/fallback builds unless already installed.
+  # runtime over vendor-wide, measured on this chip over unmeasured, on one card over split
+  # across several, then larger context and memory footprint) and hide the smaller/fallback
+  # builds unless already installed.
   winners = {}
   for row in rows:
     if not row["available"]:
@@ -2718,6 +2960,11 @@ def fileset_dir(rid, fileset):
   return os.path.join(data_dir(), "models", rid, fileset)
 
 
+def weights_id(rid):
+  """The model whose files a model runs from: a copy's original, else itself."""
+  return (load_model(rid) or {}).get("copy_of") or rid
+
+
 def prune_filesets(rid, keep):
   """After a setup commits, drop this recipe's other file sets."""
   base = os.path.join(data_dir(), "models", rid)
@@ -2727,8 +2974,10 @@ def prune_filesets(rid, keep):
   # A paired recipe's rank folders go with their file set, and only the current generation's stay.
   generation = rank_generation(manifest.get("runtime"))
   current = f"{keep}.{generation}." if generation else f"{keep}."
+  # A running copy's unit mounts the set it started on until its next start moves it to this one.
+  kept = {keep} | {(load_model(other) or {}).get("fileset") for other in copies_of(rid) if unit_active(other)}
   for name in os.listdir(base):
-    if name != keep and not name.startswith(current):
+    if name not in kept and not name.startswith(current):
       shutil.rmtree(os.path.join(base, name), ignore_errors=True)
   # The peer's copies too, once the setup that replaced them is the current one.
   setup = manifest.get("pair")
@@ -2853,6 +3102,249 @@ def _quote(value):
   return f'"{escaped}"'
 
 
+# ---------------------------------------------------------------- user settings
+#
+# A text model's context, KV cache type and flash attention can be chosen per model where its
+# runtime says how (its `settings` table; context goes through the ctx input). The model then runs
+# a variant of its own, with memory estimated from the recipe's measured variants: the cache grows
+# with context at the rate two measured contexts of the same setup show, or, with one, at what the
+# model file's attention shape gives.
+
+CONTEXT_SIZES = (8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576)
+# Bytes per cached value: llama.cpp's q8_0, q5_1, q5_0, q4_1 and q4_0 blocks hold 32 values each.
+KV_CACHE_BYTES = {"f32": 4.0, "f16": 2.0, "bf16": 2.0, "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32, "q4_1": 20 / 32, "q4_0": 18 / 32}
+FLASH_ATTN_VALUES = ("on", "off", "auto")
+SETTING_VALUES = {"kv_cache": tuple(KV_CACHE_BYTES), "flash_attn": FLASH_ATTN_VALUES}
+# Added to an estimate that grows past the measured variant it starts from.
+ESTIMATE_MARGIN_GIB = 0.5
+# llama.cpp's physical batch when a recipe doesn't set one.
+DEFAULT_UBATCH = 512
+GGUF_SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+
+
+def gguf_metadata(path):
+  """A GGUF file's metadata, without its arrays of strings (the tokenizer's vocabulary)."""
+  meta = {}
+  with open(path, "rb") as handle:
+    if handle.read(4) != b"GGUF":
+      raise LocalError(f"{os.path.basename(path)} isn't a GGUF file")
+    version, _, count = struct.unpack("<IQQ", handle.read(20))
+    if version < 2:
+      raise LocalError(f"{os.path.basename(path)} is GGUF version {version}, older than 2")
+
+    def string():
+      size, = struct.unpack("<Q", handle.read(8))
+      return handle.read(size).decode("utf-8", "replace")
+
+    def value(kind):
+      if kind == 8:
+        return string()
+      if kind == 9:
+        inner, size = struct.unpack("<IQ", handle.read(12))
+        if inner == 8:
+          for _ in range(size):
+            length, = struct.unpack("<Q", handle.read(8))
+            handle.seek(length, os.SEEK_CUR)
+          return None
+        if inner not in GGUF_SCALARS:
+          raise LocalError(f"{os.path.basename(path)} has a nested array in its metadata")
+        fmt = GGUF_SCALARS[inner]
+        return list(struct.unpack(f"<{size}{fmt}", handle.read(struct.calcsize(fmt) * size)))
+      if kind not in GGUF_SCALARS:
+        raise LocalError(f"{os.path.basename(path)} has metadata of unknown type {kind}")
+      fmt = "<" + GGUF_SCALARS[kind]
+      return struct.unpack(fmt, handle.read(struct.calcsize(fmt)))[0]
+
+    for _ in range(count):
+      key = string()
+      kind, = struct.unpack("<I", handle.read(4))
+      meta[key] = value(kind)
+  return meta
+
+
+def attention_shape(meta):
+  """What a model's KV cache and attention scores take per token, from its GGUF metadata: its query
+  heads, the key and value heads summed over the layers that cache them, their widths, and the
+  longest context it was trained for. None when the metadata doesn't say."""
+  arch = meta.get("general.architecture")
+  get = lambda key: meta.get(f"{arch}.{key}")
+  layers, heads, kv_heads = get("block_count"), get("attention.head_count"), get("attention.head_count_kv")
+  if not arch or not layers or not heads:
+    return None
+  heads = max(heads) if isinstance(heads, list) else heads
+  if isinstance(kv_heads, list):
+    cached = sum(kv_heads)
+  else:
+    cached = (kv_heads or heads) * layers
+    # A hybrid model caches keys only in its attention layers, one in every interval.
+    if get("full_attention_interval"):
+      cached //= get("full_attention_interval")
+  width = get("embedding_length")
+  key_length = get("attention.key_length") or (width // heads if width else None)
+  if not key_length or not cached:
+    return None
+  return {"heads": heads, "kv_heads": cached, "key_length": key_length,
+          "value_length": get("attention.value_length") or key_length, "context_length": get("context_length")}
+
+
+def model_shape(rid, manifest):
+  """The attention shape of a model that's set up, read from its model file once and kept."""
+  if "attention_shape" in manifest:
+    return manifest["attention_shape"]
+  model = manifest.get("roles", {}).get("model", "")
+  shape = None
+  if model.endswith(".gguf"):
+    with contextlib.suppress(OSError, LocalError, struct.error):
+      shape = attention_shape(gguf_metadata(os.path.join(fileset_dir(manifest.get("copy_of") or rid, manifest["fileset"]), model)))
+  return shape
+
+
+def arg_value(argv, flags):
+  """The value the last of `flags` takes in argv, or None."""
+  value = None
+  for index, part in enumerate(argv[:-1]):
+    if part in flags:
+      value = argv[index + 1]
+  return value
+
+
+def without_args(argv, flags):
+  """argv without `flags` and the value each takes."""
+  kept, skip = [], False
+  for part in argv:
+    if skip:
+      skip = False
+    elif part in flags:
+      skip = True
+    else:
+      kept.append(part)
+  return kept
+
+
+def setting_flags(mapping):
+  return mapping["args"] + mapping.get("replaces", [])
+
+
+def recipe_settings(recipe, runtime, variant):
+  """What the recipe runs with for each setting its runtime has: its context, and the value its
+  server arguments give, else the runtime's default."""
+  argv = recipe.get("server", {}).get("args", []) + variant.get("args", [])
+  values = {"ctx": variant.get("ctx")}
+  for name, mapping in runtime.get("settings", {}).items():
+    values[name] = arg_value(argv, setting_flags(mapping)) or mapping["default"]
+  return values
+
+
+def settings_configurable(recipe, runtime):
+  return recipe_kind(recipe) == "text" and not runtime.get("pair") and "ctx" in runtime.get("inputs", {})
+
+
+def setting_options(recipe, runtime, base, shape):
+  """The values each setting can take for this model: contexts up to the longest it was trained
+  for (else its longest measured), and the runtime's values, flash attention off only when the
+  model file says what its attention scores take without it."""
+  measured = sorted({v["ctx"] for v in recipe.get("variant", []) if v.get("ctx") and discrete_variant(v) == discrete_variant(base)})
+  longest = (shape or {}).get("context_length") or max(measured or [base.get("ctx") or 0])
+  options = {"ctx": sorted({size for size in CONTEXT_SIZES if size <= longest} | set(measured))}
+  for name, mapping in runtime.get("settings", {}).items():
+    values = list(mapping["values"])
+    if name == "flash_attn" and not shape:
+      values = [v for v in values if v != "off"] or values
+    options[name] = values
+  return options
+
+
+def measured_peer(recipe, base):
+  """The measured variant of the same setup as the base at the context nearest it, or None."""
+  peers = [v for v in recipe.get("variant", [])
+           if v.get("ctx") and base.get("ctx") and v["ctx"] != base["ctx"]
+           and discrete_variant(v) == discrete_variant(base) and v.get("args") == base.get("args")]
+  return min(peers, key=lambda v: abs(v["ctx"] - base["ctx"])) if peers else None
+
+
+def ram_per_gpu_gib(recipe, base):
+  """How much host RAM a model takes for each GiB more of GPU memory: as the base and the nearest
+  other measured context of the same setup show, else 1 where the GPU's share is RAM (unified
+  memory) and 0 where it's a card's own. Weights kept in RAM beside a card take the same RAM
+  at every context, however unified the variant looks."""
+  peer = measured_peer(recipe, base)
+  if peer and peer["peak_gpu_gib"] != base["peak_gpu_gib"]:
+    slope = (peer["peak_ram_gib"] - base["peak_ram_gib"]) / (peer["peak_gpu_gib"] - base["peak_gpu_gib"])
+    return min(1.0, max(0.0, slope))
+  return 0.0 if discrete_variant(base) else 1.0
+
+
+def kv_gib_per_token(recipe, base, shape, kv_cache):
+  """GiB one token of context takes, with the recipe's own KV cache type: the slope between the
+  base variant and the nearest other measured context of the same setup, else the model file's
+  key and value widths. None when neither says."""
+  peer = measured_peer(recipe, base)
+  if peer:
+    slope = (peer["peak_gpu_gib"] - base["peak_gpu_gib"]) / (peer["ctx"] - base["ctx"])
+    if slope > 0:
+      return slope
+  if shape:
+    return shape["kv_heads"] * (shape["key_length"] + shape["value_length"]) * KV_CACHE_BYTES[kv_cache] / 2**30
+  return None
+
+
+def attention_scores_gib(recipe, variant_args, shape, ctx, flash_attn):
+  """What attention scores take without flash attention: one batch of queries against the whole
+  context, in f32, for every head. Flash attention computes them in tiles instead."""
+  if flash_attn != "off" or not shape:
+    return 0.0
+  ubatch = arg_value(recipe.get("server", {}).get("args", []) + variant_args, ("--ubatch-size", "-ub"))
+  return int(ubatch or DEFAULT_UBATCH) * ctx * shape["heads"] * 4 / 2**30
+
+
+def apply_settings(recipe, runtime, base, settings, shape):
+  """The variant a model runs with `settings` over its measured `base`, its memory estimated.
+  `settings` holds what the user chose; whatever matches the recipe falls away, and with nothing
+  left the base variant is returned as it is."""
+  if not settings:
+    return base
+  if not settings_configurable(recipe, runtime):
+    raise LocalError("This model's settings can't be changed")
+  default = recipe_settings(recipe, runtime, base)
+  options = setting_options(recipe, runtime, base, shape)
+  chosen = dict(default)
+  for name, value in settings.items():
+    if name not in options:
+      raise LocalError(f"This model has no {name} setting")
+    if value not in options[name]:
+      raise LocalError(f"{name} can't be {value} for this model (choose from {', '.join(str(v) for v in options[name])})")
+    chosen[name] = value
+  if chosen.get("flash_attn") == "off" and chosen.get("kv_cache") not in (None, "f32", "f16", "bf16"):
+    raise LocalError("A quantized KV cache needs flash attention on")
+  if chosen == default:
+    return base
+  # Settings a measured variant of the same setup runs with take its measurement.
+  for variant in recipe.get("variant", []):
+    if discrete_variant(variant) == discrete_variant(base) and recipe_settings(recipe, runtime, variant) == chosen:
+      return variant
+  ctx = chosen["ctx"]
+  per_token = kv_gib_per_token(recipe, base, shape, default.get("kv_cache", "f16"))
+  if per_token is None:
+    raise LocalError("Can't estimate this model's memory at another setting: it has one measured context and no model file metadata")
+  scale = KV_CACHE_BYTES[chosen["kv_cache"]] / KV_CACHE_BYTES[default["kv_cache"]] if "kv_cache" in chosen else 1.0
+  args = base.get("args", [])
+  fixed = base["peak_gpu_gib"] - per_token * base["ctx"] - attention_scores_gib(recipe, args, shape, base["ctx"], default.get("flash_attn"))
+  peak_gpu = max(0.5, fixed + per_token * scale * ctx + attention_scores_gib(recipe, args, shape, ctx, chosen.get("flash_attn")))
+  if peak_gpu > base["peak_gpu_gib"]:
+    peak_gpu += ESTIMATE_MARGIN_GIB
+  peak_ram = max(0.5, base["peak_ram_gib"] + ram_per_gpu_gib(recipe, base) * (peak_gpu - base["peak_gpu_gib"]))
+  overrides = {name: value for name, value in chosen.items() if name != "ctx" and value != default[name]}
+  variant = dict(base, ctx=ctx, peak_gpu_gib=math.ceil(peak_gpu * 10) / 10, peak_ram_gib=math.ceil(peak_ram * 10) / 10, estimated=True)
+  if overrides:
+    variant["settings"] = overrides
+  return variant
+
+
+def base_variant(manifest):
+  """The measured variant a model was set up with, under any settings of the user's."""
+  return manifest.get("base_variant") or manifest["variant"]
+
+
 def server_invocation(runtime, recipe, variant, roles, rid):
   """Returns (entrypoint, argv, env) with the key as KEY_PLACEHOLDER when it's an argument."""
   inputs = runtime["inputs"]
@@ -2898,6 +3390,13 @@ def server_invocation(runtime, recipe, variant, roles, rid):
       env[mapping["env"]] = value
   argv += recipe.get("server", {}).get("args", [])
   argv += variant.get("args", [])
+  for name, value in variant.get("settings", {}).items():
+    mapping = runtime.get("settings", {}).get(name)
+    if mapping is None:
+      raise LocalError(f"Runtime has no {name} setting")
+    argv = without_args(argv, setting_flags(mapping))
+    for flag in mapping["args"]:
+      argv += [flag, value]
   entrypoint = None
   if KEY_PLACEHOLDER in argv:
     script = f'a=(); for x in "$@"; do [[ $x == {KEY_PLACEHOLDER} ]] && x=${KEY_ENV}; a+=("$x"); done; exec "${{a[@]}}"'
@@ -2910,12 +3409,13 @@ def device_lines(runtime, gpu):
   lines = []
   for device in runtime.get("run", {}).get("devices", []):
     if device == "render":
-      lines.append(f"AddDevice={gpu['render_node']}")
+      lines += [f"AddDevice={card['render_node']}" for card in gpu_cards(gpu)]
     elif device == "kfd":
       lines.append("AddDevice=/dev/kfd")
     elif device == "cdi-nvidia":
-      target = gpu.get("nvidia_uuid") or gpu.get("nvidia_index") or "all"
-      lines.append(f"AddDevice=nvidia.com/gpu={target}")
+      for card in gpu_cards(gpu):
+        target = card.get("nvidia_uuid") or card.get("nvidia_index") or "all"
+        lines.append(f"AddDevice=nvidia.com/gpu={target}")
     elif device == "infiniband":
       lines.append("AddDevice=/dev/infiniband")
   return lines
@@ -2943,7 +3443,7 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
   key_mapping = runtime["inputs"]["key"]
   pair = runtime.get("pair")
   port = port_for(rid)
-  model_base = os.path.join("%h", os.path.relpath(os.path.join(data_dir(), "models", rid), home()))
+  model_base = os.path.join("%h", os.path.relpath(os.path.join(data_dir(), "models", weights_id(rid)), home()))
   lines = [
     "# Generated by omarchy-models use; changes are overwritten.",
     "[Unit]",
@@ -3596,7 +4096,7 @@ def post_start_checks(rid, key, runtime=None):
 def warmup_vocabulary(rid, fileset):
   """The model's own vocabulary, from the tokenizer.json in its file set, as text pieces. Only the
   file set: a rank folder's links into /models resolve inside the container, not here."""
-  base = os.path.join(data_dir(), "models", rid, fileset)
+  base = os.path.join(data_dir(), "models", weights_id(rid), fileset)
   for directory, _, names in sorted(os.walk(base)):
     if "tokenizer.json" not in names or directory.count(os.sep) - base.count(os.sep) > 2:
       continue
@@ -3707,6 +4207,9 @@ def _has_headroom(variant, available, gpu_free, uma_free=0.0):
 
 
 def free_memory(gpu):
+  if gpu.get("cards"):
+    frees = [free_memory(card) for card in gpu["cards"]]
+    return frees[0][0], sum(gpu_free for _, gpu_free in frees)
   mem = meminfo()
   # Pages a GPU driver has freed wait in its pool (GPUReclaim), which MemAvailable leaves out:
   # the kernel gives them back under pressure, and the next model loads into them.
@@ -3719,7 +4222,12 @@ def free_memory(gpu):
       gpu_free = max(0.0, gpu["memory_gib"] - gib(used))
       available += _uma_vram_free_gib(gpu, vram_used=vram_used)
     else:
-      gpu_free = max(0.0, gpu["memory_gib"] - gib(vram_used))
+      used = gib(vram_used)
+      # A card with no display runtime-suspends when idle, and the driver moves what its VRAM
+      # held into GTT until the models there next run: they hold it all the same.
+      if gib(_amd_gtt_used_bytes(gpu)) > 1:
+        used = max(used, held_gib(gpu))
+      gpu_free = max(0.0, gpu["memory_gib"] - used)
   elif gpu["vendor"] == "intel" and discrete_gpu(gpu):
     vram = xe_vram(gpu["render_node"])
     if vram:
@@ -3732,6 +4240,20 @@ def free_memory(gpu):
       with contextlib.suppress(ValueError):
         gpu_free = round(float(lines[0]) / 1024, 2)
   return available, gpu_free
+
+
+def held_gib(card):
+  """What the models running on a card hold of it: as measured, else as estimated."""
+  key = card_id(card)
+  held = 0.0
+  for rid in known_models():
+    manifest = load_model(rid) or {}
+    placement = manifest.get("placement") or []
+    if key not in placement or not unit_active(rid):
+      continue
+    used = (manifest.get("observed") or {}).get("gpu_used_gib") or (manifest.get("variant") or {}).get("peak_gpu_gib") or 0
+    held += used / len(placement)
+  return held
 
 
 def top_memory_users(count=3):
@@ -3860,9 +4382,9 @@ def make_room(variant, gpu, profile, keep):
     cgroup = props["ControlGroup"]
     manifest = load_model(rid) or {}
     try:
-      model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+      held_gpu = model_gpu(profile, manifest)
     except LocalError:
-      model_gpu = {}
+      held_gpu = {}
     need_ram_measure = ram_gap > 0 or peer_gap > 0 or (not discrete_vram and gpu_gap > 0)
     if need_ram_measure:
       raw_ram = held_bytes(cgroup)
@@ -3874,8 +4396,8 @@ def make_room(variant, gpu, profile, keep):
     if discrete_vram:
       g = gib(gpu_held_vram_bytes(cgroup, gpu))
     elif (gpu.get("vendor") != "cpu"
-          and model_gpu.get("vendor") == gpu.get("vendor")
-          and model_gpu.get("render_node") == gpu.get("render_node")
+          and held_gpu.get("vendor") == gpu.get("vendor")
+          and held_gpu.get("render_node") == gpu.get("render_node")
           and manifest.get("variant", {}).get("peak_gpu_gib", 0) > 0):
       g = r
     else:
@@ -5070,7 +5592,8 @@ def cmd_use(argv):
       say(f"{rid} is experimental: kept for trying, and not recommended for any machine")
     elif recipe.get("retired"):
       say(f"{rid} is retired: no longer offered or recommended, and kept so a setup of it keeps working")
-  roomy = variant if args.for_voice else roomy_variant(catalog.recipes[rid], variant, profile, gpu, allow_shorter=args.ctx is None)
+  roomy = variant if args.for_voice else roomy_variant(catalog.recipes[rid], variant, profile, gpu, allow_shorter=args.ctx is None,
+                                                                  runtime=catalog.runtimes.get(catalog.recipes[rid]["runtime"]))
   if roomy is not variant:
     context = f" with a {roomy['ctx']:,}-token context" if roomy.get("ctx") != variant.get("ctx") else ""
     say(f"Its largest setup needs {variant['peak_gpu_gib']:g} GiB of GPU memory. "
@@ -5255,6 +5778,19 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   if variant != compatibility(catalog, rid, profile, gpu, variant.get("ctx"))[0]:
     # Set up for the room the card had: kept, so the larger variant isn't offered as an update.
     manifest["variant_for_room"] = True
+  # The settings chosen for an earlier setup carry over to this one, and so does the card it was
+  # pinned to, while that card is still here.
+  previous = load_model(rid) or {}
+  settings = previous.get("settings")
+  if previous.get("pin"):
+    manifest["pin"] = previous["pin"]
+  if settings and settings_configurable(recipe, runtime):
+    shape = model_shape(rid, manifest)
+    try:
+      variant = apply_settings(recipe, runtime, variant, settings, shape)
+      manifest.update(variant=variant, base_variant=manifest["variant"], settings=settings, attention_shape=shape)
+    except LocalError as error:
+      say(f"Dropping its settings: {error}")
   if runtime.get("pair"):
     pair_setup(rid, manifest, runtime, profile["pair"])
   elif runtime.get("prepare"):
@@ -5262,6 +5798,10 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   _, _, _, skipped = server_invocation(runtime, recipe, variant, roles, rid)
   if skipped:
     say(f"Note: runtime {recipe['runtime']} takes no {', '.join(skipped)} default; clients choose their own")
+  if not for_voice:
+    gpu = place(profile, manifest, variant, catalog=catalog)
+    if discrete_gpu(gpu):
+      manifest["placement"] = [card_id(card) for card in gpu_cards(gpu)]
   # Downloaded is installed: when other models hold the memory it needs,
   # the setup is kept, stopped, and starts later from the panel's play.
   if not unit_active(rid) and load_model(rid) is None:
@@ -5278,6 +5818,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
       path = save_model(manifest, started=False)
       clear_installing(rid)
       prune_filesets(rid, fileset)
+      sync_copies(rid, catalog, profile)
       refresh_list_cache(catalog, profile)
       write_status(catalog, profile)
       say("")
@@ -5295,6 +5836,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   path = save_model(manifest, keep_default=for_voice)
   clear_installing(rid)
   prune_filesets(rid, fileset)
+  sync_copies(rid, catalog, profile)
   refresh_list_cache(catalog, profile)
   write_status(catalog, profile)
   say("")
@@ -5363,7 +5905,7 @@ def start_fit(manifest, profile):
   Rewritten with every start and stop, the moments free memory changes."""
   variant = manifest["variant"]
   try:
-    gpu = choose_gpu(profile, manifest.get("gpu"))
+    gpu = place(profile, manifest, probe=False)
   except LocalError as error:
     return False, error.short
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > gpu["memory_gib"]:
@@ -5396,17 +5938,17 @@ def add_clip_lengths(record, catalog, profile, pending=None):
   A model on its way down still holds its memory until its unit is gone, and one being set up
   holds it from the start, before its setup is saved. A GPU that shares the machine's RAM is
   bounded by that too: the RAM left once the desktop's reserve and the other models' peaks are
-  taken."""
+  taken. A model split across cards holds its share of its peak on each."""
   pending = pending or {}
   manifest_of = lambda rid: pending.get(rid) or load_model(rid)
   def gpu_of(manifest):
     try:
-      gpu = choose_gpu(profile, manifest.get("gpu"))
+      gpu = model_gpu(profile, manifest)
     except LocalError:
       return None
     # A pair's entry is this machine's own GPU, with its memory per node: the same card.
-    family = next((single for single, pair in PAIR_FAMILIES.items() if pair == gpu["family"]), gpu["family"])
-    return gpu, (family, gpu.get("render_node", ""), gpu.get("sysfs", ""))
+    single = lambda family: next((one for one, pair in PAIR_FAMILIES.items() if pair == family), family)
+    return gpu, tuple((single(card["family"]), card.get("render_node", ""), card.get("sysfs", "")) for card in gpu_cards(gpu))
   holding = {}
   for rid, model in record["models"].items():
     loaded = rid in pending or model["unit"] in ("active", "activating", "deactivating", "removing")
@@ -5420,24 +5962,25 @@ def add_clip_lengths(record, catalog, profile, pending=None):
     found = gpu_of(manifest) if model.get("kind") == "video" and recipe.get("video") and manifest else None
     if not found:
       continue
-    gpu, card = found
+    gpu, cards = found
+    mine = set(cards)
     others = {other_id: held for other_id, held in holding.items() if other_id != rid}
-    room = gpu["memory_gib"] - sum(peak_gpu for other_card, peak_gpu, _ in others.values() if other_card == card)
+    room = gpu["memory_gib"] - sum(peak_gpu * len(mine.intersection(theirs)) / len(theirs) for theirs, peak_gpu, _ in others.values())
     if gpu.get("unified"):
       room = min(room, profile["ram_gib"] + _uma_vram_gib(gpu) - desktop_reserve_gib(profile.get("tiny")) - sum(peak_ram for _, _, peak_ram in others.values()))
     elif gpu.get("vendor") == "nvidia":
       _, gpu_free = free_memory(gpu)
       managed_used = sum(
         gib(held_vram_bytes(cg))
-        for mid, (other_card, _, _) in holding.items()
-        if other_card == card and (cg := unit_props(mid, "ControlGroup").get("ControlGroup"))
+        for mid, (theirs, _, _) in holding.items()
+        if mine.intersection(theirs) and (cg := unit_props(mid, "ControlGroup").get("ControlGroup"))
       )
       overhead = max(0.0, gpu["memory_gib"] - gpu_free - managed_used)
       room = max(0.0, room - overhead)
     model["max_seconds"] = clip_seconds(recipe["video"], manifest["variant"]["peak_gpu_gib"], room)
 
 
-def model_record(rid, manifest, profile):
+def model_record(rid, manifest, profile, catalog=None):
   props = unit_props(rid, "ActiveState", "SubState", "Result", "InactiveExitTimestamp", "ActiveExitTimestamp", "StateChangeTimestamp")
   unit = props.get("ActiveState", "inactive") or "inactive"
   # A removal in progress outranks the unit's own state, which passes
@@ -5466,10 +6009,10 @@ def model_record(rid, manifest, profile):
   if not error and unit == "failed":
     error = "Stopped unexpectedly"
   try:
-    model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+    placed_gpu = model_gpu(profile, manifest)
   except LocalError:
-    model_gpu = {}
-  memory_kind = "vram" if (discrete_gpu(model_gpu) and manifest["variant"]["peak_gpu_gib"] > 0) else "ram"
+    placed_gpu = {}
+  memory_kind = "vram" if (discrete_gpu(placed_gpu) and manifest["variant"]["peak_gpu_gib"] > 0) else "ram"
   return {
     # Why the last start failed, shown where the progress bar was.
     "error": error,
@@ -5483,15 +6026,27 @@ def model_record(rid, manifest, profile):
     "kind": recipe_kind(recipe),
     **({"voice_languages": recipe.get("voice_languages", ["en"])} if recipe_kind(recipe) == "voice" else {}),
     "memory_kind": memory_kind,
+    # The GPUs it's loaded on, by number, while it runs on a machine with several.
+    "gpus": gpu_numbers(profile, placed_gpu) if placed_gpu and unit in ("active", "activating", "deactivating") else [],
     # An image model that edits by instruction.
     "edit": bool(recipe.get("edit")),
     **({"vocals": bool(recipe.get("vocals", True))} if recipe_kind(recipe) == "music" else {}),
     "name": recipe.get("name", rid),
+    # A copy of another model set up here, its weights shared: "copy": 2 for the second.
+    **({"copy_of": manifest["copy_of"], "copy": manifest.get("copy_number", 2)} if manifest.get("copy_of") else {}),
+    # Pinned with settings --gpu to the card by this number; null where its start chooses.
+    "pin": gpu_numbers(profile, pinned_card(profile, manifest))[0] if pinned_card(profile, manifest) else None,
     "vendor": vendor,
     "runtime": manifest["runtime_id"],
     "image": manifest["image"],
     # Null for an image model, which has no context.
     "ctx": manifest["variant"].get("ctx"),
+    # Whether `settings` can change its context, KV cache and flash attention, and what was changed.
+    "configurable": settings_configurable(recipe, settings_runtime(manifest, catalog) if catalog else manifest["runtime"]),
+    "settings": manifest.get("settings") or {},
+    "estimated": bool(manifest["variant"].get("estimated")),
+    # What it takes as set up, settings included: VRAM on a discrete GPU, else RAM.
+    "memory_gib": manifest["variant"]["peak_gpu_gib"] if memory_kind == "vram" else variant_memory_gib(manifest["variant"]),
     "unit": unit,
     "sub_state": props.get("SubState", ""),
     "result": props.get("Result", ""),
@@ -5520,21 +6075,28 @@ def pending_update(manifest, catalog, profile):
     runtime = catalog.runtimes.get((recipe or {}).get("runtime"))
     if not recipe or not runtime:
       return None
-    gpu = choose_gpu(profile, manifest["gpu"])
+    gpu = model_gpu(profile, manifest)
     # The context it was set up with stays the user's choice.
-    variant, _ = compatibility(catalog, rid, profile, gpu, manifest["variant"].get("ctx"))
+    base = base_variant(manifest)
+    variant, _ = compatibility(catalog, rid, profile, gpu, base.get("ctx"))
     if variant is None:
       return None
     # A variant set up for the room the card had stays while the recipe still lists it.
-    if manifest.get("variant_for_room") and manifest["variant"] in recipe.get("variant", []):
-      variant = manifest["variant"]
+    if manifest.get("variant_for_room") and base in recipe.get("variant", []):
+      variant = base
+    # Saved settings the catalog no longer takes are dropped by setting it up again, a change in itself.
+    dropped = False
+    try:
+      variant = apply_settings(recipe, runtime, variant, manifest.get("settings"), manifest.get("attention_shape"))
+    except LocalError:
+      dropped = True
     change = {
       # By digest: an image that only moved to another name is the same image.
       "image": runtime["image"].rpartition("@")[2] != manifest["image"].rpartition("@")[2],
       "weights": recipe.get("artifacts") != manifest["recipe"].get("artifacts"),
-      "settings": False,
+      "settings": dropped,
     }
-    if not change["weights"]:
+    if not change["weights"] and not dropped:
       # The same files in the same roles: the units differ only by how the server is run.
       setup = (manifest["roles"], gpu, manifest["fileset"])
       # A pair's workers are started from its manifest's own pair table, not the unit.
@@ -5542,6 +6104,9 @@ def pending_update(manifest, catalog, profile):
                             or runtime.get("warmup") != manifest["runtime"].get("warmup")
                             # What the agent overlays are written from, beside the server's own settings.
                             or recipe.get("reasoning_efforts") != manifest["recipe"].get("reasoning_efforts")
+                            # Which cards a model may spread over is a placement capability the unit
+                            # doesn't carry, so the comparison below can't see it change.
+                            or runtime.get("split_cards") != manifest["runtime"].get("split_cards")
                             or render_container(rid, recipe, dict(runtime, image=manifest["image"]), variant, *setup)
                             != render_container(rid, manifest["recipe"], dict(manifest["runtime"], image=manifest["image"]), manifest["variant"], *setup))
   except (LocalError, KeyError, TypeError):
@@ -5684,12 +6249,12 @@ def updating(rid):
 
 
 def status_record(catalog, profile):
-  models = {rid: model_record(rid, load_model(rid), profile) for rid in known_models()}
+  models = {rid: model_record(rid, load_model(rid), profile, catalog) for rid in known_models()}
   # A model runs as the recipe it was set up from, but its maker's mark
   # follows the catalog, so a recipe that gains a vendor marks the models
   # already set up from it.
   for rid, row in models.items():
-    cat = catalog.recipes.get(rid) or {}
+    cat = catalog.recipes.get(row.get("copy_of") or rid) or {}
     vendor = cat.get("vendor", "")
     if vendor:
       row["vendor"] = vendor
@@ -5713,7 +6278,7 @@ def status_record(catalog, profile):
     primary_gpu = choose_gpu(profile)
     if discrete_gpu(primary_gpu) and primary_gpu.get("memory_gib", 0) > 0:
       _, vram_free = free_memory(primary_gpu)
-      vram_device = primary_gpu.get("nvidia_uuid") or primary_gpu.get("nvidia_index") or primary_gpu.get("pdev")
+      vram_device = None if primary_gpu.get("cards") else primary_gpu.get("nvidia_uuid") or primary_gpu.get("nvidia_index") or primary_gpu.get("pdev")
       vram_fields = {
         "vram_total_gib": round(primary_gpu["memory_gib"], 1),
         "vram_free_gib": round(vram_free, 1),
@@ -5754,7 +6319,7 @@ def write_status(catalog, profile, transitions=None, pending=None, publish=True)
     now = int(time.time() * 1000)
     for rid, manifest in (pending or {}).items():
       previous = load_model(rid) or {}
-      record["models"][rid] = model_record(rid, {**manifest, "observed": previous.get("observed")}, profile)
+      record["models"][rid] = model_record(rid, {**manifest, "observed": previous.get("observed")}, profile, catalog)
       # The setup being started is the catalog's, and an update stays one while it loads.
       record["models"][rid].update(update_fields(rid, manifest, catalog, profile))
     for rid, unit in (transitions or {}).items():
@@ -5780,7 +6345,69 @@ def write_status(catalog, profile, transitions=None, pending=None, publish=True)
       sync_pi_extension()
     except OSError:
       pass
+    keep_cards_awake(profile, [rid for rid, model in record["models"].items() if model["unit"] in ("active", "activating", "deactivating")])
     return record
+
+
+AWAKE_SHARED_DIR = "/run/omarchy-local-ai/awake"
+
+
+def awake_dir():
+  """Where the engine marks the cards its models hold awake: the folder the package's tmpfiles.d
+  entry makes at boot for every user, so one user's engine doesn't let a card another user's
+  models run on suspend; else this user's own."""
+  if os.path.isdir(AWAKE_SHARED_DIR) and not os.path.islink(AWAKE_SHARED_DIR):
+    return AWAKE_SHARED_DIR
+  path = os.path.join(state_dir(), "awake")
+  ensure_dir(path)
+  return path
+
+
+def touch_mark(path):
+  os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644))
+
+
+def keep_cards_awake(profile, running):
+  """A discrete AMD card with no display runtime-suspends seconds after its last job, and the
+  driver moves its VRAM out to system RAM, and back at the next request: a model on it waits on
+  that copy after every pause. A card a model runs on is held awake until the last model there,
+  any user's, stops, where system/70-omarchy-local-ai-gpu-awake.rules lets the engine; a card
+  someone else set is left as it is. Each user's engine marks a card it holds with its uid, and
+  with .set where it was the one to hold it awake."""
+  held = set()
+  for rid in running:
+    manifest = load_model(rid)
+    if manifest:
+      with contextlib.suppress(LocalError):
+        held |= {card_id(card) for card in gpu_cards(model_gpu(profile, manifest))}
+  marks = awake_dir()
+  me = str(os.getuid())
+  for card in single_cards(profile):
+    if card.get("vendor") != "amd" or card.get("unified") or not card.get("sysfs"):
+      continue
+    control = os.path.join(card["sysfs"], "power", "control")
+    key = hashlib.sha256(control.encode()).hexdigest()[:16]
+    mine, set_here = os.path.join(marks, f"{key}.{me}"), os.path.join(marks, f"{key}.{me}.set")
+    try:
+      if card_id(card) in held:
+        touch_mark(mine)
+        if _read(control) == "auto":
+          with open(control, "w") as handle:
+            handle.write("on")
+          touch_mark(set_here)
+      elif os.path.exists(mine):
+        os.unlink(mine)
+        names = [name for name in os.listdir(marks) if name.startswith(f"{key}.")]
+        if any(not name.endswith(".set") for name in names):
+          continue
+        # The last to let go lets it suspend, whoever's engine held it awake.
+        if any(name.endswith(".set") for name in names) and _read(control) == "on":
+          with open(control, "w") as handle:
+            handle.write("auto")
+        with contextlib.suppress(FileNotFoundError):
+          os.unlink(set_here)
+    except OSError:
+      continue
 
 
 def _nvidia_compute_vram_bytes(pids, device=None):
@@ -5807,13 +6434,12 @@ def _nvidia_compute_vram_bytes(pids, device=None):
   return total
 
 
-def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
-  """What the processes of one cgroup hold now that the machine can't take back: their anonymous
-  memory, the GPU memory mapped from system RAM (GTT) that the driver charges to no cgroup,
-  counted once per GPU client however many descriptors, or processes forked after opening the
-  GPU, share it, and any discrete NVIDIA VRAM held by those processes (a discrete AMD card's VRAM
-  is charged as drm-memory-vram, which this leaves out like any VRAM). The file cache they read
-  weights through isn't held: the kernel counts it as available, and frees it under pressure."""
+def _anon_gtt_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
+  """Anonymous memory and the GPU memory mapped from system RAM (GTT) that the driver charges to
+  no cgroup, counted once per GPU client however many descriptors, or processes forked after
+  opening the GPU, share it; and the cgroup's pids, for a driver's own VRAM count to follow.
+  The file cache processes read weights through isn't held: the kernel counts it as available,
+  and frees it under pressure."""
   base = os.path.join(cgroup_root, cgroup.lstrip("/"))
   held = 0
   for line in _read(os.path.join(base, "memory.stat")).splitlines():
@@ -5839,7 +6465,18 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
       gtt = fields.get("drm-memory-gtt", "").split()
       if client and gtt and gtt[0].isdigit():
         clients[(fields.get("drm-pdev", ""), client)] = int(gtt[0]) * (1024 if gtt[1:] == ["KiB"] else 2**20 if gtt[1:] == ["MiB"] else 1)
-  return held + sum(clients.values()) + _nvidia_compute_vram_bytes(pids)
+  return held + sum(clients.values()), pids
+
+
+def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
+  """What the processes of one cgroup hold now that the machine can't take back: their anonymous
+  memory, the GPU memory mapped from system RAM (GTT) that the driver charges to no cgroup,
+  counted once per GPU client however many descriptors, or processes forked after opening the
+  GPU, share it, and any discrete NVIDIA VRAM held by those processes (a discrete AMD card's VRAM
+  is charged as drm-memory-vram, which this leaves out like any VRAM). The file cache they read
+  weights through isn't held: the kernel counts it as available, and frees it under pressure."""
+  held, pids = _anon_gtt_bytes(cgroup, cgroup_root, proc)
+  return held + _nvidia_compute_vram_bytes(pids)
 
 
 def held_vram_bytes(cgroup, cgroup_root="/sys/fs/cgroup", device=None):
@@ -5857,9 +6494,9 @@ FDINFO_VRAM_KEYS = ("drm-memory-vram", "drm-resident-vram0")
 
 
 def drm_held_vram_bytes(cgroup, pdev, cgroup_root="/sys/fs/cgroup", proc="/proc"):
-  """Discrete AMD or Intel VRAM held by the processes of one cgroup on the card at PCI address
-  `pdev`, from each GPU client's VRAM in fdinfo, counted once per client however many descriptors
-  share it."""
+  """AMD or Intel VRAM held by the processes of one cgroup on the card at PCI address `pdev` -- a
+  discrete card's own VRAM, or the BIOS-carved UMA VRAM of a unified one -- from each GPU client's
+  VRAM in fdinfo, counted once per client however many descriptors share it."""
   base = os.path.join(cgroup_root, cgroup.lstrip("/"))
   clients = {}
   for folder, _, files in os.walk(base):
@@ -5883,7 +6520,10 @@ def drm_held_vram_bytes(cgroup, pdev, cgroup_root="/sys/fs/cgroup", proc="/proc"
 
 
 def gpu_held_vram_bytes(cgroup, gpu):
-  """The VRAM one cgroup holds on a discrete GPU, from the driver of its vendor."""
+  """The VRAM one cgroup holds on a GPU -- a card's own VRAM, or the UMA VRAM of a unified one --
+  from the driver of its vendor."""
+  if gpu.get("cards"):
+    return sum(gpu_held_vram_bytes(cgroup, card) for card in gpu["cards"])
   if gpu.get("vendor") in ("amd", "intel"):
     return drm_held_vram_bytes(cgroup, gpu.get("pdev", ""))
   return held_vram_bytes(cgroup, device=gpu.get("nvidia_uuid") or gpu.get("nvidia_index"))
@@ -5903,7 +6543,7 @@ def cmd_memory(argv):
     if props.get("ActiveState") in ("active", "activating", "reloading") and props.get("ControlGroup"):
       manifest = load_model(rid) or {}
       try:
-        gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+        gpu = model_gpu(profile, manifest)
       except LocalError:
         gpu = {}
       if discrete_gpu(gpu):
@@ -6012,7 +6652,7 @@ def cmd_update(argv):
           continue
         was_running = unit_active(rid)
         default = _read(os.path.join(state_dir(), "last"))
-        ctx = manifest["variant"].get("ctx")
+        ctx = base_variant(manifest).get("ctx")
         code = cmd_use([rid, "--gpu", manifest["gpu"]] + (["--ctx", str(ctx)] if ctx else []))
         if code == 0 and not was_running and unit_active(rid):
           code = cmd_stop([rid])
@@ -6176,7 +6816,21 @@ def _start(args, catalog, profile):
       raise LocalError(f"{rid} is stopping")
   # Here too, not only at refresh: refresh may be what the old hooks failed to run.
   repair_unit_hooks()
-  gpu = choose_gpu(profile, manifest["gpu"])
+  if manifest.get("copy_of"):
+    original = load_model(manifest["copy_of"])
+    if not original:
+      raise LocalError(f"{rid} is a copy of {manifest['copy_of']}, which isn't set up")
+    synced = synced_copy(manifest, original, catalog)
+    if synced != manifest:
+      moved = synced["fileset"] != manifest["fileset"]
+      manifest = synced
+      write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
+      write_unit_files(rid, render_container(rid, manifest["recipe"], manifest["runtime"], manifest["variant"],
+                                             manifest["roles"], model_gpu(profile, manifest), manifest["fileset"]))
+      if moved:
+        prune_filesets(manifest["copy_of"], original["fileset"])
+  gpu = place(profile, manifest, catalog=catalog)
+  placement = [card_id(card) for card in gpu_cards(gpu)]
   # Shown as loading from the click on; the memory checks below take seconds.
   clear_error(rid)
   if voice_requested_ms is None:
@@ -6205,6 +6859,13 @@ def _start(args, catalog, profile):
                                    manifest["roles"], gpu, manifest["fileset"])
       # Keep the live unit's variant for systemd restarts. The next text start restores the saved setup.
       write_unit_files(rid, (voice_setup if variant != manifest["variant"] else "") + container)
+    # By the cards the unit was written for: model_gpu stands in another for a card that's gone.
+    elif placement != (manifest.get("placement") or [card_id(card) for card in gpu_cards(model_gpu(profile, manifest))]):
+      write_unit_files(rid, render_container(rid, manifest["recipe"], manifest["runtime"], variant,
+                                             manifest["roles"], gpu, manifest["fileset"]))
+    if discrete_gpu(gpu) and manifest.get("placement") != placement:
+      manifest["placement"] = placement
+      write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
     write_pair_setup(dict(manifest, variant=variant))
   except LocalError as error:
     record_error(rid, error.short)
@@ -6252,6 +6913,10 @@ def _start(args, catalog, profile):
       write_status(catalog, profile)
       raise
     manifest.pop("unchecked")
+    # A copy runs its original's files on its server, so they pass with it.
+    original = load_model(manifest["copy_of"]) if manifest.get("copy_of") else None
+    if original and original.pop("unchecked", None):
+      write_atomic(model_manifest_path(manifest["copy_of"]), json.dumps(original, indent=2) + "\n")
   # The unit only reports started once the model is loaded and healthy, so
   # what memory went since the check is what it holds. A setup saved while
   # memory was busy gets its first measurement here; later starts refresh it.
@@ -6264,6 +6929,771 @@ def _start(args, catalog, profile):
   write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
   write_status(catalog, profile)
   say(f"Started {rid} at {endpoint(rid)}")
+  return 0
+
+
+def settings_runtime(manifest, catalog):
+  """A model's runtime with its settings. A setup from before its runtime had settings takes them
+  from the catalog while the image is the same, and so does one from before its runtime could
+  split a model over several cards."""
+  runtime = manifest["runtime"]
+  current = catalog.runtimes.get(manifest["runtime_id"]) or {}
+  if current.get("image") != runtime.get("image"):
+    return runtime
+  if "settings" not in runtime and current.get("settings"):
+    runtime = dict(runtime, settings=current["settings"])
+  if "split_cards" not in runtime and current.get("split_cards"):
+    runtime = dict(runtime, split_cards=True)
+  return runtime
+
+
+def settings_estimate(manifest, variant, profile, gpu):
+  ok, reason = fits(variant, profile, gpu)
+  return {"ctx": variant.get("ctx"), "peak_gpu_gib": variant["peak_gpu_gib"], "peak_ram_gib": variant["peak_ram_gib"],
+          "estimated": bool(variant.get("estimated")), "fits": ok, "reason": reason}
+
+
+def save_settings(rid, runtime, variant, base, saved, shape, pin, profile):
+  """Saves a model's settings and pin with it and rewrites its unit; a running one keeps the old
+  until it restarts. Under the lock."""
+  manifest = resolve_model(rid)
+  manifest.update(runtime=runtime, variant=variant, attention_shape=shape)
+  for key, value in (("base_variant", base if saved else None), ("settings", saved or None), ("pin", pin)):
+    if value is None:
+      manifest.pop(key, None)
+    else:
+      manifest[key] = value
+  write_unit_files(rid, render_container(rid, manifest["recipe"], runtime, variant, manifest["roles"],
+                                         model_gpu(profile, manifest), manifest["fileset"]))
+  write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
+  return manifest
+
+
+def chosen_settings(manifest, catalog, settings):
+  """A model's variant with these settings, as settings would save them: (runtime, variant, base,
+  saved, shape), saved leaving out what the recipe has already."""
+  recipe = manifest["recipe"]
+  runtime = settings_runtime(manifest, catalog)
+  base = base_variant(manifest)
+  shape = model_shape(manifest.get("copy_of") or manifest["recipe_id"], manifest)
+  default = recipe_settings(recipe, runtime, base)
+  saved = {name: value for name, value in settings.items() if value != default.get(name)}
+  return runtime, apply_settings(recipe, runtime, base, saved, shape), base, saved, shape
+
+
+def settings_plan(args, catalog, profile):
+  """What omarchy models settings would choose for a model as it's set up now."""
+  manifest = resolve_model(args.recipe)
+  rid = manifest["recipe_id"]
+  recipe = manifest["recipe"]
+  runtime = settings_runtime(manifest, catalog)
+  if not settings_configurable(recipe, runtime):
+    raise LocalError(f"{rid}'s settings can't be changed")
+  # Judged by the most it can be given, every card where its runtime splits a model across them;
+  # its start places it on the cards then.
+  gpu = choose_gpu(profile, manifest["gpu"])
+  pool = card_pool(profile, gpu) if discrete_gpu(gpu) else None
+  cards = {gpu_numbers(profile, card)[0]: card for card in (pool["cards"] if pool else [])
+           if runtime_supports(runtime, card) and gpu_numbers(profile, card)}
+  pin = None if args.reset else manifest.get("pin")
+  if args.gpu is not None:
+    if args.gpu == "auto":
+      pin = None
+    elif args.gpu.isdigit() and int(args.gpu) in cards:
+      pin = card_id(cards[int(args.gpu)])
+    else:
+      raise LocalError(f"{rid} can run on GPU " + " or ".join(["auto"] + [str(number) for number in sorted(cards)]))
+  pinned = pinned_card(profile, {**manifest, "pin": pin})
+  if pinned:
+    gpu = pinned
+  elif pool and card_pool(profile, gpu, runtime):
+    gpu = card_pool(profile, gpu, runtime)
+  base = base_variant(manifest)
+  shape = model_shape(rid, manifest)
+  default = recipe_settings(recipe, runtime, base)
+  saved = {} if args.reset else dict(manifest.get("settings") or {})
+  for name, value in (("ctx", args.ctx), ("kv_cache", args.kv_cache), ("flash_attn", args.flash_attn)):
+    if value is not None:
+      saved[name] = value
+  saved = {name: value for name, value in saved.items() if value != default.get(name)}
+  variant = apply_settings(recipe, runtime, base, saved, shape)
+  options = setting_options(recipe, runtime, base, shape)
+  by_ctx = []
+  for ctx in options["ctx"]:
+    with contextlib.suppress(LocalError):
+      by_ctx.append(settings_estimate(manifest, apply_settings(recipe, runtime, base, dict(saved, ctx=ctx), shape), profile, gpu))
+  return types.SimpleNamespace(
+    manifest=manifest, rid=rid, runtime=runtime, gpu=gpu, cards=cards, pin=pin, pinned=pinned, base=base,
+    shape=shape, default=default, saved=saved, chosen={**default, **saved}, variant=variant, options=options,
+    by_ctx=by_ctx, estimate=settings_estimate(manifest, variant, profile, gpu),
+    changed=variant != manifest["variant"] or saved != (manifest.get("settings") or {}) or pin != manifest.get("pin"))
+
+
+def restart_room(profile, manifest, variant, gpu):
+  """Whether a running model can restart with `variant` on `gpu` beside what else runs now: what
+  it holds comes back when it stops, its VRAM only where it stays on the same cards."""
+  old = manifest["variant"]
+  here = {card_id(card) for card in gpu_cards(model_gpu(profile, manifest))}
+  stays = here <= {card_id(card) for card in gpu_cards(gpu)}
+  grown = dict(variant, peak_ram_gib=max(0.0, variant["peak_ram_gib"] - old["peak_ram_gib"]),
+               peak_gpu_gib=max(0.0, variant["peak_gpu_gib"] - (old["peak_gpu_gib"] if stays else 0.0)))
+  available, gpu_free = free_memory(gpu)
+  return _has_headroom(grown, available, gpu_free, _uma_vram_free_gib(gpu))
+
+
+def change_settings(plan, catalog, profile):
+  """Saves a model's new settings and, when it runs, restarts it with them. A running model keeps
+  its old ones when the new don't fit beside what else runs, and goes back to them when it
+  doesn't start with the new. Under the lock."""
+  rid, manifest = plan.rid, plan.manifest
+  if not plan.estimate["fits"]:
+    raise LocalError(f"{rid} can't run with these settings here: {plan.estimate['reason']}")
+  running = unit_active(rid)
+  if running and not restart_room(profile, manifest, plan.variant, plan.gpu):
+    raise LocalError(f"{rid} has no room for these settings beside what else runs now, so it keeps its own. "
+                     "Stop another model first.", short=NOT_ENOUGH_MEMORY)
+  previous_unit = open(quadlet_path(rid)).read() if os.path.isfile(quadlet_path(rid)) else None
+  save_settings(rid, plan.runtime, plan.variant, plan.base, plan.saved, plan.shape, plan.pin, profile)
+  if not running:
+    write_status(catalog, profile)
+    return
+  say(f"Restarting {rid} with its new settings")
+  stop_unit(rid)
+  write_status(catalog, profile)
+  try:
+    # 1 is a stop asked for while it loaded: it stays stopped, on the new settings.
+    _start(argparse.Namespace(recipe=rid, make_room=False), catalog, profile)
+  except LocalError as error:
+    say(f"Restoring {rid}'s previous settings")
+    write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
+    write_unit_files(rid, previous_unit)
+    if systemctl("start", unit_name(rid)).returncode == 0:
+      clear_error(rid)
+    write_status(catalog, profile)
+    raise LocalError(f"{rid} didn't start with its new settings, so it's back on its old ones: {error}",
+                     short=error.short) from error
+
+
+def cmd_settings(argv):
+  """Show or choose a text model's context, KV cache type and flash attention. A change is saved
+  with the model and, when it runs, restarts it with them; --dry-run only estimates."""
+  parser = argparse.ArgumentParser(prog="omarchy models settings")
+  parser.add_argument("recipe", help="the model")
+  parser.add_argument("--ctx", type=int, help="context window, in tokens")
+  parser.add_argument("--kv-cache", help="KV cache type, such as f16, q8_0 or q4_0")
+  parser.add_argument("--flash-attn", help="flash attention: on or off")
+  parser.add_argument("--gpu", help="with several cards: auto, or the number of the card to run on")
+  parser.add_argument("--reset", action="store_true", help="go back to the recipe's own settings")
+  parser.add_argument("--dry-run", action="store_true", help="estimate the memory the settings take, changing nothing")
+  parser.add_argument("--json", action="store_true")
+  args = parser.parse_args(argv)
+  catalog = load_catalog()
+  profile = machine_profile()
+  plan = settings_plan(args, catalog, profile)
+  apply = plan.changed and not args.dry_run
+  if apply:
+    # Chosen again from the setup as it is once the lock is held, which an update may have
+    # changed meanwhile; under --json, what it says on the way -- the lock's wait included -- goes
+    # to stderr, so stdout is the document alone.
+    with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout), Lock():
+      plan = settings_plan(args, catalog, profile)
+      apply = plan.changed
+      if apply:
+        change_settings(plan, catalog, profile)
+  rid, pinned, estimate, chosen, saved, default = plan.rid, plan.pinned, plan.estimate, plan.chosen, plan.saved, plan.default
+  if args.json:
+    print(json.dumps({"recipe": rid, "settings": chosen, "default": default, "options": plan.options,
+                      "estimate": estimate, "by_ctx": plan.by_ctx, "memory_kind": "vram" if discrete_gpu(plan.gpu) else "ram",
+                      "gpu": {"chosen": gpu_numbers(profile, pinned)[0] if pinned else "auto",
+                              "options": ["auto", *sorted(plan.cards)] if len(plan.cards) > 1 else []},
+                      "applied": apply}, indent=2))
+    return 0
+  kinds = {"ctx": "context", "kv_cache": "KV cache", "flash_attn": "flash attention"}
+  for name, value in chosen.items():
+    mark = "" if name not in saved else f" (recipe: {default[name]})"
+    say(f"{kinds[name]:<16} {value:,}{mark}" if name == "ctx" else f"{kinds[name]:<16} {value}{mark}")
+  if len(plan.cards) > 1:
+    say(f"{'GPU':<16} {gpu_numbers(profile, pinned)[0] if pinned else 'auto'}")
+  memory = f"{estimate['peak_gpu_gib']:g} GiB GPU, {estimate['peak_ram_gib']:g} GiB RAM"
+  say(f"{'memory':<16} {'about ' if estimate['estimated'] else ''}{memory}" + ("" if estimate["fits"] else f" — {estimate['reason']}"))
+  asked = args.reset or any(value is not None for value in (args.ctx, args.kv_cache, args.flash_attn, args.gpu))
+  if asked and not plan.changed:
+    say("Nothing changed")
+  elif apply:
+    say(f"Saved {rid}'s settings")
+  return 0
+
+
+COPY_OWN = ("recipe_id", "copy_of", "copy_number", "settings", "pin", "placement")
+
+
+def copies_of(rid):
+  return [other for other in known_models() if (load_model(other) or {}).get("copy_of") == rid]
+
+
+def synced_copy(copy, original, catalog):
+  """A copy as its original is set up now, with its own settings, pin and placement: an update
+  of the original reaches its copies."""
+  synced = {key: value for key, value in original.items() if key not in ("base_variant", "unchecked", *COPY_OWN)}
+  synced.update({key: copy[key] for key in COPY_OWN if key in copy})
+  # Its first start runs the checks an original set up while memory was busy still owes.
+  if original.get("unchecked"):
+    synced["unchecked"] = True
+  base = base_variant(original)
+  synced["variant"] = base
+  if synced.get("settings"):
+    runtime = settings_runtime(synced, catalog)
+    shape = model_shape(original["recipe_id"], original)
+    try:
+      synced.update(variant=apply_settings(synced["recipe"], runtime, base, synced["settings"], shape),
+                    base_variant=base, runtime=runtime, attention_shape=shape)
+    except LocalError as error:
+      say(f"Dropping {copy['recipe_id']}'s settings: {error}")
+      synced.pop("settings")
+  return synced
+
+
+def sync_copies(rid, catalog, profile):
+  """Brings the stopped copies of a model in step with it; a running one follows at its next start."""
+  original = load_model(rid)
+  for other in copies_of(rid):
+    copy = load_model(other)
+    synced = synced_copy(copy, original, catalog)
+    if synced != copy and not unit_active(other):
+      write_atomic(model_manifest_path(other), json.dumps(synced, indent=2) + "\n")
+      write_unit_files(other, render_container(other, synced["recipe"], synced["runtime"], synced["variant"],
+                                               synced["roles"], model_gpu(profile, synced), synced["fileset"]))
+
+
+def cmd_copy(argv):
+  """Set up another instance of a model set up here: its own port, unit, settings and placement,
+  run from the same weights, as one more worker of a fleet."""
+  parser = argparse.ArgumentParser(prog="omarchy models copy")
+  parser.add_argument("recipe", help="the model to copy")
+  parser.add_argument("--json", action="store_true")
+  args = parser.parse_args(argv)
+  catalog = load_catalog()
+  profile = machine_profile()
+  with Lock():
+    copy = make_copy(args.recipe, catalog, profile)
+    refresh_list_cache(catalog, profile)
+    write_status(catalog, profile)
+  if args.json:
+    print(json.dumps({"recipe": copy["recipe_id"], "copy_of": copy["copy_of"], "copy": copy["copy_number"]}))
+  else:
+    say(f"Set up {copy['recipe_id']}, a copy of {copy['copy_of']} on its weights. Start it with: omarchy models start {copy['recipe_id']}")
+  return 0
+
+
+def next_copy_number(rid):
+  taken = {(load_model(other) or {}).get("copy_number") for other in copies_of(rid)}
+  return next(n for n in itertools.count(2) if n not in taken)
+
+
+def make_copy(rid, catalog, profile):
+  """Sets up a stopped copy of a model under the lock, and returns its manifest."""
+  original = resolve_model(rid)
+  rid = original.get("copy_of") or original["recipe_id"]
+  original = resolve_model(rid)
+  if manifest_kind(original) != "text" or original["runtime"].get("pair"):
+    raise LocalError(f"{rid} can't be copied: only a text model on this machine can")
+  number = next_copy_number(rid)
+  copy_id = f"{rid}-copy-{number}"
+  copy = synced_copy({"recipe_id": copy_id, "copy_of": rid, "copy_number": number,
+                      **({"settings": original["settings"]} if original.get("settings") else {})},
+                     original, catalog)
+  write_atomic(model_manifest_path(copy_id), json.dumps(copy, indent=2) + "\n")
+  write_unit_files(copy_id, render_container(copy_id, copy["recipe"], copy["runtime"], copy["variant"],
+                                             copy["roles"], model_gpu(profile, copy), copy["fileset"]))
+  port_for(copy_id)
+  return copy
+
+
+# ---------------------------------------------------------------- tiny fleet
+#
+# A fleet is a lead model the agent talks to and workers it hands subtasks to, each model on a
+# card, from a preset in fleets.toml. Only a machine with the room for one is offered fleets at
+# all; a fleet starts only when asked, after a preview of where each model goes and what that
+# leaves; its models start largest first, and a failed start stops the ones it started. Workers
+# beyond a model's first are copies of it, on its weights. One fleet runs at a time.
+
+FLEET_MIN_DISCRETE_GIB = 24
+FLEET_MIN_UNIFIED_GIB = 48
+FLEET_ROLES = ("lead", "worker")
+FLEET_SETTINGS = ("ctx", "kv_cache", "flash_attn")
+
+
+def fleet_path():
+  return os.path.join(state_dir(), "fleet.json")
+
+
+def load_fleet():
+  with contextlib.suppress(OSError, ValueError):
+    with open(fleet_path()) as handle:
+      fleet = json.load(handle)
+    if isinstance(fleet, dict) and isinstance(fleet.get("members"), list):
+      return fleet
+  return None
+
+
+def validate_fleets(fleets, recipes):
+  errors = []
+  for index, preset in enumerate(fleets.get("fleet", [])):
+    where = f"fleets.toml fleet[{index}]"
+    if not isinstance(preset.get("id"), str) or not ID_RE.fullmatch(preset["id"]):
+      errors.append(f"{where}: needs an id")
+    if not isinstance(preset.get("name"), str) or not preset["name"]:
+      errors.append(f"{where}: needs a name")
+    members = preset.get("member", [])
+    if not isinstance(members, list):
+      errors.append(f"{where}: member must be a list")
+      continue
+    if [member.get("role") for member in members if isinstance(member, dict)].count("lead") != 1:
+      errors.append(f"{where}: needs exactly one lead")
+    for number, member in enumerate(members):
+      at = f"{where} member[{number}]"
+      if not isinstance(member, dict):
+        errors.append(f"{at}: must be a table of recipe, role and settings")
+        continue
+      if member.get("recipe") not in recipes:
+        errors.append(f"{at}: unknown recipe {member.get('recipe')}")
+      elif recipe_kind(recipes[member["recipe"]]) != "text":
+        errors.append(f"{at}: {member['recipe']} isn't a text model")
+      if member.get("role") not in FLEET_ROLES:
+        errors.append(f"{at}: role must be one of {', '.join(FLEET_ROLES)}")
+      if not isinstance(member.get("count", 1), int) or member.get("count", 1) < 1 or (member.get("role") == "lead" and member.get("count", 1) != 1):
+        errors.append(f"{at}: count must be a positive whole number, and 1 for the lead")
+      unknown = set(member) - {"recipe", "role", "count", *FLEET_SETTINGS}
+      if unknown:
+        errors.append(f"{at}: unknown keys {', '.join(sorted(unknown))}")
+  return errors
+
+
+def fleet_cards(profile):
+  """The cards a fleet spreads over: every card of the largest set of discrete cards one image
+  drives together, else the GPU with the most memory."""
+  pools = [gpu for gpu in profile["gpus"] if gpu.get("cards")]
+  if pools:
+    return list(max(pools, key=lambda pool: pool["memory_gib"])["cards"])
+  gpus = [gpu for gpu in profile["gpus"] if not gpu.get("nodes") and gpu.get("vendor") in ("nvidia", "amd", "intel")]
+  return [max(gpus, key=lambda gpu: gpu["memory_gib"])] if gpus else []
+
+
+def fleet_unavailable(profile):
+  """Why this machine isn't offered fleets, or "": a lead and workers need about 24 GiB of VRAM
+  across its cards, or 48 GiB of unified memory, to leave the desktop its share."""
+  cards = fleet_cards(profile)
+  if not cards:
+    return "Tiny Fleet needs a GPU"
+  if not discrete_gpu(cards[0]):
+    if cards[0]["memory_gib"] < FLEET_MIN_UNIFIED_GIB:
+      return (f"Tiny Fleet needs {FLEET_MIN_UNIFIED_GIB} GiB of memory the GPU can use; "
+              f"this machine's can use {cards[0]['memory_gib']:.0f}")
+    return ""
+  # By the size each card is sold as: two 12 GB cards report 11.88 GiB each.
+  total = sum(card.get("vram_class") or card["memory_gib"] for card in cards)
+  if total < FLEET_MIN_DISCRETE_GIB:
+    return f"Tiny Fleet needs {FLEET_MIN_DISCRETE_GIB} GiB of VRAM across this machine's cards; they have {total:.0f}"
+  return ""
+
+
+def fleet_preset(catalog, preset_id):
+  for preset in catalog.fleets.get("fleet", []) + ([load_custom_fleet()] if load_custom_fleet() else []):
+    if preset["id"] == preset_id:
+      return preset
+  raise LocalError(f"No fleet {preset_id}: omarchy models fleet lists them")
+
+
+def custom_fleet_path():
+  return os.path.join(os.path.dirname(key_path()), "fleet-custom.json")
+
+
+def load_custom_fleet():
+  with contextlib.suppress(OSError, ValueError):
+    with open(custom_fleet_path()) as handle:
+      spec = json.load(handle)
+    if isinstance(spec, dict) and isinstance(spec.get("member"), list):
+      return spec
+  return None
+
+
+def fleet_spec(catalog, text):
+  """A fleet built in the panel, as JSON: a preset's members, checked as fleets.toml's are."""
+  try:
+    spec = json.loads(text)
+  except ValueError as error:
+    raise LocalError(f"The fleet isn't JSON: {error}")
+  if not isinstance(spec, dict) or not isinstance(spec.get("member"), list):
+    raise LocalError("A fleet needs its members")
+  spec = {"id": "custom", "name": spec.get("name") or "Custom", "member": spec["member"]}
+  errors = validate_fleets({"fleet": [spec]}, catalog.recipes)
+  if errors:
+    raise LocalError("; ".join(error.split(": ", 1)[-1] for error in errors))
+  return spec
+
+
+def fleet_models(catalog, profile):
+  """The models set up here a fleet can be built from, with the contexts and KV cache types each
+  takes: text models on this machine, not copies."""
+  models = []
+  for rid in sorted(known_models()):
+    manifest = load_model(rid) or {}
+    if not manifest or manifest.get("copy_of") or manifest_kind(manifest) != "text" or manifest["runtime"].get("pair"):
+      continue
+    runtime = settings_runtime(manifest, catalog)
+    base = base_variant(manifest)
+    options = {"ctx": [], "kv_cache": []}
+    if settings_configurable(manifest["recipe"], runtime):
+      options = setting_options(manifest["recipe"], runtime, base, model_shape(rid, manifest))
+    models.append({"id": rid, "name": manifest["recipe"].get("name", rid), "vendor": manifest["recipe"].get("vendor", ""),
+                   "ctx": [ctx for ctx in options.get("ctx", []) if ctx <= 262144], "kv_cache": options.get("kv_cache", []),
+                   "default_ctx": base.get("ctx"), "need_gib": base["peak_gpu_gib"]})
+  return models
+
+
+def fleet_instances(preset):
+  """Each model a preset runs, the lead first: its recipe, role and settings."""
+  instances = []
+  for member in sorted(preset.get("member", []), key=lambda member: member["role"] != "lead"):
+    settings = {name: member[name] for name in FLEET_SETTINGS if name in member}
+    instances += [{"recipe": member["recipe"], "role": member["role"], "settings": settings}] * member.get("count", 1)
+  return [dict(instance) for instance in instances]
+
+
+def card_number(profile, card):
+  numbers = gpu_numbers(profile, card)
+  return numbers[0] if numbers else 0
+
+
+def member_moves(manifest, variant, saved, card):
+  """Whether a fleet start would stop and start this member again: its settings changed from what
+  it was set up with, or it is placed on a card other than the one it is pinned to."""
+  return (variant != manifest["variant"] or saved != (manifest.get("settings") or {})
+          or card != manifest.get("pin"))
+
+
+def held_ram_gib(rid, manifest):
+  """What a model gives back when its unit stops: what its cgroup holds in host RAM now --
+  anonymous memory and GTT, not a card's VRAM -- or, with no cgroup to read, its startup reading
+  or its variant's peak. A model that idled may have let much of its startup reading go, and a
+  stop reclaims what it holds, not the reading."""
+  cgroup = unit_props(rid, "ControlGroup").get("ControlGroup")
+  if cgroup:
+    held, _ = _anon_gtt_bytes(cgroup)
+    return round(gib(held), 1)
+  observed = manifest.get("observed") or {}
+  return observed.get("ram_used_gib") or (manifest.get("variant") or {}).get("peak_ram_gib") or 0
+
+
+def held_uma_gib(rid, manifest, profile):
+  """What a model's unit holds in the BIOS-carved UMA VRAM of a unified GPU, which a stop
+  returns to the pool free_memory counts as RAM; 0 on any other card, whose VRAM returns to
+  the card instead."""
+  try:
+    gpu = model_gpu(profile, manifest)
+  except LocalError:
+    return 0.0
+  if not gpu.get("unified"):
+    return 0.0
+  cgroup = unit_props(rid, "ControlGroup").get("ControlGroup")
+  if not cgroup:
+    return 0.0
+  return round(gib(gpu_held_vram_bytes(cgroup, gpu)), 1)
+
+
+def fleet_plan(catalog, profile, preset, probe=True):
+  """Where each model of a preset would go now and what that leaves: models already running stay
+  counted where they are, and a model of this fleet that runs gives its memory back to be placed
+  again. Each model, largest first, goes on the card it fits most snugly, a display's card keeping
+  room for the desktop and a busy one (a game) left alone, so the biggest gaps stay whole."""
+  unavailable = fleet_unavailable(profile)
+  cards = fleet_cards(profile)
+  plan = {"preset": preset["id"], "name": preset["name"], "fits": False, "reason": unavailable,
+          "missing": [], "members": [], "cards": [], "ram": {}}
+  if unavailable:
+    return plan
+  instances = fleet_instances(preset)
+  plan["missing"] = sorted({instance["recipe"] for instance in instances if load_model(instance["recipe"]) is None})
+  if plan["missing"]:
+    plan["reason"] = "Set up " + ", ".join(plan["missing"]) + " first: omarchy models use <recipe>"
+    return plan
+  # Members take the models set up already: the recipe itself, then its copies, then new copies.
+  ids = {}
+  for rid in {instance["recipe"] for instance in instances}:
+    copies = sorted(copies_of(rid), key=lambda other: (load_model(other) or {}).get("copy_number", 0))
+    ids[rid] = [rid] + copies
+  taken = {}
+  numbers = {rid: next_copy_number(rid) for rid in ids}
+  for instance in instances:
+    rid = instance["recipe"]
+    index = taken.get(rid, 0)
+    taken[rid] = index + 1
+    if index < len(ids[rid]):
+      instance.update(id=ids[rid][index], new=False)
+    else:
+      instance.update(id=f"{rid}-copy-{numbers[rid]}", new=True)
+      numbers[rid] += 1
+    original = load_model(rid)
+    manifest = load_model(instance["id"]) if not instance["new"] else original
+    try:
+      runtime, variant, base, saved, shape = chosen_settings(manifest, catalog, instance["settings"])
+    except LocalError as error:
+      plan["reason"] = f"{rid}: {error}"
+      return plan
+    instance.update(need_gib=variant["peak_gpu_gib"], ram_gib=variant["peak_ram_gib"], ctx=variant.get("ctx"),
+                    running=not instance["new"] and unit_active(instance["id"]), runtime=runtime,
+                    variant=variant, saved=saved)
+  room = {}
+  for card in cards:
+    available, free = free_memory(card)
+    display = drives_display(card) if discrete_gpu(card) else False
+    busy = probe and discrete_gpu(card) and card_busy_percent(card) >= BUSY_PERCENT
+    room[card_id(card)] = {"gpu": card_number(profile, card), "display": display, "busy": busy, "free_gib": free,
+                           "room_gib": free - (DISPLAY_RESERVE_GIB if display else 0), "card": card}
+    plan["ram"]["available_gib"] = available
+  # This fleet's models that run now are placed again, and the running fleet's others stop when
+  # this one starts: both give their memory back.
+  members = {instance["id"] for instance in instances}
+  replaced = [member["id"] for member in (load_fleet() or {}).get("members", []) if member["id"] not in members]
+  staying = [instance["id"] for instance in instances if instance["running"]]
+  for rid in staying + replaced:
+    manifest = load_model(rid)
+    if not manifest or not unit_active(rid):
+      continue
+    # What it holds now, measured or estimated: the live reading already left it out, so the plan
+    # gives back what is really there, not an estimate of what it could hold. A member placed
+    # again is charged its own estimate below.
+    used = (manifest.get("observed") or {}).get("gpu_used_gib") or manifest["variant"]["peak_gpu_gib"]
+    # Placement is kept for discrete cards; a unified GPU's model is on the GPU it was set up for.
+    keys = manifest.get("placement") or [card_id(card) for card in gpu_cards(model_gpu(profile, manifest))]
+    for card_key in keys:
+      if card_key in room:
+        room[card_key]["free_gib"] += used / len(keys)
+        room[card_key]["room_gib"] += used / len(keys)
+  for entry in room.values():
+    over = entry["free_gib"] - entry["card"]["memory_gib"]
+    if over > 0:
+      entry["free_gib"] -= over
+      entry["room_gib"] -= over
+  plan["replaces"] = [rid for rid in replaced if unit_active(rid)]
+  order = sorted(instances, key=lambda instance: (-instance["need_gib"], instance["role"] != "lead"))
+  short = None
+  for instance in order:
+    fitting = [entry for entry in room.values() if not entry["busy"] and entry["room_gib"] >= instance["need_gib"]
+               and runtime_supports(instance["runtime"], entry["card"])]
+    if not fitting:
+      short = short or instance
+      instance.update(gpu=None, card=None)
+      continue
+    entry = min(fitting, key=lambda entry: (entry["room_gib"], entry["display"]))
+    entry["room_gib"] -= instance["need_gib"]
+    instance.update(gpu=entry["gpu"], card=card_id(entry["card"]))
+  # A member that runs is stopped and started again when its settings change or the plan places it
+  # on another card than the one it is pinned to, so it needs its RAM once more; what those
+  # restarters and the models this fleet replaces held is free by the time any member starts. One
+  # that runs with its settings and its card unchanged keeps its place and its RAM, which the live
+  # reading still counts. What a stop gives back is what its cgroup holds now, not its startup
+  # reading: a model that idled may have let much of the reading go.
+  ram_need = 0.0
+  ram_freed = 0.0
+  uma_freed = 0.0
+  gpu_start = 0.0
+  for instance in instances:
+    if not instance["running"]:
+      ram_need += instance["ram_gib"]
+      gpu_start += instance["need_gib"]
+      continue
+    manifest = load_model(instance["id"]) or {}
+    if manifest.get("variant") and not member_moves(manifest, instance["variant"], instance["saved"], instance["card"]):
+      continue
+    ram_need += instance["ram_gib"]
+    gpu_start += instance["need_gib"]
+    ram_freed += held_ram_gib(instance["id"], manifest)
+    uma_freed += held_uma_gib(instance["id"], manifest, profile)
+  for rid in plan["replaces"]:
+    manifest = load_model(rid) or {}
+    ram_freed += held_ram_gib(rid, manifest)
+    uma_freed += held_uma_gib(rid, manifest, profile)
+  plan["ram"]["available_gib"] += ram_freed + uma_freed
+  plan["ram"]["need_gib"] = ram_need
+  # A unified GPU's free VRAM counts as RAM above, but host-only allocations can't use it: as
+  # _has_headroom does at a start, the members' GPU memory is charged against the carveout first,
+  # and the rest of their RAM must be host RAM that is free then. A stopping member's UMA VRAM
+  # returns to the pool free_memory counts as RAM, so it is credited there -- and to the
+  # carveout, where it can host GPU memory but no host-only allocation.
+  uma_free = max((_uma_vram_free_gib(card) for card in cards if card.get("unified")), default=0.0) + uma_freed
+  host_free = max(0.0, plan["ram"]["available_gib"] - uma_free)
+  host_need = max(0.0, ram_need - min(uma_free, gpu_start))
+  plan["members"] = [{key: instance[key] for key in ("id", "recipe", "role", "new", "running", "need_gib", "ram_gib", "ctx", "settings", "gpu", "card")}
+                     for instance in order]
+  plan["cards"] = [{key: entry[key] for key in ("gpu", "display", "busy", "free_gib")} | {"left_gib": round(max(0.0, entry["room_gib"]), 1)}
+                   for entry in sorted(room.values(), key=lambda entry: entry["gpu"])]
+  if short:
+    best = max((entry for entry in room.values() if not entry["busy"]), key=lambda entry: entry["room_gib"], default=None)
+    copy = re.search(r"-copy-(\d+)$", short["id"])
+    named = (getattr(catalog, "recipes", {}).get(short["recipe"]) or {}).get("name") or short["recipe"]
+    plan["reason"] = (f"No card has room for {named}{' #' + copy.group(1) if copy else ''} ({short['need_gib']:g} GiB)"
+                      + (f"; the most left is {max(0.0, best['room_gib']):.1f} GiB on GPU {best['gpu']}" if best else "")
+                      + ("; a busy card is left alone" if any(entry["busy"] for entry in room.values()) else ""))
+    others = sorted(rid for rid in running_models() if rid not in members and rid not in replaced)
+    if others:
+      plan["reason"] += f". Running outside this fleet: {', '.join(others)} (omarchy models stop <recipe>)"
+  elif ram_need + RESERVE_GIB > plan["ram"]["available_gib"]:
+    plan["reason"] = f"Needs {ram_need:g} GiB RAM plus {RESERVE_GIB:g} GiB for the desktop; {plan['ram']['available_gib']:.1f} GiB is free"
+  elif uma_free and host_need > host_free:
+    plan["reason"] = (f"Needs {host_need:g} GiB RAM outside the {uma_free:g} GiB UMA carveout; "
+                      f"{host_free:.1f} GiB is free")
+  else:
+    plan.update(fits=True, reason="")
+  return plan
+
+
+def say_fleet_plan(plan):
+  say(f"Tiny Fleet: {plan['name']}")
+  for member in plan["members"]:
+    where = f"GPU {member['gpu']}" if member["gpu"] is not None else "no room"
+    notes = ", ".join(note for note in ("new copy" if member["new"] else "", "running" if member["running"] else "") if note)
+    say(f"  {member['role']:<7}{where:<10}{member['id']:<34}{member['need_gib']:>5g} GiB  {(member['ctx'] or 0) // 1024}K"
+        + (f"  ({notes})" if notes else ""))
+  if plan["cards"]:
+    say("  Left free: " + ", ".join(f"GPU {card['gpu']}{' (display)' if card['display'] else ''}{' (busy)' if card['busy'] else ''} "
+                                    f"{card['left_gib']:g} GiB" for card in plan["cards"]))
+
+
+def fleet_start(catalog, profile, preset):
+  """Starts a preset's models as planned, largest first; a failure stops the ones this started."""
+  plan = fleet_plan(catalog, profile, preset)
+  if not plan["fits"]:
+    raise LocalError(f"Can't start {plan['name']}: {plan['reason']}")
+  started = []
+  members = []
+  for rid in plan.get("replaces", []):
+    say(f"Stopping {rid}, of the fleet this replaces")
+    stop_unit(rid)
+  try:
+    # Every member that moves or restarts stops before any starts: the plan gave their memory
+    # back, so one may be placed where another still runs.
+    prepared = []
+    for member in plan["members"]:
+      rid = member["id"]
+      if member["new"]:
+        rid = make_copy(member["recipe"], catalog, profile)["recipe_id"]
+      manifest = resolve_model(rid)
+      runtime, variant, base, saved, shape = chosen_settings(manifest, catalog, member["settings"])
+      changed = member_moves(manifest, variant, saved, member["card"])
+      if changed:
+        save_settings(rid, runtime, variant, base, saved, shape, member["card"], profile)
+        if unit_active(rid):
+          say(f"Restarting {rid} for the fleet")
+          stop_unit(rid)
+      prepared.append((member, rid))
+    for member, rid in prepared:
+      if not unit_active(rid):
+        say(f"Starting {rid} on GPU {member['gpu']} as {member['role']}")
+        # Counted before it's started, so an interrupt while it loads stops it too.
+        started.append(rid)
+        if _start(argparse.Namespace(recipe=rid, make_room=False), catalog, profile) != 0:
+          raise LocalError(f"{rid} was stopped while it loaded, so {plan['name']} didn't start")
+      members.append({"id": rid, "role": member["role"], "gpu": member["gpu"]})
+  except (LocalError, KeyboardInterrupt):
+    for rid in reversed(started):
+      say(f"Stopping {rid}")
+      stop_unit(rid)
+    write_status(catalog, profile)
+    raise
+  fleet = {"preset": preset["id"], "name": preset["name"], "members": members, "spec": preset,
+           "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+  write_atomic(fleet_path(), json.dumps(fleet, indent=2) + "\n")
+  write_status(catalog, profile)
+  return fleet
+
+
+def cmd_fleet(argv):
+  """Tiny Fleet: a lead model and workers, each on a card. Without a command, lists the presets
+  this machine can run; start previews where each model would go and starts only with --yes."""
+  parser = argparse.ArgumentParser(prog="omarchy models fleet")
+  parser.add_argument("command", nargs="?", choices=["list", "preview", "start", "stop", "status"], default="list")
+  parser.add_argument("preset", nargs="?", help="the fleet preset, for preview and start")
+  parser.add_argument("--spec", help="a fleet built in the panel, as JSON, instead of a preset; start saves it as custom")
+  parser.add_argument("--yes", action="store_true", help="start after the preview, without asking")
+  parser.add_argument("--json", action="store_true")
+  args = parser.parse_args(argv)
+  catalog = load_catalog()
+  profile = machine_profile()
+  if args.command in ("list", "status"):
+    unavailable = fleet_unavailable(profile)
+    fleet = load_fleet()
+    if fleet:
+      # A member's number is its pinned card's now, which the start's may no longer be.
+      pins = {member["id"]: pinned_card(profile, load_model(member["id"]) or {}) for member in fleet["members"]}
+      fleet["members"] = [dict(member, running=unit_active(member["id"]),
+                               gpu=card_number(profile, pins[member["id"]]) if pins[member["id"]] else member["gpu"])
+                          for member in fleet["members"]]
+    presets = [] if unavailable else [fleet_plan(catalog, profile, preset, probe=False) for preset in catalog.fleets.get("fleet", [])]
+    if args.json:
+      print(json.dumps({"available": not unavailable, "reason": unavailable, "running": fleet,
+                        "specs": catalog.fleets.get("fleet", []), "presets": presets, "custom": load_custom_fleet(),
+                        "models": [] if unavailable else fleet_models(catalog, profile),
+                        "gpus": sorted(({"gpu": card_number(profile, card), "memory_gib": card["memory_gib"],
+                                         "display": discrete_gpu(card) and drives_display(card)} for card in fleet_cards(profile)),
+                                       key=lambda card: card["gpu"])}, indent=2))
+      return 0
+    if fleet:
+      say(f"Running: {fleet['name']}")
+      for member in fleet["members"]:
+        say(f"  {member['role']:<7}GPU {member['gpu']}  {member['id']}" + ("" if member["running"] else "  (stopped)"))
+    if unavailable:
+      say(unavailable)
+      return 0
+    if args.command == "list":
+      for plan in presets:
+        say(f"{plan['preset']:<24}{plan['name']}" + ("" if plan["fits"] else f"  — {plan['reason']}"))
+      say("Preview one with: omarchy models fleet preview <preset>")
+    return 0
+  if args.command == "stop":
+    with Lock():
+      fleet = load_fleet()
+      if not fleet:
+        say("No fleet is running")
+        return 0
+      running = [member["id"] for member in fleet["members"] if unit_active(member["id"])]
+      write_status(catalog, profile, {rid: "deactivating" for rid in running})
+      for rid in running:
+        stop_unit(rid)
+      with contextlib.suppress(FileNotFoundError):
+        os.unlink(fleet_path())
+      evict_idle_weights()
+      write_status(catalog, profile)
+    say(f"Stopped {fleet['name']}" + (f": {', '.join(running)}" if running else ""))
+    return 0
+  if args.spec:
+    preset = fleet_spec(catalog, args.spec)
+  elif args.preset:
+    preset = fleet_preset(catalog, args.preset)
+  else:
+    raise LocalError(f"Name the fleet: omarchy models fleet {args.command} <preset>")
+  # A preview only reads, so the panel's doesn't wait on a model that's loading.
+  if args.command == "preview" or not args.yes:
+    plan = fleet_plan(catalog, profile, preset)
+    if args.json:
+      print(json.dumps(plan, indent=2))
+      return 0
+    say_fleet_plan(plan)
+    if not plan["fits"]:
+      say(f"Can't start it now: {plan['reason']}")
+      return 1
+    say(f"Start it with: omarchy models fleet start {preset['id']} --yes")
+    return 0
+  if args.spec:
+    write_atomic(custom_fleet_path(), json.dumps(preset, indent=2) + "\n")
+  # Under --json, what it says on the way -- the lock's wait included -- goes to stderr, so stdout
+  # is one JSON document.
+  with contextlib.redirect_stdout(sys.stderr if args.json else sys.stdout), Lock():
+    fleet = fleet_start(catalog, profile, preset)
+  if args.json:
+    print(json.dumps(fleet, indent=2))
+  else:
+    say(f"Started {fleet['name']}: " + ", ".join(f"{member['id']} ({member['role']}, GPU {member['gpu']})" for member in fleet["members"]))
   return 0
 
 
@@ -6328,6 +7758,8 @@ def cmd_remove(argv):
       refresh_list_cache(catalog, profile)
       say(f"Cancelled the setup of {rid}" + (f", freeing {gib(freed):.1f} GiB" if freed else ""))
       return 0
+    for copy in copies_of(rid):
+      remove_model(catalog, profile, copy, load_model(copy))
     remove_model(catalog, profile, rid, manifest, setting_up, args.local_only)
   refresh_list_cache(catalog, profile)
   write_status(catalog, profile)
@@ -6386,7 +7818,8 @@ def remove_old_voices(catalog, profile, previous, language):
 def remove_model(catalog, profile, rid, manifest, setting_up=None, local_only=False, *,
                  keep_blobs=None, keep_images=()):
   running = unit_active(rid)
-  size_gib = gib(sum(record.get("size", 0) for record in (manifest or {}).get("files", [])))
+  # A copy's files are its original's.
+  size_gib = 0 if (manifest or {}).get("copy_of") else gib(sum(record.get("size", 0) for record in (manifest or {}).get("files", [])))
   # The marker outlasts the stop hook, which would otherwise report the model as stopped.
   expected = (expected_stop_seconds(rid) or 10 if running else 0) + size_gib * removal_rate()
   if manifest:
@@ -8276,6 +9709,9 @@ COMMANDS = {
   "stop": cmd_stop,
   "hold": cmd_hold,
   "update": cmd_update,
+  "settings": cmd_settings,
+  "copy": cmd_copy,
+  "fleet": cmd_fleet,
   "remove": cmd_remove,
   "share": cmd_share,
   "network": cmd_network,
@@ -8305,6 +9741,9 @@ SUMMARIES = {
   "stop": "Stop a model, or every running one",
   "hold": "Hold models as in use until standard input closes",
   "update": "Update a model that's set up to the catalog's runtime, weights and settings",
+  "settings": "Show or choose a text model's context, KV cache type, flash attention and GPU",
+  "copy": "Set up another instance of a text model, on the same weights",
+  "fleet": "Tiny Fleet: preview, start or stop a lead model and its workers",
   "remove": "Remove a model's weights, manifests and unused image",
   "share": "Share a model with the other machines on your tailnet, or stop with --off",
   "network": "List the models shared on your tailnet, including hosts that are offline",

@@ -1,0 +1,46 @@
+name = "Qwen3.5 9B"
+runtime = "llamacpp"
+vendor = "qwen"
+architecture = "dense"
+# Early-fusion vision through its projector, loaded via --mmproj.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "amd-gfx1201"
+measured = "measurements/qwen3.5-9b-llamacpp-rx9070xt.toml"
+
+# Unsloth's Q4_K_M with Qwen's multi-token prediction layer kept (5.87 GB; 92% of BFCL simple
+# tool calls against 91.5% for Q8_0) plus the F16 vision projector (0.92 GB). 8 of its 32 layers
+# use full attention, the rest linear attention, so its KV cache is small.
+[[artifacts]]
+repo = "unsloth/Qwen3.5-9B-MTP-GGUF"
+revision = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"
+license = "apache-2.0"
+files = ["Qwen3.5-9B-Q4_K_M.gguf", "mmproj-F16.gguf"]
+model = "Qwen3.5-9B-Q4_K_M.gguf"
+
+# For a discrete card, weights, MTP layer, projector and cache in its VRAM: 8.6 GiB measured at
+# 64K with an f16 cache on an RX 9070 XT, and 7.2 GiB at 32K with a q8_0 cache.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 2
+peak_gpu_gib = 9
+
+[[variant]]
+ctx = 32768
+peak_ram_gib = 2
+peak_gpu_gib = 8
+
+# Qwen's defaults for agentic work.
+[sampling]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+
+# Drafting 2 tokens with the MTP layer: on an RX 9070 XT, 96 to 159 tok/s on code, 92 to 146 on
+# tool calls and 96 to 121 on prose, with 78%, 100% and 48% of drafts accepted. Longer drafts
+# gained on tool calls and lost more on prose.
+[server]
+args = ["--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--mmproj", "/models/mmproj-F16.gguf", "--mmproj-offload",
+        "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]

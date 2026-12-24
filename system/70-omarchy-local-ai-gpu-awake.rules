@@ -1,0 +1,7 @@
+# udev rule, installed to /usr/lib/udev/rules.d/ by the omarchy-local-ai package.
+# A discrete AMD card with no display runtime-suspends seconds after its last job, and the driver
+# moves its VRAM out to system RAM until the next. omarchy-models holds a card a model runs on
+# awake, and lets it suspend again when the last model there stops, by writing its power/control.
+# The render nodes the models run through are open to every local user already; this opens the
+# card's power/control to them too.
+ACTION=="add|bind|change", SUBSYSTEM=="pci", DRIVER=="amdgpu", RUN+="/usr/bin/chmod 0666 /sys%p/power/control"

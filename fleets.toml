@@ -1,0 +1,55 @@
+# Tiny Fleet presets: a lead model the agent talks to and workers it hands subtasks to. A machine
+# is offered fleets only with about 24 GiB of VRAM across its cards or 48 GiB of unified memory,
+# and a preset only when its models fit now, each on one card, beside the desktop. Workers beyond
+# a recipe's first run as copies of it, on its weights.
+# Each member names a text recipe, its role (one lead), how many (workers only) and, optionally,
+# the context, KV cache type and flash attention it runs with, as omarchy models settings takes them.
+
+# Two 16 GB cards: Gemma 4 12B leads on one (8.6 GiB at 64K, measured on an RX 9070 XT), and two
+# Qwen3.5 9B workers share the other at 32K with a q8_0 cache, drafting with their MTP layer.
+[[fleet]]
+id = "lead-2-workers"
+name = "Lead + 2 workers"
+
+[[fleet.member]]
+recipe = "gemma-4-12b-llamacpp"
+role = "lead"
+ctx = 65536
+
+[[fleet.member]]
+recipe = "qwen3.5-9b-llamacpp"
+role = "worker"
+count = 2
+ctx = 32768
+kv_cache = "q8_0"
+
+# A worker with the room for long subtasks: each model keeps a 64K context.
+[[fleet]]
+id = "lead-1-worker"
+name = "Lead + 1 worker"
+
+[[fleet.member]]
+recipe = "gemma-4-12b-llamacpp"
+role = "lead"
+ctx = 65536
+
+[[fleet.member]]
+recipe = "qwen3.5-9b-llamacpp"
+role = "worker"
+ctx = 65536
+
+# The strongest lead that fits one 16 GB card: Inkling 2 Mini takes a card of its own (14.4 GiB at
+# 64K), the worker the other with its full 64K beside the desktop. On two RX 9070s they decoded
+# 116 and 170 tok/s at once; a second worker sharing a card halves both for about 10% more.
+[[fleet]]
+id = "inkling-lead"
+name = "Inkling lead + 1 worker"
+
+[[fleet.member]]
+recipe = "inkling-2-mini-llamacpp"
+role = "lead"
+
+[[fleet.member]]
+recipe = "qwen3.5-9b-llamacpp"
+role = "worker"
+ctx = 65536

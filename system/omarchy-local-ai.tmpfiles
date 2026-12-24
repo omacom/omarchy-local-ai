@@ -1,0 +1,4 @@
+# Where each user's models mark the discrete cards they hold awake, so one user's model
+# stopping doesn't let a card another user's model still runs on suspend.
+d /run/omarchy-local-ai 0755 root root -
+d /run/omarchy-local-ai/awake 1777 root root -

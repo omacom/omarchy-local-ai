@@ -9,6 +9,7 @@ export HOME="$scratch" ENGINE_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1
 export XDG_CONFIG_HOME="$HOME/.config"
 
 python3 -I <<'PY'
+import contextlib
 import copy
 import hashlib
 import io
@@ -450,7 +451,7 @@ with patch.object(a, "TTM_PAGES_LIMIT", str(drm / "no-limit")), \
   arc_card = a.intel_gpus(64, str(drm))
 check("an Arc card on xe is a discrete GPU judged by the VRAM xe reports, beside the unified iGPU",
       [(g["render_node"], g["unified"], g["memory_gib"], g.get("vram_class"), g.get("pdev")) for g in arc_card] == [
-        ("/dev/dri/renderD128", True, 48, None, None), ("/dev/dri/renderD129", False, 11.93, 12, "0000:03:00.0")]
+        ("/dev/dri/renderD128", True, 48, None, "0000:00:02.0"), ("/dev/dri/renderD129", False, 11.93, 12, "0000:03:00.0")]
       and a.discrete_gpu(arc_card[1]) and not a.discrete_gpu(arc_card[0]), str(arc_card))
 with patch.object(a, "xe_vram", return_value=(int(11.93 * 2**30), 2**29)), patch.object(a, "meminfo", return_value={"MemAvailable": 40 * 2**30}):
   check("free memory on an Arc card is the VRAM xe reports less what it reports used",
@@ -472,7 +473,8 @@ check("an Arc 140V (Lunar Lake 0x64a0) is named intel-arc-140v", [(g["family"], 
 (drm / "devices" / "0000:00:02.0" / "device").write_text("0x6420\n")
 with patch.object(a, "TTM_PAGES_LIMIT", str(drm / "no-limit")):
   lunar = a.intel_gpus(64, str(drm))
-check("integrated graphics on xe with no name of its own is named by its device id", [g["family"] for g in lunar] == ["intel-xe-6420"])
+check("integrated graphics on xe with no name of its own is named by its device id",
+      [g["family"] for g in lunar] == ["intel-xe-6420"] and lunar[0].get("pdev") == "0000:00:02.0", str(lunar))
 (drm / "devices" / "0000:00:02.0" / "driver").unlink()
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
@@ -501,6 +503,7 @@ amd_card = found_amd[-1]
 check("a discrete AMD card is judged by its own VRAM, classed by vram_class, while APUs keep VRAM plus GTT",
       (amd_card["unified"], amd_card["memory_gib"], amd_card["max_memory_gib"], amd_card["vram_class"]) == (False, 24.0, 24.0, 24)
       and amd_card["pdev"] == os.path.basename(os.path.realpath(amd_drm / "renderD131" / "device"))
+      and found_amd[1].get("pdev") == os.path.basename(os.path.realpath(amd_drm / "renderD130" / "device"))
       and found_amd[1]["memory_gib"] == 60.5 and "vram_class" not in found_amd[1], str(found_amd))
 check("a discrete AMD card is a discrete GPU and an APU is not",
       a.discrete_gpu(amd_card) and not a.discrete_gpu(found_amd[1]) and a.gpu_memory_class({"ram_class": 32}, amd_card) == ("vram_class", 24))
@@ -533,10 +536,16 @@ full_variant = {"peak_ram_gib": 4, "peak_gpu_gib": 15}
 offload_variant = {"peak_ram_gib": 14, "peak_gpu_gib": 8, "args": ["--offload-to-cpu"]}
 shared_card = {"kind": "image", "variant": [full_variant, offload_variant]}
 card_profile = dict(big_card, gpus=[card_16])
-def roomy(recipe, variant, free_vram, held=0.0, gpu=card_16, profile=card_profile, allow_shorter=False):
-  with (patch.object(a, "free_memory", return_value=(40.0, free_vram)),
+def roomy(recipe, variant, free_vram, held=0.0, gpu=card_16, profile=card_profile, allow_shorter=False, runtime=None):
+  with (patch.object(a, "free_memory", side_effect=lambda card: (40.0, free_vram(card) if callable(free_vram) else free_vram)),
         patch.object(a, "local_held_vram_gib", return_value=held)):
-    return a.roomy_variant(recipe, variant, profile, gpu, allow_shorter=allow_shorter)
+    return a.roomy_variant(recipe, variant, profile, gpu, allow_shorter=allow_shorter, runtime=runtime)
+card_24 = dict(card_16, family="amd-gfx1100", render_node="/dev/dri/renderD131", sysfs="/sys/xtx", vram_gib=23.98, memory_gib=23.98, max_memory_gib=23.98, vram_class=24)
+two_cards = dict(card_profile, gpus=[card_16, card_24] + a.combined_gpus([card_16, card_24]))
+check("one card of several is judged by the roomiest its runtime can run on",
+      roomy(shared_card, full_variant, lambda card: 22.0 if card is card_24 else 13.6, profile=two_cards) is full_variant
+      and roomy(shared_card, full_variant, lambda card: 22.0 if card is card_24 else 13.6, profile=two_cards,
+                runtime={"gpus": [a.gpu_class("amd-gfx1200")]}) is offload_variant)
 check("a card with room for the largest variant keeps it, counting what running models would free",
       a.pick_variant(shared_card, card_profile, card_16)[0] is full_variant
       and roomy(shared_card, full_variant, 15.2) is full_variant
@@ -822,6 +831,473 @@ check("device_lines binds the selected discrete NVIDIA card by UUID and keeps al
       and a.device_lines(cdi_rt, nv_cards[1]) == ["AddDevice=nvidia.com/gpu=GPU-2222"]
       and a.device_lines(cdi_rt, {"vendor": "nvidia", "family": "nvidia-gb10", "unified": True}) == ["AddDevice=nvidia.com/gpu=all"])
 
+# Two discrete cards of one family run split runtimes as one combined GPU.
+rx_a = {"vendor": "amd", "family": "amd-gfx1201", "render_node": "/dev/dri/renderD128", "unified": False, "vram_gib": 15.92,
+        "memory_gib": 15.92, "max_memory_gib": 15.92, "vram_class": 16, "sysfs": "/sys/rx-a", "pdev": "0000:0c:00.0"}
+rx_b = dict(rx_a, render_node="/dev/dri/renderD129", sysfs="/sys/rx-b", pdev="0000:0f:00.0")
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[dict(rx_a), dict(rx_b)]), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=[]), \
+     patch.object(a, "meminfo", return_value={"MemTotal": 32 * 2**30}):
+  rx_profile = a.machine_profile()
+rx_pair = rx_profile["gpus"][-1]
+check("two discrete AMD cards of one family add a combined GPU with their VRAM summed",
+      [g["family"] for g in rx_profile["gpus"]] == ["amd-gfx1201", "amd-gfx1201", "amd-gfx1201-x2"]
+      and rx_pair["memory_gib"] == 31.84 and rx_pair["vram_class"] == 32 and len(rx_pair["cards"]) == 2, str(rx_pair))
+check("a combined GPU is only for discrete cards", a.combined_gpus([rx_a, dict(rx_b, unified=True)]) == [])
+split_rt = {"gpus": ["amd", "intel"], "split_cards": True}
+check("only a split_cards runtime runs on a combined GPU",
+      a.runtime_supports(split_rt, rx_pair) and not a.runtime_supports({"gpus": ["amd"]}, rx_pair)
+      and a.runtime_supports({"gpus": ["amd"]}, rx_a))
+rx_small = {"variant": [{"peak_ram_gib": 4, "peak_gpu_gib": 12}]}
+rx_big = {"variant": [{"peak_ram_gib": 4, "peak_gpu_gib": 27}]}
+check("a model that fits one card stays on it, and one that needs both gets the combined GPU",
+      a.recipe_gpu(rx_profile, rx_small, runtime=split_rt) is rx_profile["gpus"][0]
+      and a.recipe_gpu(rx_profile, rx_big, runtime=split_rt) is rx_pair
+      and a.compatibility(SimpleNamespace(recipes={"big": dict(rx_big, runtime="plain")}, runtimes={"plain": {"gpus": ["amd"]}}),
+                          "big", rx_profile, a.recipe_gpu(rx_profile, rx_big, runtime={"gpus": ["amd"]}))[0] is None)
+check("an explicit family picks one card, and the combined family picks both",
+      a.choose_gpu(rx_profile, "amd-gfx1201") in rx_profile["gpus"][:2] and a.choose_gpu(rx_profile, "amd-gfx1201-x2") is rx_pair)
+check("device_lines gives a combined GPU's container every card",
+      a.device_lines({"run": {"devices": ["render"]}}, rx_pair) == ["AddDevice=/dev/dri/renderD128", "AddDevice=/dev/dri/renderD129"]
+      and a.device_lines({"run": {"devices": ["render"]}}, rx_a) == ["AddDevice=/dev/dri/renderD128"])
+rx_used = {"/sys/rx-a/mem_info_vram_used": str(2 * 2**30), "/sys/rx-b/mem_info_vram_used": str(5 * 2**30)}
+with patch.object(a, "_read", side_effect=lambda path, default="": rx_used.get(path, default)), \
+     patch.object(a, "meminfo", return_value={"MemAvailable": 20 * 2**30}):
+  rx_free = a.free_memory(rx_pair)
+check("free memory on a combined GPU sums each card's free VRAM", rx_free[0] == 20.0 and round(rx_free[1], 2) == 24.84, str(rx_free))
+with patch.object(a, "drm_held_vram_bytes", side_effect=lambda cgroup, pdev: {"0000:0c:00.0": 3, "0000:0f:00.0": 4}[pdev]):
+  check("VRAM held on a combined GPU counts every card", a.gpu_held_vram_bytes("/unit", rx_pair) == 7)
+
+# Where a start puts a model: rx_a drives the display.
+def placed(variant_gib, frees, busy=None, display="/dev/dri/renderD128", runtime=split_rt, family="amd-gfx1201", speeds=None, probe=True):
+  manifest = {"gpu": family, "runtime": runtime, "recipe": {}, "variant": {"peak_ram_gib": 4, "peak_gpu_gib": variant_gib}}
+  with patch.object(a, "free_memory", side_effect=lambda gpu: (20.0, sum(frees[c["render_node"]] for c in a.gpu_cards(gpu)))), \
+       patch.object(a, "drives_display", side_effect=lambda card: card["render_node"] == display), \
+       patch.object(a, "card_busy_percent", side_effect=lambda card: (busy or {}).get(card["render_node"], 0)), \
+       patch.object(a, "card_speeds", return_value=speeds):
+    gpu = a.place(rx_profile, manifest, catalog=SimpleNamespace(), probe=probe)
+  return [c["render_node"] for c in a.gpu_cards(gpu)]
+check("a model that fits one card starts on the one driving no display",
+      placed(15, {"/dev/dri/renderD128": 15.9, "/dev/dri/renderD129": 15.9}) == ["/dev/dri/renderD129"])
+check("the display's card is used when it keeps room for the desktop and the other is full",
+      placed(12, {"/dev/dri/renderD128": 14.2, "/dev/dri/renderD129": 2}) == ["/dev/dri/renderD128"])
+check("a model no one card has room for now is split across both",
+      placed(15, {"/dev/dri/renderD128": 14.2, "/dev/dri/renderD129": 10}) == ["/dev/dri/renderD128", "/dev/dri/renderD129"])
+check("a model too big for any card is split",
+      placed(22, {"/dev/dri/renderD128": 15.9, "/dev/dri/renderD129": 15.9}, family="amd-gfx1201-x2") == ["/dev/dri/renderD128", "/dev/dri/renderD129"])
+check("a busy card is passed over for one that's idle, even one driving no display",
+      placed(8, {"/dev/dri/renderD128": 15.9, "/dev/dri/renderD129": 15.9}, busy={"/dev/dri/renderD129": 90}, display="") == ["/dev/dri/renderD128"])
+check("a busy display card is left to the game when the other card has room",
+      placed(8, {"/dev/dri/renderD128": 15.9, "/dev/dri/renderD129": 12}, busy={"/dev/dri/renderD128": 95}) == ["/dev/dri/renderD129"])
+check("a runtime that can't split keeps a model on the one card with room",
+      placed(15, {"/dev/dri/renderD128": 15.2, "/dev/dri/renderD129": 10}, runtime={"gpus": ["amd"]}) == ["/dev/dri/renderD128"])
+rx_xtx = dict(rx_a, family="amd-gfx1100", render_node="/dev/dri/renderD130", vram_gib=23.98, memory_gib=23.98, pdev="0000:10:00.0")
+xtx_profile = {"gpus": [rx_a, rx_xtx] + a.combined_gpus([rx_a, rx_xtx])}
+with patch.object(a, "free_memory", side_effect=lambda gpu: (20.0, 20.0)), patch.object(a, "drives_display", return_value=False), \
+     patch.object(a, "card_busy_percent", return_value=0), \
+     patch.object(a, "load_measurement", side_effect=lambda catalog, recipe, profile, card: {"long": {"decode_tok_s": 90 if card["family"] == "amd-gfx1100" else 60}}):
+  faster = a.place(xtx_profile, {"gpu": "amd-gfx1201", "runtime": split_rt, "recipe": {}, "variant": {"peak_ram_gib": 4, "peak_gpu_gib": 8}},
+                   catalog=SimpleNamespace())
+check("where the recipe was measured on both cards, the faster one is chosen", faster["family"] == "amd-gfx1100", faster["family"])
+check("a status write's fit skips sampling how busy the cards are",
+      placed(8, {"/dev/dri/renderD128": 12, "/dev/dri/renderD129": 15.9}, busy={"/dev/dri/renderD129": 90}, display="", probe=False) == ["/dev/dri/renderD129"])
+with patch.object(a, "free_memory", side_effect=lambda gpu: (20.0, 15.9)), patch.object(a, "drives_display", return_value=False), \
+     patch.object(a, "card_busy_percent", return_value=0):
+  pin_manifest = {"gpu": "amd-gfx1201", "runtime": split_rt, "recipe": {}, "variant": {"peak_ram_gib": 4, "peak_gpu_gib": 8}}
+  pinned_to_a = a.place(rx_profile, dict(pin_manifest, pin=a.card_id(rx_a)), catalog=SimpleNamespace())
+  stale_pin = a.place(rx_profile, dict(pin_manifest, pin="/dev/dri/renderD199"), catalog=SimpleNamespace())
+  unpinned = a.place(rx_profile, pin_manifest, catalog=SimpleNamespace())
+check("a model pinned to a card starts on it, even the display's, ahead of the automatic choice",
+      pinned_to_a["render_node"] == "/dev/dri/renderD128", str(pinned_to_a))
+check("a pin to a card that's gone leaves the choice to placement",
+      stale_pin is unpinned and a.pinned_card(rx_profile, dict(pin_manifest, pin="/dev/dri/renderD199")) is None)
+fleet_original = {"recipe_id": "worker", "runtime_id": "llamacpp", "gpu": "amd-gfx1201", "fileset": "new", "image": "img:2",
+                  "variant": {"ctx": 32768, "peak_gpu_gib": 7}, "recipe": {"name": "Worker"}, "runtime": {"image": "img:2"},
+                  "roles": {}, "pin": "/dev/dri/renderD128", "placement": ["/dev/dri/renderD128"]}
+fleet_copy = {"recipe_id": "worker-copy-2", "copy_of": "worker", "copy_number": 2, "fileset": "old", "image": "img:1",
+              "pin": "/dev/dri/renderD129", "placement": ["/dev/dri/renderD129"], "variant": {"ctx": 8192}}
+synced = a.synced_copy(fleet_copy, fleet_original, SimpleNamespace())
+check("a copy follows its original's setup and keeps its own id, number, pin and placement",
+      synced["fileset"] == "new" and synced["image"] == "img:2" and synced["variant"] == fleet_original["variant"]
+      and synced["recipe_id"] == "worker-copy-2" and synced["copy_of"] == "worker" and synced["copy_number"] == 2
+      and synced["pin"] == "/dev/dri/renderD129" and synced["placement"] == ["/dev/dri/renderD129"], str(synced))
+check("a copy of a model whose first-start checks are still owed owes them too, and one checked owes none",
+      a.synced_copy(fleet_copy, dict(fleet_original, unchecked=True), SimpleNamespace()).get("unchecked") is True
+      and "unchecked" not in synced)
+check("a pin to a kind of card that's gone is stale, not an error",
+      a.pinned_card(rx_profile, dict(pin_manifest, gpu="nvidia-sm120", pin="GPU-gone")) is None)
+with patch.object(a, "load_model", side_effect={"worker-copy-2": fleet_copy, "worker": fleet_original}.get), \
+     patch.object(a, "known_models", return_value=["worker", "worker-copy-2"]):
+  check("a copy runs from its original's weights, and is found among its copies",
+        a.weights_id("worker-copy-2") == "worker" and a.weights_id("worker") == "worker"
+        and a.copies_of("worker") == ["worker-copy-2"] and a.copies_of("worker-copy-2") == [])
+fleet_recipes = {"lead": {"kind": "text"}, "worker": {"kind": "text"}, "voice": {"kind": "voice"}}
+fleet_errors = a.validate_fleets({"fleet": [
+  {"id": "bad", "name": "Bad", "member": [{"recipe": "lead", "role": "lead", "count": 2}, {"recipe": "voice", "role": "boss", "port": 1}]},
+  {"id": "two", "name": "Two", "member": [{"recipe": "lead", "role": "lead"}, {"recipe": "nope", "role": "lead"}]},
+]}, fleet_recipes)
+check("fleet presets need one lead of one, text recipes, known roles and keys",
+      any("count must be" in e for e in fleet_errors) and any("isn't a text model" in e for e in fleet_errors)
+      and any("role must be" in e for e in fleet_errors) and any("unknown keys port" in e for e in fleet_errors)
+      and any("fleet[1]: needs exactly one lead" in e for e in fleet_errors) and any("unknown recipe nope" in e for e in fleet_errors), str(fleet_errors))
+check("fleet presets that are right pass",
+      a.validate_fleets({"fleet": [{"id": "ok", "name": "OK", "member": [{"recipe": "lead", "role": "lead", "ctx": 65536},
+                                                                        {"recipe": "worker", "role": "worker", "count": 2, "kv_cache": "q8_0"}]}]}, fleet_recipes) == [])
+uma = lambda gib: {"gpus": [{"vendor": "amd", "family": "amd-strix-halo", "unified": True, "memory_gib": gib}]}
+check("fleets are offered with 24 GiB across cards or 48 GiB unified, and not below",
+      a.fleet_unavailable(rx_profile) == "" and "needs 24 GiB" in a.fleet_unavailable({"gpus": [rx_a]})
+      and "needs 48 GiB" in a.fleet_unavailable(uma(32)) and a.fleet_unavailable(uma(64)) == "")
+fleet_preset = {"id": "f", "name": "F", "member": [{"recipe": "worker", "role": "worker", "count": 2, "ctx": 32768},
+                                                   {"recipe": "lead", "role": "lead"}]}
+def fleet_planned(frees, busy=(), needs=None, running=(), fleet=None, runtimes=None, profile=None, ram=24.0, model_ram=None, observed=None, held=None, uma=None, uma_held=None):
+  needs = needs or {"lead": 9, "worker": 7.5}
+  model_ram = model_ram or {}
+  models = {rid: {"recipe_id": rid, "variant": {"peak_gpu_gib": needs[rid], "peak_ram_gib": model_ram.get(rid, 2)}} for rid in needs}
+  models["old"] = {"recipe_id": "old", "variant": {"peak_gpu_gib": 9, "peak_ram_gib": model_ram.get("old", 2)}, "observed": {"gpu_used_gib": 8},
+                   "placement": ["/dev/dri/renderD129"]}
+  for rid, seen in (observed or {}).items():
+    models[rid] = dict(models.get(rid) or {"recipe_id": rid, "variant": {"peak_gpu_gib": needs.get(rid, 9), "peak_ram_gib": 2}}, observed=seen)
+  with patch.object(a, "load_model", side_effect=lambda rid: models.get(rid)), patch.object(a, "copies_of", return_value=[]), \
+       patch.object(a, "unit_active", side_effect=lambda rid: rid in running), patch.object(a, "running_models", return_value=set(running)), \
+       patch.object(a, "load_fleet", return_value=fleet), \
+       patch.object(a, "chosen_settings", side_effect=lambda manifest, catalog, settings: ((runtimes or {}).get(manifest["recipe_id"], {"gpus": ["amd"]}),
+                                                                                   dict(manifest["variant"], ctx=settings.get("ctx", 65536)), None, {}, None)), \
+       patch.object(a, "free_memory", side_effect=lambda card: (ram, frees[card["render_node"]])), \
+       patch.object(a, "unit_props", side_effect=lambda rid, *names: {"ControlGroup": f"/cg/{rid}"} if (held and rid in held) or (uma_held and rid in uma_held) else {}), \
+       patch.object(a, "_anon_gtt_bytes", side_effect=lambda cg, *args, **kwargs: (((held or {}).get(cg.rsplit("/", 1)[-1], 0) * 2**30, []) if cg else (0, []))), \
+       patch.object(a, "_uma_vram_free_gib", side_effect=lambda gpu, *args, **kwargs: uma or 0.0), \
+       patch.object(a, "drm_held_vram_bytes", side_effect=lambda cg, pdev, *args, **kwargs: (uma_held or {}).get(cg.rsplit("/", 1)[-1], 0) * 2**30 if cg and pdev else 0), \
+       patch.object(a, "drives_display", side_effect=lambda card: card["render_node"] == "/dev/dri/renderD128"), \
+       patch.object(a, "card_busy_percent", side_effect=lambda card: 90 if card["render_node"] in busy else 0):
+    return a.fleet_plan(SimpleNamespace(), profile or rx_profile, fleet_preset)
+halo_fleet = {"gpus": [{"vendor": "amd", "family": "amd-strix-halo", "unified": True, "memory_gib": 64.0, "render_node": "/dev/dri/renderD128", "pdev": "0000:64:00.0"}]}
+halo_again = fleet_planned({"/dev/dri/renderD128": 20.0}, running=("lead", "worker"), profile=halo_fleet)
+check("a fleet running on a unified GPU gives its memory back to be placed again", halo_again["fits"], str(halo_again["reason"]))
+# The live reading already left out what a restarting member held, so the plan gives back what it
+# held -- measured -- and not an estimate of what it could hold: a member that used less than its
+# peak must not be charged the difference on top of the room it really takes up.
+fleet_overstate = fleet_planned({"/dev/dri/renderD128": 17.0}, running=("lead",), profile=halo_fleet,
+                                observed={"lead": {"gpu_used_gib": 4.0}})
+check("a restarting member gives back the memory it held, not an estimate of what it could hold",
+      not fleet_overstate["fits"] and "No card has room for worker #2" in fleet_overstate["reason"], str(fleet_overstate))
+fleet_unrunnable = fleet_planned({"/dev/dri/renderD128": 15.8, "/dev/dri/renderD129": 15.8}, runtimes={"lead": {"gpus": ["nvidia-discrete"]}})
+check("a fleet member goes only on a card its runtime can run on",
+      not fleet_unrunnable["fits"] and next(m for m in fleet_unrunnable["members"] if m["id"] == "lead")["gpu"] is None, str(fleet_unrunnable["reason"]))
+b580_card = {"vendor": "intel", "family": "intel-arc-b580", "unified": False, "memory_gib": 11.88, "vram_gib": 11.88, "vram_class": 12, "render_node": "/dev/dri/renderD129"}
+b580_pair = [b580_card, dict(b580_card, render_node="/dev/dri/renderD130")]
+check("two 12 GB cards that report a little less are offered fleets", a.fleet_unavailable({"gpus": b580_pair + a.combined_gpus(b580_pair)}) == "")
+raises("a custom fleet's member that isn't a table is an error, not a crash",
+       lambda: a.fleet_spec(SimpleNamespace(recipes=fleet_recipes), '{"member": [null, {"recipe": "lead", "role": "lead"}]}'), "must be a table")
+def fleet_started(start_result=lambda rid: 0):
+  events, active = [], {"lead", "worker"}
+  swap = {"fits": True, "name": "Swap", "replaces": [], "members": [
+    {"id": "lead", "recipe": "lead", "role": "lead", "new": False, "settings": {}, "card": "renderD129", "gpu": 1},
+    {"id": "worker", "recipe": "worker", "role": "worker", "new": False, "settings": {}, "card": "renderD128", "gpu": 0}]}
+  pins = {"lead": "renderD128", "worker": "renderD129"}
+  def stop(rid):
+    events.append(("stop", rid))
+    active.discard(rid)
+  def start(args, catalog, profile):
+    events.append(("start", args.recipe))
+    result = start_result(args.recipe)
+    if result == 0:
+      active.add(args.recipe)
+    return result
+  with patch.object(a, "fleet_plan", return_value=swap), patch.object(a, "say"), \
+       patch.object(a, "resolve_model", side_effect=lambda rid: {"recipe_id": rid, "variant": {}, "pin": pins[rid]}), \
+       patch.object(a, "chosen_settings", return_value=({}, {}, {}, {}, None)), patch.object(a, "save_settings"), \
+       patch.object(a, "unit_active", side_effect=lambda rid: rid in active), patch.object(a, "stop_unit", side_effect=stop), \
+       patch.object(a, "_start", side_effect=start), patch.object(a, "write_status"), patch.object(a, "write_atomic"):
+    try:
+      a.fleet_start(SimpleNamespace(), rx_profile, fleet_preset)
+    except (a.LocalError, KeyboardInterrupt) as error:
+      events.append(("error", type(error).__name__))
+  return events
+check("a fleet whose models trade cards stops both before starting either",
+      fleet_started() == [("stop", "lead"), ("stop", "worker"), ("start", "lead"), ("start", "worker")], str(fleet_started()))
+check("a member stopped while it loads fails the fleet and stops the ones it started",
+      fleet_started(lambda rid: 1 if rid == "worker" else 0)[-3:] == [("stop", "worker"), ("stop", "lead"), ("error", "LocalError")])
+def interrupted(rid):
+  raise KeyboardInterrupt
+check("an interrupt while a member loads stops that member too",
+      fleet_started(interrupted)[-2:] == [("stop", "lead"), ("error", "KeyboardInterrupt")])
+fleet_layout = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 15.8})
+check("a fleet starts largest first: the lead where it fits most snugly, beside the desktop, and the workers together",
+      fleet_layout["fits"] and [(m["id"], m["role"], m["gpu"], m["new"]) for m in fleet_layout["members"]]
+      == [("lead", "lead", 0, False), ("worker", "worker", 1, False), ("worker-copy-2", "worker", 1, True)], str(fleet_layout))
+check("a fleet's preview says what each card keeps", [c["left_gib"] for c in fleet_layout["cards"]] == [3.9, 0.8], str(fleet_layout["cards"]))
+fleet_busy = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 15.8}, busy={"/dev/dri/renderD128"})
+check("a busy card (a game) is left alone, and the fleet doesn't start without it",
+      not fleet_busy["fits"] and "a busy card is left alone" in fleet_busy["reason"], fleet_busy["reason"])
+fleet_full = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 6}, running=["other"])
+check("a fleet without room names the model short of it and what else runs",
+      not fleet_full["fits"] and "No card has room for worker" in fleet_full["reason"] and "Running outside this fleet: other" in fleet_full["reason"], fleet_full["reason"])
+fleet_replacing = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 7.8}, running=["old"],
+                                fleet={"members": [{"id": "old", "role": "lead", "gpu": 1}]})
+check("deploying a fleet counts the memory of the one it replaces as free, and stops it",
+      fleet_replacing["fits"] and fleet_replacing["replaces"] == ["old"], str(fleet_replacing["reason"]))
+# The models a fleet replaces are stopped before any member starts, so the RAM they held is free
+# by then: a replacement that fits once they stop must not be rejected for the RAM they still hold.
+fleet_replacing_ram = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 7.8}, running=["old"],
+                                    fleet={"members": [{"id": "old", "role": "lead", "gpu": 1}]},
+                                    ram=5.0, model_ram={"old": 20})
+check("a fleet counts the RAM the models it replaces free as free",
+      fleet_replacing_ram["fits"] and fleet_replacing_ram["replaces"] == ["old"], str(fleet_replacing_ram["reason"]))
+# A member the fleet restarts needs its RAM once more, and what it held is only free once it
+# stops: the preview counts the restarted member's RAM against the RAM that is free then.
+fleet_ram_restart = fleet_planned({"/dev/dri/renderD128": 30.0}, running=("lead",), profile=halo_fleet,
+                                  ram=14.0, model_ram={"lead": 12}, observed={"lead": {"gpu_used_gib": 9.0, "ram_used_gib": 4.0}})
+check("a fleet counts the RAM its restarting members need again",
+      not fleet_ram_restart["fits"] and "Needs 16 GiB RAM plus 8 GiB" in fleet_ram_restart["reason"], str(fleet_ram_restart["reason"]))
+# A model that idled may have let much of its startup reading go: what a stop reclaims is what its
+# cgroup holds now, and the plan credits that, not the reading.
+fleet_idle_ram = fleet_planned({"/dev/dri/renderD128": 14.4, "/dev/dri/renderD129": 14.4}, running=("lead",), ram=12.0,
+                               model_ram={"lead": 12}, observed={"lead": {"gpu_used_gib": 9.0, "ram_used_gib": 12.0}},
+                               held={"lead": 2.0})
+check("a model that let its startup reading go gives back what it holds now",
+      not fleet_idle_ram["fits"] and "Needs 16 GiB RAM plus 8 GiB" in fleet_idle_ram["reason"], str(fleet_idle_ram))
+# A unified GPU's free VRAM counts as RAM, but host-only allocations can't use it: the plan makes
+# the host-side check _start does, so it doesn't approve a start that rejects.
+fleet_uma = fleet_planned({"/dev/dri/renderD128": 30.0}, profile=halo_fleet, ram=24.0,
+                          needs={"lead": 3, "worker": 2}, model_ram={"lead": 12}, uma=16.0)
+check("a fleet doesn't approve RAM the UMA carveout can't host",
+      not fleet_uma["fits"] and "Needs 9 GiB RAM outside the 16 GiB UMA carveout" in fleet_uma["reason"], str(fleet_uma))
+# What a stopping member held in the BIOS-carved UMA VRAM returns to the pool free_memory counts
+# as RAM: the preview credits it there, and to the carveout's host-side check, so a replacement
+# that fits once the running fleet stops is not rejected for the UMA its VRAM still holds.
+fleet_uma_return = fleet_planned({"/dev/dri/renderD128": 40.0}, running=["old"], profile=halo_fleet,
+                                 fleet={"members": [{"id": "old", "role": "lead", "gpu": 0}]},
+                                 ram=30.0, needs={"lead": 10, "worker": 10},
+                                 model_ram={"lead": 36, "worker": 2}, uma=10.0, uma_held={"old": 24.0})
+check("a preview counts the UMA VRAM a stopping member returns as free",
+      fleet_uma_return["fits"] and fleet_uma_return["replaces"] == ["old"], str(fleet_uma_return))
+# Under --json a start that has to wait on another command still prints one JSON document: the
+# lock's wait is said on the way, and stdout is the document alone.
+def fleet_json_start():
+  out, err = io.StringIO(), io.StringIO()
+  class WaitingLock:
+    def __enter__(self):
+      a.say("Another omarchy models command is running; waiting for it")
+      return self
+    def __exit__(self, *exc):
+      return False
+  with patch.object(a, "load_catalog", return_value=SimpleNamespace(fleets={}, runtimes={}, recipes={})), \
+       patch.object(a, "machine_profile", return_value=rx_profile), \
+       patch.object(a, "fleet_preset", return_value=fleet_preset), \
+       patch.object(a, "Lock", WaitingLock), \
+       patch.object(a, "fleet_start", return_value={"preset": "f", "name": "F", "members": []}), \
+       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    a.cmd_fleet(["start", "f", "--yes", "--json"])
+  return out.getvalue(), err.getvalue()
+fleet_out, fleet_err = fleet_json_start()
+try:
+  fleet_json = json.loads(fleet_out)
+except ValueError:
+  fleet_json = None
+check("a fleet start under --json keeps the lock's wait off stdout",
+      fleet_json == {"preset": "f", "name": "F", "members": []} and "waiting for it" in fleet_err, fleet_out + fleet_err)
+with patch.object(a, "load_model", return_value=None):
+  fleet_missing = a.fleet_plan(SimpleNamespace(), rx_profile, fleet_preset)
+check("a fleet needs its recipes set up first", not fleet_missing["fits"] and fleet_missing["missing"] == ["lead", "worker"], str(fleet_missing))
+check("a model's GPUs are numbered in the order the machine's are found, and not at all with one",
+      a.gpu_numbers(rx_profile, rx_b) == [1] and a.gpu_numbers(rx_profile, rx_pair) == [0, 1]
+      and a.gpu_numbers({"gpus": [rx_a]}, rx_a) == [])
+with tempfile.TemporaryDirectory() as sysfs:
+  for name, card in (("0000:0c:00.0", "card1"), ("0000:0f:00.0", "card0")):
+    os.makedirs(os.path.join(sysfs, name, "drm", card))
+    os.makedirs(os.path.join(sysfs, name, "power"))
+  drm_a, drm_b = dict(rx_a, sysfs=os.path.join(sysfs, "0000:0c:00.0")), dict(rx_b, sysfs=os.path.join(sysfs, "0000:0f:00.0"))
+  drm_profile = {"gpus": [drm_a, drm_b] + a.combined_gpus([drm_a, drm_b])}
+  check("with every card's PCI address known, GPUs are numbered in its order as GPU tools do, not by the kernel's cardN",
+        a.gpu_numbers(drm_profile, drm_a) == [0] and a.gpu_numbers(drm_profile, drm_b) == [1]
+        and a.gpu_numbers({"gpus": [drm_b, drm_a]}, drm_a) == [0])
+  control = lambda name: os.path.join(sysfs, {"a": "0000:0c:00.0", "b": "0000:0f:00.0"}[name], "power", "control")
+  def awake(running, controls):
+    for name, value in controls.items():
+      with open(control(name), "w") as handle:
+        handle.write(value)
+    with patch.object(a, "load_model", side_effect=lambda rid: {"gpu": "amd-gfx1201"}), \
+         patch.object(a, "model_gpu", side_effect=lambda profile, manifest: drm_b):
+      a.keep_cards_awake(drm_profile, running)
+    return {name: a._read(control(name)) for name in controls}
+  check("a card a model runs on is held awake, and the other left to suspend",
+        awake(["worker"], {"a": "auto", "b": "auto"}) == {"a": "auto", "b": "on"})
+  check("the card is let suspend again once its last model stops", awake([], {"a": "auto", "b": "on"}) == {"a": "auto", "b": "auto"})
+  check("a card held awake by someone else stays as they set it", awake([], {"a": "on", "b": "on"}) == {"a": "on", "b": "on"})
+  with tempfile.TemporaryDirectory() as marks_dir:
+    def awake_as(uid, running):
+      with patch.object(a, "awake_dir", return_value=marks_dir), patch.object(a.os, "getuid", return_value=uid), \
+           patch.object(a, "load_model", side_effect=lambda rid: {"gpu": "amd-gfx1201"}), \
+           patch.object(a, "model_gpu", side_effect=lambda profile, manifest: drm_b):
+        a.keep_cards_awake(drm_profile, running)
+      return a._read(control("b"))
+    Path(control("b")).write_text("auto")
+    awake_as(1000, ["worker"])
+    awake_as(1001, ["theirs"])
+    check("a card stays awake while another user's model still runs on it", awake_as(1000, []) == "on")
+    check("and suspends again once the last user's model there stops", awake_as(1001, []) == "auto")
+placed_manifest = {"gpu": "amd-gfx1201", "placement": ["/dev/dri/renderD129"]}
+check("a model is found on the cards it last started on",
+      a.model_gpu(rx_profile, placed_manifest)["render_node"] == "/dev/dri/renderD129"
+      and a.model_gpu(rx_profile, dict(placed_manifest, placement=["/dev/dri/renderD128", "/dev/dri/renderD129"])) is rx_pair
+      and a.model_gpu(rx_profile, {"gpu": "amd-gfx1201"})["render_node"] == "/dev/dri/renderD128")
+rtx_a = {"vendor": "nvidia", "family": "nvidia-sm89", "unified": False, "nvidia_uuid": "GPU-a", "memory_gib": 24.0}
+rtx_b = dict(rtx_a, nvidia_uuid="GPU-b")
+rtx_old = dict(rtx_a, family="nvidia-sm75", nvidia_uuid="GPU-c", memory_gib=8.0)
+rtx_pair = {"vendor": "nvidia", "family": "nvidia-sm89-x2", "unified": False, "cards": [rtx_a, rtx_b]}
+rtx_trio = {"vendor": "nvidia", "family": "nvidia-sm75+nvidia-sm89-x2", "unified": False, "cards": [rtx_a, rtx_b, rtx_old]}
+rtx_profile = {"gpus": [rtx_a, rtx_b, rtx_old, rtx_trio, rtx_pair]}
+with patch.object(a, "choose_gpu", return_value=rtx_a):
+  check("a model split over two of three cards is found on that pair",
+        a.model_gpu(rtx_profile, {"gpu": "nvidia-sm89", "placement": ["GPU-a", "GPU-b"]}) is rtx_pair)
+with tempfile.TemporaryDirectory() as drm:
+  for name, status in (("card1-DP-1", "connected"), ("card1-HDMI-A-1", "disconnected"), ("card2-DP-2", "disconnected")):
+    os.makedirs(os.path.join(drm, name))
+    Path(drm, name, "status").write_text(status + "\n")
+  for card, node in (("card1", "a"), ("card2", "b")):
+    os.makedirs(os.path.join(drm, "dev-" + node, "drm", card))
+  check("a card drives a display when one of its connectors is connected",
+        a.drives_display(dict(rx_a, sysfs=os.path.join(drm, "dev-a")), drm_root=drm)
+        and not a.drives_display(dict(rx_b, sysfs=os.path.join(drm, "dev-b")), drm_root=drm))
+split_errors = a.validate_runtime("split", dict(runtime, split_cards="yes")) + a.validate_runtime("split", dict(runtime, split_cards=True, gpus=["cpu"], run={}))
+check("validate_runtime requires split_cards to be a boolean on a GPU runtime",
+      any("split_cards: must be true or false" in e for e in split_errors)
+      and any("split_cards: only applies to runtimes using render or cdi-nvidia devices" in e for e in split_errors)
+      and not any("split_cards" in e for e in a.validate_runtime("split", dict(runtime, split_cards=True, gpus=["nvidia-discrete"], run={"devices": ["cdi-nvidia"]})))
+      , str(split_errors))
+
+# Discrete NVIDIA and Intel cards combine the same way.
+nv_4090s = [dict(nv_cards[1]), dict(nv_cards[1], nvidia_index="3", nvidia_uuid="GPU-4444")]
+with patch.object(a, "platform_name", return_value="x86"), patch.object(a, "amd_gpus", return_value=[]), \
+     patch.object(a, "intel_gpus", return_value=[]), patch.object(a, "nvidia_gpus", return_value=nv_4090s), \
+     patch.object(a, "meminfo", return_value={"MemTotal": 64 * 2**30}):
+  nv_pair = a.machine_profile()["gpus"][-1]
+check("two discrete NVIDIA cards of one family add a combined GPU that binds both by UUID",
+      nv_pair["family"] == "nvidia-rtx4090-x2" and nv_pair["memory_gib"] == 48.0 and nv_pair["vram_class"] == 48
+      and a.device_lines(cdi_rt, nv_pair) == ["AddDevice=nvidia.com/gpu=GPU-2222", "AddDevice=nvidia.com/gpu=GPU-4444"]
+      and a.runtime_supports(dict(runtime, gpus=["nvidia-discrete"], compute_caps=["8.9"], split_cards=True), nv_pair)
+      and not a.runtime_supports(dict(runtime, gpus=["nvidia-discrete"], compute_caps=["8.9"]), nv_pair), str(nv_pair))
+with patch.object(a, "_nvidia_smi", side_effect=lambda query, device=None: {"GPU-2222": ["10240"], "GPU-4444": ["4096"]}[device]), \
+     patch.object(a, "meminfo", return_value={"MemAvailable": 30 * 2**30}):
+  check("free memory on a combined NVIDIA GPU sums each card's free VRAM", a.free_memory(nv_pair) == (30.0, 14.0))
+b580 = {"vendor": "intel", "family": "intel-arc-b580", "render_node": "/dev/dri/renderD129", "unified": False, "vram_gib": 11.88,
+        "memory_gib": 11.88, "max_memory_gib": 11.88, "vram_class": 12, "pdev": "0000:03:00.0", "sysfs": ""}
+arc_pair = a.combined_gpus([b580, dict(b580, render_node="/dev/dri/renderD130", pdev="0000:04:00.0")])
+check("two discrete Intel Arc cards of one family add a combined GPU on both render nodes",
+      len(arc_pair) == 1 and arc_pair[0]["family"] == "intel-arc-b580-x2" and arc_pair[0]["vram_class"] == 24
+      and a.device_lines({"run": {"devices": ["render"]}}, arc_pair[0]) == ["AddDevice=/dev/dri/renderD129", "AddDevice=/dev/dri/renderD130"])
+
+# Cards of different families pool when one image drives them all: Vulkan for AMD and Intel, CUDA for NVIDIA.
+xtx = dict(rx_a, family="amd-gfx1100", render_node="/dev/dri/renderD130", vram_gib=23.98, memory_gib=23.98, pdev="0000:10:00.0")
+mixed_amd = a.combined_gpus([rx_a, rx_b, xtx])
+check("mixed AMD families pool into one GPU named for each family and count, and a family's pair into one of its own",
+      [gpu["family"] for gpu in mixed_amd] == ["amd-gfx1100+amd-gfx1201-x2", "amd-gfx1201-x2"]
+      and mixed_amd[0]["memory_gib"] == 55.82 and len(mixed_amd[0]["cards"]) == 3 and mixed_amd[1]["memory_gib"] == 31.84, str(mixed_amd))
+mixed_profile = {"gpus": [rx_a, rx_b, xtx] + mixed_amd}
+gfx1201_only = {"gpus": ["amd-gfx1201"], "split_cards": True}
+check("a card's pool is all the cards together, and for a runtime the largest it can split across",
+      a.card_pool(mixed_profile, rx_a)["family"] == "amd-gfx1100+amd-gfx1201-x2"
+      and a.card_pool(mixed_profile, rx_a, gfx1201_only)["family"] == "amd-gfx1201-x2"
+      and a.card_pool(mixed_profile, xtx, gfx1201_only) is None)
+amd_intel = a.combined_gpus([rx_a, b580])
+check("AMD and Intel cards pool for a Vulkan runtime that runs on both, and not for one that runs on AMD alone",
+      len(amd_intel) == 1 and amd_intel[0]["family"] == "amd-gfx1201+intel-arc-b580"
+      and a.runtime_supports({"gpus": ["amd", "intel"], "split_cards": True}, amd_intel[0])
+      and not a.runtime_supports({"gpus": ["amd"], "split_cards": True}, amd_intel[0]))
+nv_mixed = a.combined_gpus([nv_cards[1], nv_cards[2]])
+nv_split = dict(runtime, gpus=["nvidia-discrete"], split_cards=True)
+check("NVIDIA cards of different families pool when the runtime's kernels cover every card",
+      len(nv_mixed) == 1 and nv_mixed[0]["family"] == "nvidia-rtx4090+nvidia-rtx5090" and nv_mixed[0]["memory_gib"] == 55.84
+      and a.runtime_supports(dict(nv_split, compute_caps=["8.9", "12.0+"]), nv_mixed[0])
+      and not a.runtime_supports(dict(nv_split, compute_caps=["8.9"]), nv_mixed[0]), str(nv_mixed))
+
+# User settings: a model file's attention shape, estimates from measured variants, and the server's flags.
+def gguf_bytes(entries):
+  import struct as st
+  text = lambda s: st.pack("<Q", len(s.encode())) + s.encode()
+  out = b"GGUF" + st.pack("<IQQ", 3, 0, len(entries))
+  for key, kind, value in entries:
+    out += text(key) + st.pack("<I", kind)
+    if kind == 8:
+      out += text(value)
+    elif kind == 9:
+      inner, items = value
+      out += st.pack("<IQ", inner, len(items))
+      out += b"".join(text(item) for item in items) if inner == 8 else st.pack(f"<{len(items)}I", *items)
+    else:
+      out += st.pack("<I", value)
+  return out
+gguf_path = Path(os.environ["HOME"]) / "model.gguf"
+gguf_path.write_bytes(gguf_bytes([
+  ("general.architecture", 8, "qwen"), ("tokenizer.ggml.tokens", 9, (8, ["a", "bb", "ccc"])),
+  ("qwen.block_count", 4, 4), ("qwen.attention.head_count", 4, 16), ("qwen.attention.head_count_kv", 9, (4, [2, 0, 2, 0])),
+  ("qwen.attention.key_length", 4, 128), ("qwen.context_length", 4, 262144)]))
+shape = a.attention_shape(a.gguf_metadata(str(gguf_path)))
+check("a GGUF file's attention shape skips its vocabulary and sums KV heads over the layers that cache them",
+      shape == {"heads": 16, "kv_heads": 4, "key_length": 128, "value_length": 128, "context_length": 262144}, str(shape))
+gguf_path.write_bytes(gguf_bytes([("general.architecture", 8, "hyb"), ("hyb.block_count", 4, 40), ("hyb.attention.head_count", 4, 16),
+                                  ("hyb.attention.head_count_kv", 4, 2), ("hyb.embedding_length", 4, 2048), ("hyb.full_attention_interval", 4, 4)]))
+check("a hybrid model caches keys only in its attention layers, and key width falls back to the embedding's share",
+      a.attention_shape(a.gguf_metadata(str(gguf_path))) == {"heads": 16, "kv_heads": 20, "key_length": 128, "value_length": 128, "context_length": None})
+raises("a file that isn't GGUF is refused", lambda: (gguf_path.write_bytes(b"nope" + bytes(20)), a.gguf_metadata(str(gguf_path))), "isn't a GGUF file")
+
+set_rt = tomllib.loads((Path(os.environ["ENGINE_ROOT"]) / "runtimes/llamacpp.toml").read_text())
+set_recipe = {"kind": "text", "server": {"args": ["--ubatch-size", "1024", "--flash-attn", "on", "-ctk", "q8_0", "-ctv", "q8_0"]},
+              "variant": [{"ctx": 262144, "peak_ram_gib": 26, "peak_gpu_gib": 25}, {"ctx": 131072, "peak_ram_gib": 22, "peak_gpu_gib": 22}]}
+set_base = set_recipe["variant"][1]
+set_shape = {"heads": 16, "kv_heads": 20, "key_length": 256, "value_length": 256, "context_length": 1048576}
+check("a recipe's own settings are read from its flags, aliases included",
+      a.recipe_settings(set_recipe, set_rt, set_base) == {"ctx": 131072, "kv_cache": "q8_0", "flash_attn": "on"})
+check("settings that match the recipe keep its measured variant, and a measured context takes its measurement",
+      a.apply_settings(set_recipe, set_rt, set_base, {"kv_cache": "q8_0"}, set_shape) is set_base
+      and a.apply_settings(set_recipe, set_rt, set_base, {"ctx": 262144}, set_shape) is set_recipe["variant"][0])
+half = a.apply_settings(set_recipe, set_rt, set_base, {"ctx": 65536}, set_shape)
+check("a shorter context is estimated from the slope between measured contexts, with no margin as it shrinks",
+      half["ctx"] == 65536 and half["peak_gpu_gib"] == 20.5 and half["peak_ram_gib"] == 20.5 and half["estimated"] and "settings" not in half, str(half))
+offload = dict(set_recipe, variant=[dict(set_base, ctx=131072, peak_ram_gib=18, peak_gpu_gib=17), dict(set_base, ctx=65536, peak_ram_gib=18, peak_gpu_gib=12.5)])
+from_long, from_short = (a.apply_settings(offload, set_rt, base, {"ctx": 32768}, set_shape) for base in offload["variant"])
+check("weights kept in RAM beside the card take the same RAM at a shorter context, whichever measured context it's estimated from",
+      from_long["peak_ram_gib"] == from_short["peak_ram_gib"] == 18 and from_long["peak_gpu_gib"] == from_short["peak_gpu_gib"], f"{from_long} {from_short}")
+f16 = a.apply_settings(set_recipe, set_rt, set_base, {"kv_cache": "f16"}, set_shape)
+check("a wider KV cache scales the context's share by bytes per value, plus a margin as it grows",
+      f16["peak_gpu_gib"] == 25.2 and f16["settings"] == {"kv_cache": "f16"}, str(f16))
+no_fa = a.apply_settings(set_recipe, set_rt, set_base, {"ctx": 32768, "kv_cache": "f16", "flash_attn": "off"}, set_shape)
+check("flash attention off adds the attention scores of one batch against the whole context",
+      no_fa["peak_gpu_gib"] == 23.0 and no_fa["settings"] == {"kv_cache": "f16", "flash_attn": "off"}, str(no_fa))
+raises("a quantized KV cache needs flash attention", lambda: a.apply_settings(set_recipe, set_rt, set_base, {"flash_attn": "off"}, set_shape), "needs flash attention on")
+raises("a setting outside the runtime's values is refused", lambda: a.apply_settings(set_recipe, set_rt, set_base, {"kv_cache": "q5_1"}, set_shape), "can't be q5_1")
+raises("a context past what the model was trained for is refused", lambda: a.apply_settings(set_recipe, set_rt, set_base, {"ctx": 2097152}, set_shape), "can't be 2097152")
+check("without the model file, flash attention off isn't offered and contexts stop at the longest measured",
+      a.setting_options(set_recipe, set_rt, set_base, None) == {"ctx": [8192, 16384, 32768, 65536, 131072, 262144], "kv_cache": ["f16", "q8_0", "q4_0"], "flash_attn": ["on"]})
+one_variant = dict(set_recipe, variant=[set_base])
+check("one measured context estimates from the model file's key and value widths",
+      a.apply_settings(one_variant, set_rt, set_base, {"ctx": 65536}, set_shape)["peak_gpu_gib"] == 21.4)
+raises("one measured context and no model file can't be estimated", lambda: a.apply_settings(one_variant, set_rt, set_base, {"ctx": 65536}, None), "Can't estimate")
+raises("an image model's settings can't change", lambda: a.apply_settings(dict(set_recipe, kind="image"), set_rt, set_base, {"ctx": 65536}, set_shape), "can't be changed")
+_, set_argv, _, _ = a.server_invocation(set_rt, set_recipe, f16, {"model": "m.gguf"}, "set-model")
+check("the server runs with the chosen flags in place of the recipe's, aliases removed",
+      "-ctk" not in set_argv and "-ctv" not in set_argv and set_argv[-4:] == ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+      and a.arg_value(set_argv, ("--flash-attn",)) == "on" and a.arg_value(set_argv, ("--ctx-size",)) == "131072", str(set_argv))
+set_errors = a.validate_runtime("set", dict(runtime, settings={"kv_cache": {"args": ["--cache-type-k"], "values": ["q2_k"], "default": "f16"},
+                                                               "speed": {"args": ["--fast"], "values": ["on"], "default": "on"},
+                                                               "flash_attn": {"args": [], "values": ["on"], "default": "off"}}))
+check("validate_runtime checks each setting's name, flags, values and default",
+      any("settings.kv_cache.values" in e for e in set_errors) and any("settings.speed: not a setting" in e for e in set_errors)
+      and any("settings.flash_attn: args and replaces" in e for e in set_errors), str(set_errors))
+old_rt = {k: v for k, v in set_rt.items() if k != "settings"}
+old_manifest = {"runtime_id": "set", "runtime": old_rt}
+check("a setup from before its runtime had settings takes the catalog's while the image is the same",
+      a.settings_runtime(old_manifest, SimpleNamespace(runtimes={"set": set_rt}))["settings"] == set_rt["settings"]
+      and "settings" not in a.settings_runtime(old_manifest, SimpleNamespace(runtimes={"set": dict(set_rt, image="other")}))
+      and "settings" not in a.settings_runtime(old_manifest, SimpleNamespace(runtimes={})))
+old_split = {k: v for k, v in old_rt.items() if k != "split_cards"}
+check("a setup from before its runtime could split takes that from the catalog while the image is the same",
+      a.settings_runtime({"runtime_id": "set", "runtime": old_split}, SimpleNamespace(runtimes={"set": set_rt})).get("split_cards") is True
+      and "split_cards" not in a.settings_runtime({"runtime_id": "set", "runtime": old_split}, SimpleNamespace(runtimes={"set": dict(set_rt, image="other")})))
+check("NVIDIA cards never pool with AMD or Intel ones",
+      [g["family"] for g in a.combined_gpus([rx_a, nv_cards[1], nv_cards[2]])] == ["nvidia-rtx4090+nvidia-rtx5090"]
+      and a.combined_gpus([rx_a, nv_cards[1]]) == [])
+
 # Discrete vram_class matching, measurement lookup and validation.
 vram_entry = {"gpu": "nvidia-rtx4090", "vram_class": 24, "recipes": ["dgpu-model"]}
 vram_recipe = dict(recipe, runtime="cuda", hardware=[{"gpu": "nvidia-rtx4090", "measured": "gb10.toml"}])
@@ -855,7 +1331,7 @@ check("compute_caps gates CUDA runtimes to the architectures their kernels suppo
       and not a.runtime_supports(cuda_caps_rt, {"vendor": "nvidia", "family": "nvidia-a100", "unified": False, "compute_cap": "8.0"})
       and not a.runtime_supports(cuda_caps_rt, {"vendor": "nvidia", "family": "nvidia-h100", "unified": False, "compute_cap": "9.0"})
       and not a.runtime_supports(cuda_caps_rt, {"vendor": "nvidia", "family": "nvidia-unknown", "unified": False}))
-with patch.object(a, "_nvidia_smi", return_value=["0, NVIDIA GeForce RTX 3090, 24576, 8.6, GPU-4444, 580.196.11"]):
+with patch.object(a, "_nvidia_smi", return_value=["0, NVIDIA GeForce RTX 3090, 24576, 8.6, GPU-4444, 0000:01:00.0, 580.196.11"]):
   rtx3090_580 = a.nvidia_gpus()[0]
 driver_rt = cuda_caps_rt
 check("CUDA runtimes stay off drivers too old to load their kernels",
@@ -1166,6 +1642,17 @@ with patch.object(a, "meminfo", return_value={"MemAvailable": 40 * 2**30}):
   check("free_memory on a discrete AMD GPU counts only mem_info_vram_used and ignores mem_info_gtt_used",
         a.free_memory(dict(dgpu_amd, sysfs=str(dgpu_sysfs))) == (40.0, 20.0),
         str(a.free_memory(dict(dgpu_amd, sysfs=str(dgpu_sysfs)))))
+# A suspended card's VRAM waits in GTT: the models running on it still hold theirs.
+held_card = dict(dgpu_amd, sysfs=str(dgpu_sysfs))
+held_models = {"m1": {"placement": [a.card_id(held_card)], "observed": {"gpu_used_gib": 7.0}},
+               "m2": {"placement": [a.card_id(held_card)], "variant": {"peak_gpu_gib": 7.5}},
+               "m3": {"placement": ["elsewhere"], "observed": {"gpu_used_gib": 9.0}}}
+with patch.object(a, "meminfo", return_value={"MemAvailable": 40 * 2**30}), \
+     patch.object(a, "known_models", return_value=list(held_models)), \
+     patch.object(a, "load_model", side_effect=held_models.get), \
+     patch.object(a, "unit_active", return_value=True):
+  check("free_memory on a suspended discrete AMD card counts what its running models hold",
+        a.free_memory(held_card) == (40.0, 9.5), str(a.free_memory(held_card)))
 # raise_gpu_memory reports total GPU-addressable limit (UMA + TTM GTT) on large-UMA APUs.
 with patch.object(a, "meminfo", return_value={"MemTotal": 62 * 2**30}), \
      patch.object(a, "_read", return_value=str(54 * 2**30 // page)):
@@ -1206,6 +1693,14 @@ split = {"h3": {"gpu": "amd-a", "variant": {"peak_gpu_gib": 38, "peak_ram_gib": 
 with patch.object(a, "load_model", side_effect=split.get), patch.object(a, "choose_gpu", side_effect=lambda profile, family=None: cards[family]):
   a.add_clip_lengths(record, catalog_h3, profile)
 check("a model on another GPU leaves the clip's room alone", record["models"]["h3"]["max_seconds"] == 6)
+record = {"models": {"h3": {"kind": "video", "unit": "active"}, "big": {"kind": "text", "unit": "active"}}}
+card_a, card_b = dict(cards["amd-a"], render_node="/dev/dri/renderD128"), dict(cards["amd-b"], render_node="/dev/dri/renderD129")
+both = {"amd-a": card_a, "amd-a+amd-b": dict(card_a, family="amd-a+amd-b", memory_gib=78, cards=[card_a, card_b])}
+across = {"h3": {"gpu": "amd-a", "variant": {"peak_gpu_gib": 38, "peak_ram_gib": 38}}, "big": {"gpu": "amd-a+amd-b", "variant": {"peak_gpu_gib": 24, "peak_ram_gib": 2}}}
+with patch.object(a, "load_model", side_effect=across.get), patch.object(a, "choose_gpu", side_effect=lambda profile, family=None: both[family]):
+  a.add_clip_lengths(record, catalog_h3, profile)
+check("a model split across the clip's card and another takes its share of the clip's room", record["models"]["h3"]["max_seconds"] == 3,
+      str(record["models"]["h3"].get("max_seconds")))
 record = {"models": {"h3": {"kind": "video", "unit": "active"}, "big": {"kind": "text", "unit": "active"}}}
 spark = {"nvidia-gb10": dict(gpu, family="nvidia-gb10", memory_gib=120), "nvidia-gb10-pair": dict(gpu, family="nvidia-gb10-pair", nodes=2, memory_gib=120)}
 paired = {"h3": {"gpu": "nvidia-gb10", "variant": {"peak_gpu_gib": 46, "peak_ram_gib": 46}}, "big": {"gpu": "nvidia-gb10-pair", "variant": {"peak_gpu_gib": 70, "peak_ram_gib": 70}}}
@@ -1698,6 +2193,14 @@ for name in ("c" * 16, "c" * 16 + ".rank0", "d" * 16, "d" * 16 + ".rank0"):
   (base / name).mkdir(parents=True)
 a.prune_filesets("keep", "c" * 16)
 check("pruning keeps a file set's rank inputs and drops the others'", sorted(p.name for p in base.iterdir()) == ["c" * 16, "c" * 16 + ".rank0"])
+for name in ("e" * 16, "f" * 16, "0" * 16):
+  (base / name).mkdir(parents=True)
+with patch.object(a, "copies_of", return_value=["keep-copy-2", "keep-copy-3"]), \
+     patch.object(a, "unit_active", side_effect=lambda rid: rid == "keep-copy-2"), \
+     patch.object(a, "load_model", side_effect=lambda rid: {"keep-copy-2": {"fileset": "f" * 16}, "keep-copy-3": {"fileset": "0" * 16}}.get(rid)):
+  a.prune_filesets("keep", "e" * 16)
+check("pruning keeps the file set a running copy still mounts, and drops a stopped copy's",
+      sorted(p.name for p in base.iterdir()) == ["e" * 16, "f" * 16], str(sorted(p.name for p in base.iterdir())))
 with patch.object(a, "platform_name", return_value="aarch64-gb10"), patch.object(a, "amd_gpus", side_effect=lambda: []), patch.object(a, "intel_gpus", return_value=[]), \
      patch.object(a, "_nvidia_smi", return_value=[]):
   check("no pair without a record of one", "pair" not in a.machine_profile())
@@ -1999,6 +2502,11 @@ check("only the key can map a file argument", any("only the key" in error for er
 override_keyfile = dict(recipe, server={"args": ["--api-key-file=/models/other"]})
 check("recipe args cannot override the key file", any("is set by Omarchy" in error for error in a.validate_recipe("model", override_keyfile, {"server": keyfile})))
 check("a new warm-up is an update", update_for(recipe, dict(runtime, warmup={"prompts": 1, "pieces": 20000})) == {"image": False, "weights": False, "settings": True, "download_bytes": None})
+# Which cards a model may spread over is a placement capability the unit doesn't carry, so only
+# this comparison sees it change -- and an update is what carries it into the manifest.
+split_update = update_for(recipe, dict(runtime, split_cards=True))
+check("a runtime that learned to split a model over cards is an update",
+      bool(split_update) and split_update["settings"], str(split_update))
 check("a recipe the catalog dropped has no update", a.pending_update(manifest, SimpleNamespace(recipes={}, runtimes={}), profile) is None)
 # A variant set up for the room a shared card had is kept: the larger one the catalog picks is no
 # update, until the recipe stops listing the one that was set up.
@@ -2014,6 +2522,63 @@ check("a variant set up for a card's room is not updated to the larger one",
       and room_update(dict(recipe, variant=[larger]), variant_for_room=True)["settings"])
 # A pair's workers start from the manifest's own pair table, so a change there is an update too.
 check("a paired runtime's new worker settings are an update", update_for(recipe, dict(runtime, pair={"nodes": 2, "env": {"RESERVE": "9"}}))["settings"])
+with patch.object(a, "apply_settings", side_effect=a.LocalError("kv_cache can't be q5_1")):
+  rejected = update_for(recipe, dict(runtime, image=runtime["image"].replace("a" * 64, "b" * 64)))
+check("saved settings the catalog no longer takes still show the update, which drops them",
+      rejected == {"image": True, "weights": False, "settings": True, "download_bytes": None}, str(rejected))
+
+# Changing a running model's settings: it keeps its own when the new don't fit beside what else
+# runs, and goes back to them when it doesn't start with the new.
+set_plan = SimpleNamespace(rid="current", manifest=dict(manifest), runtime=runtime, gpu=gpu, base=variant,
+                           saved={"ctx": 8192}, shape=None, pin=None, variant=dict(variant, ctx=8192),
+                           estimate={"fits": True, "reason": ""})
+Path(a.quadlet_path("current")).parent.mkdir(parents=True, exist_ok=True)
+Path(a.quadlet_path("current")).write_text("[Container]\n# old unit\n")
+with patch.object(a, "unit_active", return_value=True), patch.object(a, "restart_room", return_value=False), \
+     patch.object(a, "save_settings") as saved_settings, patch.object(a, "stop_unit") as stopped:
+  raises("settings that don't fit beside the running models leave a running model as it was",
+         lambda: a.change_settings(set_plan, a.load_catalog(), profile), "keeps its own")
+  check("nothing is saved or stopped when they don't fit", not saved_settings.called and not stopped.called)
+def failing_start(args, catalog, profile_):
+  raise a.LocalError("Not enough free memory right now", short="Not enough memory")
+with patch.object(a, "unit_active", return_value=True), patch.object(a, "restart_room", return_value=True), \
+     patch.object(a, "save_settings", side_effect=lambda *args: Path(a.quadlet_path("current")).write_text("new unit\n")), \
+     patch.object(a, "stop_unit"), patch.object(a, "write_status"), patch.object(a, "_start", side_effect=failing_start), \
+     patch.object(a, "write_unit_files", side_effect=lambda rid, text: Path(a.quadlet_path(rid)).write_text(text)), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0)) as restarted:
+  raises("a restart that fails on the new settings says so", lambda: a.change_settings(set_plan, a.load_catalog(), profile), "back on its old ones")
+check("a failed restart puts back the old unit and manifest, and starts the model again",
+      Path(a.quadlet_path("current")).read_text() == "[Container]\n# old unit\n"
+      and a.load_model("current")["variant"] == manifest["variant"]
+      and restarted.call_args.args == ("start", a.unit_name("current")))
+room_a, room_b = dict(gpu, render_node="/dev/dri/renderD128"), dict(gpu, render_node="/dev/dri/renderD129")
+held = dict(manifest, variant=dict(variant, peak_gpu_gib=10.0, peak_ram_gib=2.0))
+bigger = dict(variant, peak_gpu_gib=12.0, peak_ram_gib=2.0)
+def room_for(target, gpu_free):
+  with patch.object(a, "model_gpu", return_value=room_a), patch.object(a, "free_memory", return_value=(20.0, gpu_free)), \
+       patch.object(a, "_uma_vram_free_gib", return_value=0.0):
+    return a.restart_room(profile, held, bigger, target)
+check("a restart on the same card needs room only for what it grows by",
+      room_for(room_a, 3.0) and not room_for(room_a, 1.0))
+check("a restart on another card needs room there for all of it", not room_for(room_b, 11.0) and room_for(room_b, 12.0))
+set_plan.changed = True
+for name, value in (("cards", {}), ("pinned", None), ("chosen", {"ctx": 8192}), ("default", {"ctx": 4096}), ("options", {"ctx": [4096, 8192]}), ("by_ctx", [])):
+  setattr(set_plan, name, value)
+json_out = io.StringIO()
+with patch.object(a, "load_catalog"), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "settings_plan", return_value=set_plan), patch.object(a, "Lock", return_value=contextlib.nullcontext()), \
+     patch.object(a, "change_settings", side_effect=lambda *args: a.say("Restarting current with its new settings")), \
+     contextlib.redirect_stdout(json_out), contextlib.redirect_stderr(io.StringIO()):
+  a.cmd_settings(["current", "--ctx", "8192", "--json"])
+check("settings --json stays one JSON document while it restarts the model", json.loads(json_out.getvalue())["applied"] is True, json_out.getvalue())
+fleet_out = io.StringIO()
+with patch.object(a, "load_catalog"), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "fleet_spec", return_value={"id": "custom", "name": "Custom"}), patch.object(a, "write_atomic"), \
+     patch.object(a, "Lock", return_value=contextlib.nullcontext()), \
+     patch.object(a, "fleet_start", side_effect=lambda *args: (a.say("Starting lead on GPU 0"), {"name": "Custom", "members": []})[1]), \
+     contextlib.redirect_stdout(fleet_out), contextlib.redirect_stderr(io.StringIO()):
+  a.cmd_fleet(["start", "--spec", "{}", "--yes", "--json"])
+check("fleet start --json stays one JSON document while it starts the members", json.loads(fleet_out.getvalue())["name"] == "Custom", fleet_out.getvalue())
 # The download is sized by refresh, which asks the registry and Hugging Face, and shown once it has:
 # the new image's layers the current one lacks, and the weights not in the store.
 newer = dict(runtime, image=runtime["image"].replace("a" * 64, "b" * 64))
@@ -2154,6 +2719,13 @@ rec = cat.recipes[rid]
 rt = cat.runtimes[rec["runtime"]]
 with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=([], {"model": "model.gguf"})), patch.object(a, "materialize", return_value="a" * 16), patch.object(a, "ensure_image"), patch.object(a, "ensure_key", return_value="test-key"), patch.object(a, "unit_active", return_value=False), patch.object(a, "check_headroom", side_effect=a.LocalError(a.NOT_ENOUGH_MEMORY)), patch.object(a, "write_unit_files"), patch.object(a, "refresh_list_cache"), patch.object(a, "write_status"), patch.object(a, "prune_filesets"):
   check("memory-busy first setup succeeds without activation", a.cmd_use([rid]) == 0 and a.load_model(rid)["unchecked"])
+  placed_with = {}
+  def place_and_stop(profile_, manifest_, *args, **kwargs):
+    placed_with.update(manifest_)
+    raise a.LocalError("placed")
+  with patch.object(a, "load_model", return_value={"recipe_id": rid, "pin": "/dev/dri/renderD129"}), patch.object(a, "place", side_effect=place_and_stop):
+    raises("setting a model up again places it", lambda: a.cmd_use([rid]), "placed")
+  check("setting a model up again, as an update does, keeps the card it was pinned to", placed_with.get("pin") == "/dev/dri/renderD129", str(placed_with.get("pin")))
 for response, succeeds in (([(200, b"")], False),
                            ([(401, b""), (200, b'{"data":[{"id":"other"}]}')], False),
                            ([(401, b""), (200, json.dumps({"data": [{"id": rid}]}).encode())], True)):
@@ -2191,7 +2763,7 @@ check("a full status rewrite keeps the setup's row", listed["models"]["fresh"]["
 # Set up before their recipes named a maker, both models' manifests carry none.
 marked = SimpleNamespace(version="test", best={"class": []}, recipes={"flux": {"vendor": "bfl"}, "plain": {}})
 with patch.object(a, "known_models", return_value=["flux", "plain"]), patch.object(a, "installing_models", return_value=[]), \
-     patch.object(a, "load_model", return_value={}), patch.object(a, "model_record", side_effect=lambda rid, manifest, profile: {"vendor": ""}):
+     patch.object(a, "load_model", return_value={}), patch.object(a, "model_record", side_effect=lambda rid, manifest, profile, catalog=None: {"vendor": ""}):
   vendors = {rid: row["vendor"] for rid, row in a.status_record(marked, profile)["models"].items()}
 check("a model set up before its recipe named a maker shows the catalog's mark", vendors == {"flux": "bfl", "plain": ""}, json.dumps(vendors))
 with patch.object(a, "known_models", return_value=["current"]), patch.object(a, "unit_props", return_value={}), patch.object(a, "free_memory", return_value=(64, 48)):
@@ -3240,6 +3812,18 @@ with patch.object(a, "recipe_installed", side_effect=lambda rid: rid == "model-s
   on_big_installed = {row["id"]: row for row in a.recipe_listing(dedup_catalog, big_prof)}
 check("an already-installed fallback stays listed alongside the stronger build",
       on_big_installed["model-big"]["available"] and on_big_installed["model-small"]["available"], repr(on_big_installed))
+split_rt = dict(copy.deepcopy(runtime), gpus=["amd"], split_cards=True)
+split_catalog = SimpleNamespace(
+  root=str(repo),
+  recipes={"model-one": dict(copy.deepcopy(recipe), runtime="amd", variant=[{"ctx": 65536, "peak_ram_gib": 2, "peak_gpu_gib": 15}]),
+           "model-split": dict(copy.deepcopy(recipe), runtime="amd", variant=[{"ctx": 65536, "peak_ram_gib": 2, "peak_gpu_gib": 18}])},
+  runtimes={"amd": split_rt},
+  best={"class": []},
+)
+with patch.object(a, "recipe_installed", return_value=False), patch.object(a, "free_memory", side_effect=lambda card: (card["memory_gib"], card["memory_gib"])):
+  on_pair = {row["id"]: row for row in a.recipe_listing(split_catalog, rx_profile)}
+check("of two builds of a model, the one that runs on one card is offered over a bigger one split across two",
+      on_pair["model-one"]["available"] and not on_pair["model-split"]["available"], repr(on_pair))
 offload_catalog = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
 offload_ids = {"inkling-2-mini-llamacpp-cuda-offload", "qwen4-35b-a3b-llamacpp-cuda-offload"}
 offload_gpu = {"vendor": "nvidia", "family": "nvidia-rtx4090", "unified": False,
