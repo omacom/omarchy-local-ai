@@ -1,0 +1,32 @@
+#!/bin/bash
+# The NemoChonk engine and its OpenAI server behind the key, started through upstream's entrypoint, which runs both,
+# builds the PCA-256 draft head and stops both on SIGTERM. It takes its settings from the environment, so these flags
+# become those variables; the server reads the key from NC_API_KEY and checks it on every /v1/ route.
+set -euo pipefail
+die() { echo "nemochonk-serve: $*" >&2; exit 1; }
+[[ -n "${NC_API_KEY:-}" ]] || die "NC_API_KEY is empty"
+unset API_KEY OMARCHY_LOCAL_KEY
+while (($#)); do
+  [[ $# -ge 2 ]] || die "$1 needs a value"
+  case $1 in
+    --host) export HOST=$2 ;;
+    --port) export PORT=$2 ;;
+    --model-dir) export MODEL_DIR=$2 ;;
+    --model-name) export MODEL_NAME=$2 ;;
+    --max-seq-len) export MAX_SEQ_LEN=$2 ;;
+    --slots) export MAX_SLOTS=$2 ;;
+    --mtp) export MTP_STEPS=$2 ;;
+    --gdp-quant) export GDP_QUANT=$2 ;;
+    --trunk-quant) export TRUNK_QUANT=$2 ;;
+    --lm-head-quant) export LM_HEAD_QUANT=$2 ;;
+    --http-workers) export HTTP_WORKERS=$2 ;;
+    *) die "unknown option $1" ;;
+  esac
+  shift 2
+done
+[[ -n "${MODEL_DIR:-}" ]] || die "--model-dir is required"
+# The model folder is read-only, so the draft head is built on the /tmp tmpfs at each start (about 10 s, 67 MiB).
+export PCA_SIDECAR=/tmp/nc_pca256.bin
+# Upstream's launcher turns on the faster MXFP8 prefill path on compute 12.1, and this image is built for nothing else.
+export NC_DENSE_PREFILL_MX8=${NC_DENSE_PREFILL_MX8:-15} NC_MOE_PREFILL_QMMA=${NC_MOE_PREFILL_QMMA:-1}
+exec /usr/local/bin/nemochonk-entrypoint serve
