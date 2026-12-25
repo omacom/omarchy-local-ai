@@ -6877,7 +6877,7 @@ RUNTIMES = {
   "tensorfold": ("TensorFold", 8000, r"tensorfold([.-](native|serve|server))?", r"tensorfold(-(native|server))?", ("tensorfold",)),
   "localai": ("LocalAI", 8080, r"local-?ai", r"local-?ai", ("localai",)),
   "koboldcpp": ("KoboldCpp", 5001, r"koboldcpp.*", r"koboldcpp", ("koboldcpp",)),
-  "jan": ("Jan", 1337, r"jan", r"jan", ("jan",)),
+  "jan": ("Jan", 1337, r"jan(-desktop)?", r"jan", ("jan",)),
 }
 # Builds of an image for one kind of hardware.
 IMAGE_BUILD_RE = re.compile(r"([.-](cuda\w*|cu\d+|rocm\w*|vulkan|intel|cpu|gpu|arm64|aarch64|amd64|x86[_-]64))+$", re.I)
@@ -6885,7 +6885,7 @@ GENERIC_RUNTIME = "openai"
 GENERIC_NAME = "OpenAI-compatible server"
 INTERPRETER_RE = re.compile(r"(python[\d.]*|node)$")
 # Models no agent can talk to, by the names they go by where a server doesn't say.
-NOT_CHAT_RE = re.compile(r"(^|[^a-z])(embed\w*|rerank\w*|bge|whisper|tts)([^a-z]|$)", re.I)
+NOT_CHAT_RE = re.compile(r"(^|[^a-z])(embed\w*|rerank\w*|sentence-transformers?|minilm|bge|whisper|tts)([^a-z]|$)", re.I)
 
 
 def external_path():
@@ -7230,7 +7230,7 @@ def answers_at(host, port):
     return False
 
 
-def ask_server(server, path, key=None, data=None):
+def ask_server(server, path, key=None, data=None, raw=None):
   """(status, answer) from a server on this machine: 0 when nothing answered in time, and the
   answer None when it isn't JSON. A redirect is an answer like any other, never followed."""
   if not is_here(server["host"]):
@@ -7248,8 +7248,9 @@ def ask_server(server, path, key=None, data=None):
       ends.daemon = True
       ends.start()
       try:
-        connection.request("POST" if data is not None else "GET", server["base"] + path, body=json.dumps(data) if data is not None else None,
-                           headers={**headers, **({"Content-Type": "application/json"} if data is not None else {})})
+        body = json.dumps(data) if data is not None else raw
+        connection.request("GET" if body is None else "POST", server["base"] + path, body=body,
+                           headers={**headers, **({"Content-Type": "application/json"} if body is not None else {})})
         answer = connection.getresponse()
         body = answer.read(HTTP_MAX_BYTES)
       finally:
@@ -7286,6 +7287,7 @@ def served_models(server, listing, key=None, only=None, first=()):
     rows = _dict(ask_server(server, "/api/ps", key)[1]).get("models")
     native = {row["name"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)} if isinstance(rows, list) else {}
   props = _dict(ask_server(server, "/props", key)[1]) if runtime == "llama-cpp" else {}
+  room = _dict(ask_server(server, "/api/extra/true_max_context_length", key)[1]).get("value") if runtime == "koboldcpp" else None
   models = []
   ends = time.monotonic() + 3 * PROBE_TIMEOUT
   if only is not None:
@@ -7303,7 +7305,7 @@ def served_models(server, listing, key=None, only=None, first=()):
     limits = _dict(capabilities.get("limits"))
     kinds = item.get("input_types") if isinstance(item.get("input_types"), list) else []
     vision = "image" in kinds or capabilities.get("vision") is True or _dict(props.get("modalities")).get("vision") is True or row.get("type") == "vlm"
-    ctx = _count(row.get("loaded_context_length"), row.get("context_length"), _dict(props.get("default_generation_settings")).get("n_ctx"),
+    ctx = _count(room, row.get("loaded_context_length"), row.get("context_length"), _dict(props.get("default_generation_settings")).get("n_ctx"),
                  item.get("max_model_len"), item.get("context_length"), item.get("context_window"), limits.get("context_window"))
     if row.get("type") == "embeddings" or capabilities.get("text_generation") is False or NOT_CHAT_RE.search(model):
       continue
@@ -7325,9 +7327,20 @@ def served_models(server, listing, key=None, only=None, first=()):
   return models
 
 
+def chat_state(server, key=None):
+  """Whether a server that lists its models takes a chat: up, needs_key or pending. Some list them
+  to anyone and only guard the chat, as KoboldCpp does. What's sent isn't JSON, so a server that
+  lets it in has nothing to run. A key counts only once it has been let in."""
+  status = ask_server(server, "/v1/chat/completions", key, raw="[")[0]
+  if status in (401, 403):
+    return "needs_key"
+  return "pending" if status in (502, 503) or (key and status == 0) else "up"
+
+
 def probe_server(server, key=None, only=None, first=()):
-  """(state, models) of one server: up with its models, needs_key, pending while it holds the
-  port but doesn't answer yet, or none when it serves nothing for agents."""
+  """(state, models) of one server: up with its models, needs_key (with its models where it lists
+  them all the same), pending while it holds the port but doesn't answer yet, or none when it
+  serves nothing for agents."""
   status, listing = ask_server(server, "/v1/models", key)
   if status in (401, 403):
     return "needs_key", []
@@ -7340,7 +7353,9 @@ def probe_server(server, key=None, only=None, first=()):
     owners = {str(row.get("owned_by") or "").lower() for row in rows if isinstance(row, dict)}
     server["runtime"] = next((runtime for runtime, entry in RUNTIMES.items() if owners & set(entry[4])), GENERIC_RUNTIME)
   try:
-    return "up", served_models(server, rows, key, only, first)
+    models = served_models(server, rows, key, only, first)
+    state = chat_state(server, key) if models else "up"
+    return state, [] if state == "pending" else models
   except (TypeError, ValueError, AttributeError, KeyError, RecursionError):
     # One server's nonsense is that server's: the others are still found.
     return "none", []
@@ -7386,9 +7401,9 @@ def scan_servers(look=True):
     answers = list(pool.map(lambda server: probe_server(server, keys.get(at(server)), first={record["model"] for record in records.values() if at(record) == at(server)}), servers))
   offers = []
   for server, (state, models) in zip(servers, answers):
-    if state == "needs_key" and not server.get("recorded"):
+    if state == "needs_key" and not models and not server.get("recorded"):
       offers.append({**server, "model": "", "name": runtime_name(server["runtime"]), "ctx": None, "needs_key": True})
-    offers += [{**server, **model} for model in models]
+    offers += [{**server, **model, "needs_key": state == "needs_key"} for model in models]
   # A server that isn't there at all isn't on its way up.
   pending = any(state == "pending" and not server.get("recorded") for server, (state, _) in zip(servers, answers))
 
@@ -7399,7 +7414,8 @@ def scan_servers(look=True):
     up = {}
     for rid, record in records.items():
       index = next((index for index, offer in enumerate(offers) if at(offer) == at(record) and offer["model"] == record["model"]), None)
-      if index is None:
+      # One that's listed but turns its key down is of no use until it's given another.
+      if index is None or offers[index].get("needs_key"):
         continue
       up[rid] = index
       record.update({field: offers[index][field] for field in ("source", "container", "ctx", "max_tokens", "input", "name")})
@@ -7466,11 +7482,13 @@ def note_added(answers):
     with external_lock():
       records = {rid: record for rid, record in external_models().items() if rid in answers}
     found = load_discovered()
-    # A server that wanted its key was one offer for all it serves.
+    # A server that wanted its key was one offer for all it serves, or, where it lists its models
+    # to anyone, one for each: those have it now too.
     places = {server_url(record) for record in records.values()}
     # One removed meanwhile is on offer again.
     models = {rid: row for rid, row in found["models"].items() if (rid not in answers or (rid not in records and row.get("added") is False))
-              and not (row.get("needs_key") and row.get("address") in places)}
+              and (row.get("model") or not (row.get("needs_key") and row.get("address") in places))}
+    models = {rid: {**row, "needs_key": False} if row.get("address") in places else row for rid, row in models.items()}
     models.update({rid: discovered_row(rid, record, True) for rid, record in records.items() if answers[rid]})
     up = {rid for rid in found.get("up") or [] if rid not in answers} | {rid for rid in records if answers[rid]}
     write_atomic(discovered_path(), json.dumps({**found, "models": models, "up": sorted(up)}, indent=2) + "\n")
@@ -7607,11 +7625,11 @@ def cmd_add(argv):
     # Found at that very address, it also shows the runtime and container it's known to be.
     server = next((row for row in runtime_servers() if (row["host"], row["port"], row["base"]) == (server["host"], server["port"], server["base"])), server)
   else:
-    if args.server in external_models():
-      say(f"{args.server} is already added")
-      return 0
     # Only the server it was found at is asked again, not everything else here.
     row = load_discovered()["models"].get(args.server)
+    if args.server in external_models() and not (row or {}).get("needs_key"):
+      say(f"{args.server} is already added")
+      return 0
     if not row:
       raise LocalError(f"{args.server} isn't running here\nSee what is: omarchy models discover")
     server = {**local_address(row["address"]), **{field: row[field] for field in ("runtime", "source", "container")}}
@@ -7664,7 +7682,10 @@ def cmd_add(argv):
     records[rid] = record
     save_external(records)
   # A changed key may bring the server's other models back, or not be let at them.
-  note_added({rid: True, **({other: bool(probe_server(dict(old), key, old["model"])[1]) for other, old in others.items()} if key else {})})
+  def served(old):
+    state, models = probe_server(dict(old), key, old["model"])
+    return state == "up" and bool(models)
+  note_added({rid: True, **({other: served(old) for other, old in others.items()} if key else {})})
   write_status(load_catalog(), machine_profile())
   say(f"Added {record['name']} as {rid}\nShare it with your other machines: omarchy models share {rid}")
   return 0

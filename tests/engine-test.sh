@@ -3307,7 +3307,7 @@ def external_model_tests():
     (["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "x"], "vllm"), (["VLLM::APIServer_0"], "vllm"),
     (["python", "-u", "-m", "sglang.launch_server"], "sglang"), (["llama-server", "-m", "x.gguf"], "llama-cpp"),
     (["tensorfold-native", "serve", "/m"], "tensorfold"), (["python3", "test.py", "-m", "vllm"], None), (["uv", "run", "--with", "vllm", "http.py"], None),
-    (["nvim", "vllm.py"], None), (["python", "app.py", "vllm"], None), (["bash", "-c", "sleep 1"], None), (["uvicorn", "ollama:app"], None),
+    (["/opt/Jan/usr/bin/Jan-Desktop"], "jan"), (["jan-llama-worker", "--preset", "x"], None), (["nvim", "vllm.py"], None), (["python", "app.py", "vllm"], None), (["bash", "-c", "sleep 1"], None), (["uvicorn", "ollama:app"], None),
   ):
     check(f"a command line is told to be {expected or 'no runtime'}: {' '.join(argv)}", a.command_runtime(argv) == expected, repr(a.command_runtime(argv)))
   for image, expected in (("vllm/vllm-openai:latest", "vllm"), ("tensorfold:source", "tensorfold"), ("ghcr.io/ggml-org/llama.cpp:server-cuda", "llama-cpp"),
@@ -3362,7 +3362,7 @@ def external_model_tests():
 
   class FakeRuntime(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    key, status, requests, extra = "", 200, [], []
+    key, status, requests, extra, listed, chat = "", 200, [], [], False, 400
     def log_message(self, *args):
       pass
     def _reply(self, status, value):
@@ -3373,10 +3373,12 @@ def external_model_tests():
       self.wfile.write(text)
     def _serve(self):
       body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-      if FakeRuntime.key and self.headers.get("Authorization") != f"Bearer {FakeRuntime.key}":
+      if FakeRuntime.key and self.headers.get("Authorization") != f"Bearer {FakeRuntime.key}" and not (FakeRuntime.listed and self.path == "/v1/models"):
         return self._reply(401, {})
       if self.path == "/v1/models":
-        return self._reply(FakeRuntime.status, {"data": [{"id": "Org/Chat-Model", "owned_by": "vllm", "max_model_len": 65536}, {"id": "Org/bge-embedding"}, {"id": 7}, "x"] + FakeRuntime.extra})
+        return self._reply(FakeRuntime.status, {"data": [{"id": "Org/Chat-Model", "owned_by": "vllm", "max_model_len": 65536}, {"id": "Org/bge-embedding"}, {"id": "sentence-transformer-mini"}, {"id": 7}, "x"] + FakeRuntime.extra})
+      if body == b"[":
+        return self._reply(FakeRuntime.chat, {})
       FakeRuntime.requests.append((self.path, dict(self.headers), json.loads(body or b"null")))
       self._reply(200, {"ok": True})
     do_GET = do_POST = do_DELETE = _serve
@@ -3517,6 +3519,35 @@ def external_model_tests():
   check("a model removed meanwhile stays removed, and on offer", a.load_discovered()["models"][second]["added"] is False and second not in a.load_discovered()["up"])
   FakeRuntime.extra = []
   a.cmd_remove([rid])
+  # KoboldCpp lists its model to anyone and only guards the chat.
+  FakeRuntime.key, FakeRuntime.listed = "guarded", True
+  asked = len(FakeRuntime.requests)
+  found, _ = a.discover()
+  check("a server that lists its models but guards the chat wants its key", [(row["model"], row["needs_key"]) for row in found["models"].values()] == [("Org/Chat-Model", True)])
+  with patch.object(a.sys, "stdin", io.StringIO("\n")):
+    raises("it isn't added without one", lambda: a.cmd_add([rid]), "needs its key")
+  FakeRuntime.chat = 503
+  with patch.object(a.sys, "stdin", io.StringIO("guarded\n")):
+    raises("nor with one the chat hasn't let in yet", lambda: a.cmd_add([rid]), "doesn't answer")
+  FakeRuntime.chat, FakeRuntime.extra = 400, [{"id": "Org/Second"}]
+  a.discover()
+  with patch.object(a.sys, "stdin", io.StringIO("guarded\n")):
+    a.cmd_add([rid])
+  with patch.object(a.sys, "stdin", io.StringIO("")):
+    a.cmd_add([second])
+  check("the server's other models are still on offer, its key given", a.external_rows()[second]["unit"] == "active")
+  a.cmd_remove([second])
+  FakeRuntime.extra = []
+  check("and is with it", a.external_rows()[rid]["unit"] == "active" and a._read(a.external_key_path(rid)) == "guarded")
+  FakeRuntime.key = "another"
+  found, _ = a.discover()
+  check("once its key has changed it's down, and offered for the new one", a.external_rows()[rid]["unit"] == "inactive" and found["models"][rid]["needs_key"])
+  with patch.object(a.sys, "stdin", io.StringIO("another\n")):
+    a.cmd_add([rid])
+  check("which brings it back", a.external_rows()[rid]["unit"] == "active" and a._read(a.external_key_path(rid)) == "another")
+  check("telling whether a key is wanted runs nothing", len(FakeRuntime.requests) == asked)
+  FakeRuntime.listed = False
+  a.cmd_remove([rid])
   check("removing one forgets its record, key and share", a.external_models() == {} and not os.path.exists(a.external_key_path(rid)) and a.shared_recipes() == [])
   FakeRuntime.key = ""
   moved.shutdown()
@@ -3555,7 +3586,7 @@ def external_model_tests():
     began = a.time.monotonic()
     answer = a.ask_server(dict(here, port=slow.getsockname()[1]), "/v1/models")
     check("a server that trickles its answer is given up on", answer == (0, None) and a.time.monotonic() - began < 2, f"{answer} {a.time.monotonic() - began}")
-  with patch.object(a, "ask_server", side_effect=lambda server, path, *rest: (200, {"data": [{"id": "good"}] if path == "/v1/models" else [{"id": ["odd"]}, {"id": "good", "loaded_context_length": 4096}]})):
+  with patch.object(a, "ask_server", side_effect=lambda server, path, *rest, **kw: (200, {"data": [{"id": "good"}] if path == "/v1/models" else [{"id": ["odd"]}, {"id": "good", "loaded_context_length": 4096}]})):
     check("a server's malformed detail costs only itself", [(model["model"], model["ctx"]) for model in a.probe_server(dict(here, runtime="lm-studio"))[1]] == [("good", 4096)])
   with patch.object(a, "runtime_servers", return_value=[dict(here, source="process", container="")]), patch.object(a, "ensure_local_proxy"), patch.object(a, "discover"), patch.object(a, "write_status"), \
        patch.object(a, "load_catalog"), patch.object(a, "machine_profile"), patch.object(a, "say"), \
