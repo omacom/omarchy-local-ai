@@ -3573,6 +3573,8 @@ def external_model_tests():
   check("a proxy that's gone isn't ready", proxy_state() == (False, ""))
   raises("another machine's server can't be added here", lambda: a.local_address("http://203.0.113.7:8000"), "isn't this machine")
   raises("an address with a login is refused", lambda: a.local_address("http://a:b@127.0.0.1:8000"), "Name the server by its address")
+  raises("port zero doesn't select the default port", lambda: a.local_address("http://127.0.0.1:0"), "Name the server by its address")
+  raises("an incomplete IPv6 address gets the address hint", lambda: a.local_address("http://[::1:8000"), "Name the server by its address")
   for item in quiet:
     item.stop()
 

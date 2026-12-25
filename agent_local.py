@@ -7537,15 +7537,18 @@ def refuse_external(rid):
 
 def local_address(value):
   """A server on this machine from the address it's added by."""
-  parts = urllib.parse.urlsplit(value)
+  hint = "Name the server by its address here, like http://127.0.0.1:8000"
   try:
+    parts = urllib.parse.urlsplit(value)
     host = ipaddress.ip_address("127.0.0.1" if parts.hostname == "localhost" else parts.hostname or "")
-    port = parts.port or 80
+    port = parts.port
   except ValueError:
-    raise LocalError("Name the server by its address here, like http://127.0.0.1:8000") from None
+    raise LocalError(hint) from None
   base = parts.path.rstrip("/").removesuffix("/v1")
-  if parts.scheme != "http" or "@" in parts.netloc or parts.query or parts.fragment or not re.fullmatch(r"(/[A-Za-z0-9._-]+)*", base):
-    raise LocalError("Name the server by its address here, like http://127.0.0.1:8000")
+  if parts.scheme != "http" or port == 0 or "@" in parts.netloc or parts.query or parts.fragment or not re.fullmatch(r"(/[A-Za-z0-9._-]+)*", base):
+    raise LocalError(hint)
+  if port is None:
+    port = 80
   if host.is_unspecified:
     host = ipaddress.ip_address("127.0.0.1")
   if port in (SHARE_PROXY_PORT, LOCAL_PROXY_PORT) or port in load_ports().values():
