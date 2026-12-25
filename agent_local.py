@@ -5136,6 +5136,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
 
 def _lookup_recipe(catalog, target):
   if target not in catalog.recipes:
+    refuse_external(target)
     known = ", ".join(sorted(catalog.recipes)) or "none"
     raise LocalError(f"No recipe '{target}' (known: {known})")
   return catalog.recipes[target]
@@ -9128,8 +9129,14 @@ def overlay_target(rid=None):
     return remote_target(model)
   record = external_models().get(rid)
   if record:
-    if probe_server(dict(record), _read(external_key_path(rid)) or None, record["model"])[1] == []:
-      raise LocalError(f"{record.get('name') or rid} isn't running\nStart it in {runtime_name(record.get('runtime'))}")
+    state, models = probe_server(dict(record), _read(external_key_path(rid)) or None, record["model"])
+    if state == "needs_key":
+      target = shlex.join([server_url(record), record["model"]])
+      raise LocalError(f"The server needs a valid key\nEnter it again with: omarchy models add {target}")
+    if state == "pending":
+      raise LocalError(f"{record.get('name') or rid} isn't running or is still loading\nCheck {runtime_name(record.get('runtime'))} and try again")
+    if not models:
+      raise LocalError(f"{server_url(record)} doesn't serve {record['model']}")
     ensure_local_proxy()
     return external_target(rid, record)
   return local_target(resolve_model(rid, running_only=True))
@@ -9385,6 +9392,7 @@ def cmd_logs(argv):
   rid = args.recipe or last_model_id()
   if not rid or not ID_RE.match(rid):
     raise LocalError("Name the model: omarchy models logs <recipe>")
+  refuse_external(rid)
   # A first setup or start that failed keeps its reason, and its peer, in its installing record.
   installing = load_installing(rid) or {}
   error = _read(error_path(rid)) or installing.get("error", "")

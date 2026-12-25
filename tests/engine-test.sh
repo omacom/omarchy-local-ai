@@ -3411,6 +3411,11 @@ def external_model_tests():
         and row["endpoint"] == f"http://127.0.0.1:{a.LOCAL_PROXY_PORT}/{rid}/v1" and row["vendor"] == "vllm")
   check("the overlay gives agents this machine's key and the model's id here", (target := a.overlay_target(rid))["key_path"] == a.key_path() and target["model"] == rid and target["ctx"] == 65536)
   raises("starting one says who runs it", lambda: a.resolve_model(rid), "is run by vLLM in the chat container")
+  for command in ("use", "logs"):
+    raises(f"{command} says who runs an added model", lambda: a.COMMANDS[command]([rid]), "is run by vLLM in the chat container")
+  FakeRuntime.status = 503
+  raises("agent launch explains a server may still be loading", lambda: a.overlay_target(rid), "still loading")
+  FakeRuntime.status = 200
 
   shared_now = []
   tracker = a.ClientTracker(a.clients_path())
@@ -3493,6 +3498,7 @@ def external_model_tests():
   check("another model of a server that has given its key is added with it", a.external_rows()[second]["unit"] == "active")
   # The server changes its key: given again for one model, it's both models' key.
   FakeRuntime.key = "changed"
+  raises("a rejected key says how to replace it", lambda: a.overlay_target(rid), f"omarchy models add {a.server_url(servers[0])} Org/Chat-Model")
   a.discover()
   check("models are down once their server has changed its key", {a.external_rows()[name]["unit"] for name in (rid, second)} == {"inactive"})
   with patch.object(a.sys, "stdin", io.StringIO("changed\n")):
@@ -3504,6 +3510,7 @@ def external_model_tests():
   with patch.object(a.sys, "stdin", io.StringIO("narrow\n")):
     a.cmd_add([a.server_url(servers[0]), "Org/Chat-Model"])
   check("a model the new key can't see is down at once", (a.external_rows()[rid]["unit"], a.external_rows()[second]["unit"]) == ("active", "inactive"))
+  raises("agent launch distinguishes an unlisted model from a stopped server", lambda: a.overlay_target(second), "doesn't serve Org/Second")
   FakeRuntime.extra = [{"id": "Org/Second"}]
   a.cmd_remove([second])
   a.note_added({second: True})
