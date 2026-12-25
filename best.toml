@@ -390,3 +390,19 @@ pt-BR = ["parakeet-pt-br-cpu-voice"]
 sv = ["kb-whisper-small-sv-cpu-voice", "parakeet-sv-cpu-voice"]
 zh-CN = ["whisper-small-kokoro-zh-cn-cpu-voice"]
 zh-TW = ["whisper-small-kokoro-zh-tw-cpu-voice"]
+
+# On Apple Silicon Linux (Asahi/AGX, the `aurora` driver), Qwen4 35B-A3B UD-Q3_K_XL at 64K
+# context loads in 12.5 s at 20.0 GiB on a 32 GB M1 Pro (23.1 tok/s short, 21.1 tok/s at 31.7K
+# tokens, 97.9 tok/s prefill, with the GPU limit at 75% of RAM).
+[[class]]
+gpu = "apple-m1-pro"
+ram_class = 32
+recipes = ["qwen4-35b-a3b-llamacpp-vulkan"]
+
+# On an M1 Max (62.8 GiB reported, 64 GB class), the same Qwen4 35B-A3B 64K build loads in 13 s
+# at 20.4 GiB and decodes at 30.3 tok/s short, 27.9 tok/s at 31.7K and 29.9 on the edit, with
+# 179.2 tok/s prefill (GPU limit at 75%).
+[[class]]
+gpu = "apple-m1-max"
+ram_class = 64
+recipes = ["qwen4-35b-a3b-llamacpp-vulkan"]
