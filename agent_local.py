@@ -7007,8 +7007,9 @@ def listening_sockets(proc="/proc"):
 def runtime_processes(proc="/proc"):
   """The model runtimes running here, who runs which container engine, and the ports Docker
   publishes: ([{pid, uid, runtime, argv, contained}], {engine: uids}, [(address here, port here,
-  container's address, its port)]). A runtime started by another, as Jan starts llama-server, is that one's
-  to answer for."""
+  container's address, its port)]). One started by another, as Jan starts llama-server, is left
+  out: it's that one's worker, on a port and key of its own making that go with the model it has
+  loaded. What's to be used is the address the other serves at."""
   commands, parents, uids, programs = {}, {}, {}, {}
   for pid in filter(str.isdigit, os.listdir(proc)):
     try:
@@ -7456,15 +7457,22 @@ def external_max_tokens(record):
   return min(record.get("max_tokens") or DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, external_ctx(record))
 
 
-def note_added(rid, record):
-  """An offer just added is up, as its server has just said: nothing else here is asked again."""
+def note_added(answers):
+  """What an added model's server has just said, id -> whether it serves it, kept without asking
+  anything else here again. One removed meanwhile stays gone."""
   with open(os.path.join(state_dir(), "discover.lock"), "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
+    with external_lock():
+      records = {rid: record for rid, record in external_models().items() if rid in answers}
     found = load_discovered()
     # A server that wanted its key was one offer for all it serves.
-    models = {old: row for old, row in found["models"].items() if not (row.get("needs_key") and row.get("address") == server_url(record))}
-    models[rid] = discovered_row(rid, record, True)
-    write_atomic(discovered_path(), json.dumps({**found, "models": models, "up": sorted({*(found.get("up") or []), rid})}, indent=2) + "\n")
+    places = {server_url(record) for record in records.values()}
+    # One removed meanwhile is on offer again.
+    models = {rid: row for rid, row in found["models"].items() if (rid not in answers or (rid not in records and row.get("added") is False))
+              and not (row.get("needs_key") and row.get("address") in places)}
+    models.update({rid: discovered_row(rid, record, True) for rid, record in records.items() if answers[rid]})
+    up = {rid for rid in found.get("up") or [] if rid not in answers} | {rid for rid in records if answers[rid]}
+    write_atomic(discovered_path(), json.dumps({**found, "models": models, "up": sorted(up)}, indent=2) + "\n")
 
 
 def status_external():
@@ -7642,13 +7650,17 @@ def cmd_add(argv):
       rid = external_id(record, record["model"])
       # Sharing is chosen for each model added, never left over from one before.
       unshare(rid)
-    # The key first: a record without the one it needs would be asked for in vain.
+    # The key is the server's, so it's every added model's there: one it has changed would leave
+    # the others with the old. It's written first, as a record is no use without the one it needs.
+    others = {other: old for other, old in records.items() if other != rid and all(old[field] == record[field] for field in ("host", "port", "base"))}
     if key:
       ensure_dir(os.path.dirname(external_key_path(rid)), 0o700)
-      write_atomic(external_key_path(rid), key + "\n", mode=0o600)
+      for model in (rid, *others):
+        write_atomic(external_key_path(model), key + "\n", mode=0o600)
     records[rid] = record
     save_external(records)
-  note_added(rid, record)
+  # A changed key may bring the server's other models back, or not be let at them.
+  note_added({rid: True, **({other: bool(probe_server(dict(old), key, old["model"])[1]) for other, old in others.items()} if key else {})})
   write_status(load_catalog(), machine_profile())
   say(f"Added {record['name']} as {rid}\nShare it with your other machines: omarchy models share {rid}")
   return 0

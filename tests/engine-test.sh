@@ -3491,7 +3491,23 @@ def external_model_tests():
     a.cmd_add([second])
   a.discover()
   check("another model of a server that has given its key is added with it", a.external_rows()[second]["unit"] == "active")
+  # The server changes its key: given again for one model, it's both models' key.
+  FakeRuntime.key = "changed"
+  a.discover()
+  check("models are down once their server has changed its key", {a.external_rows()[name]["unit"] for name in (rid, second)} == {"inactive"})
+  with patch.object(a.sys, "stdin", io.StringIO("changed\n")):
+    a.cmd_add([a.server_url(servers[0]), "Org/Second"])
+  check("a changed key given for one model brings back every model of that server",
+        [a._read(a.external_key_path(name)) for name in (rid, second)] == ["changed"] * 2 and {a.external_rows()[name]["unit"] for name in (rid, second)} == {"active"})
+  # A key that's let at one of them only, with no look in between; and one removed while it's asked about.
+  FakeRuntime.key, FakeRuntime.extra = "narrow", []
+  with patch.object(a.sys, "stdin", io.StringIO("narrow\n")):
+    a.cmd_add([a.server_url(servers[0]), "Org/Chat-Model"])
+  check("a model the new key can't see is down at once", (a.external_rows()[rid]["unit"], a.external_rows()[second]["unit"]) == ("active", "inactive"))
+  FakeRuntime.extra = [{"id": "Org/Second"}]
   a.cmd_remove([second])
+  a.note_added({second: True})
+  check("a model removed meanwhile stays removed, and on offer", a.load_discovered()["models"][second]["added"] is False and second not in a.load_discovered()["up"])
   FakeRuntime.extra = []
   a.cmd_remove([rid])
   check("removing one forgets its record, key and share", a.external_models() == {} and not os.path.exists(a.external_key_path(rid)) and a.shared_recipes() == [])
