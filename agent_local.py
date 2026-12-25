@@ -30,6 +30,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -1369,6 +1370,8 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
   where = f"recipes/{rid}"
   if not ID_RE.match(rid):
     errors.append(f"{where}: id must match {ID_RE.pattern}")
+  if rid.startswith(EXTERNAL_PREFIX):
+    errors.append(f"{where}: ids starting with {EXTERNAL_PREFIX} are for models Omarchy doesn't run")
   _safe_string(recipe.get("name"), f"{where}.name", errors)
   # The model maker, naming the logo the local models panel shows (assets/<vendor>.svg).
   if "vendor" in recipe and not (isinstance(recipe["vendor"], str) and ID_RE.match(recipe["vendor"])):
@@ -3140,7 +3143,8 @@ def port_for(rid):
   """A stable loopback port per recipe, so a model's endpoint never moves."""
   ports = load_ports()
   if rid not in ports:
-    taken = set(ports.values())
+    # Nor one an added model's server has, which would leave the recipe unable to start.
+    taken = set(ports.values()) | {record["port"] for record in external_models().values()}
     port = BASE_PORT
     while port in taken:
       port += 1
@@ -3227,15 +3231,24 @@ def journal_tail(rid, lines=15, since_ms=None):
   return result.stdout.strip()
 
 
-def ensure_key():
+def host_key():
+  """This machine's key, made on first use."""
   path = key_path()
-  if not os.path.isfile(path):
-    ensure_dir(config_dir(), 0o700)
-    import secrets
-    write_atomic(path, secrets.token_urlsafe(32), mode=0o600)
-  os.chmod(path, 0o600)
-  with open(path) as handle:
-    key = handle.read().strip()
+  ensure_dir(state_dir())
+  # Two first uses at once must agree on it.
+  with open(os.path.join(state_dir(), "key.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if not os.path.isfile(path):
+      ensure_dir(config_dir(), 0o700)
+      import secrets
+      write_atomic(path, secrets.token_urlsafe(32), mode=0o600)
+    os.chmod(path, 0o600)
+    with open(path) as handle:
+      return handle.read().strip()
+
+
+def ensure_key():
+  key = host_key()
   # The secret is the bare key: a trailing newline from the file would reach the
   # server through --api-key or its key variable and never match a Bearer header.
   result = subprocess.run(["podman", "secret", "create", "--replace", SECRET, "-"], input=key, capture_output=True, text=True)
@@ -4901,6 +4914,7 @@ def resolve_model(rid=None, running_only=False):
       raise LocalError("Not a recipe id")
     manifest = load_model(rid)
     if not manifest:
+      refuse_external(rid)
       raise LocalError(f"{rid} isn't set up. Run: omarchy models use {rid}")
     if running_only and not unit_active(rid):
       raise LocalError(f"{rid} isn't running. Start it with: omarchy models start {rid}")
@@ -5132,6 +5146,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
 
 def _lookup_recipe(catalog, target):
   if target not in catalog.recipes:
+    refuse_external(target)
     known = ", ".join(sorted(catalog.recipes)) or "none"
     raise LocalError(f"No recipe '{target}' (known: {known})")
   return catalog.recipes[target]
@@ -5826,6 +5841,7 @@ def status_record(catalog, profile):
       if recipe_kind(cat) == "music" and "vocals" in cat:
         row["vocals"] = bool(cat["vocals"])
       models[rid] = row
+  models.update(external_rows())
   vram_fields = {}
   try:
     primary_gpu = choose_gpu(profile)
@@ -6414,6 +6430,8 @@ def cmd_remove(argv):
   rid = args.recipe
   if not ID_RE.match(rid):
     raise LocalError("Not a recipe id")
+  if rid in external_models():
+    return remove_external(rid)
   setting_up = load_installing(rid)
   if setting_up is not None:
     # Cancel first: the setup holds the lock this removal waits for.
@@ -6832,6 +6850,887 @@ def cmd_validate(argv):
   return 0
 
 
+# ---------------------------------------------------------------- models run outside Omarchy
+#
+# A model server the user runs themselves (vLLM, Ollama, LM Studio and the like, as a process
+# or in a container) can be added beside the recipes. `discover` finds the ones running here,
+# `add` keeps one in external.json, and from then on it's a row in status.json like any other,
+# served by the share proxy with this machine's key and its own id as the model name. The proxy
+# turns both into what the server behind it expects, so agents, apps and paired machines use it
+# as they use a recipe. Omarchy never starts, stops or changes the server.
+#
+# Discovery goes by evidence: a port is only asked anything when its process or its container is
+# a known model runtime. Everything else listening here is left alone.
+
+# No recipe may start with it, so the two never share an id.
+EXTERNAL_PREFIX = "ext-"
+DISCOVERED_SCHEMA = 1
+PROBE_TIMEOUT = 2
+PROBE_MAX_MODELS = 64
+# What agents are told a server's context is when it doesn't say.
+EXTERNAL_DEFAULT_CTX = 32768
+# Images travel inside a request, so it can be large, but it's held whole to be rewritten.
+EXTERNAL_BODY_MAX = 64 << 20
+EXTERNAL_HEADERS = ("accept", "content-type", "user-agent")
+# Servers with a library of models, loaded as they're asked for: the server is the news, not each model.
+LIBRARY_RUNTIMES = ("ollama", "lm-studio", "localai", "jan")
+
+# Each runtime: its name, the port it listens on unless told otherwise, the programs or Python
+# modules it runs as, its container images, and what it calls itself in /v1/models. The id is
+# also the icon the desktop draws.
+RUNTIMES = {
+  "ollama": ("Ollama", 11434, r"ollama", r"ollama", ("library", "ollama")),
+  "lm-studio": ("LM Studio", 1234, r"llmster|lm[ -]?studio.*", r"lm-?studio|llmster", ("organization_owner", "lmstudio")),
+  "llama-cpp": ("llama.cpp", 8080, r"llama-server|llama_cpp\.server(\..*)?|llamafile|.*\.llamafile", r"llama[.-]?cpp([.-](server|full))?|llama-server", ("llamacpp", "llama.cpp")),
+  "vllm": ("vLLM", 8000, r"vllm([.:].*)?", r"vllm(-(openai|dev|nightly))?", ("vllm",)),
+  "sglang": ("SGLang", 30000, r"sglang([.:_].*)?", r"sglang(-dev)?", ("sglang",)),
+  "tensorfold": ("TensorFold", 8000, r"tensorfold([.-](native|serve|server))?", r"tensorfold(-(native|server))?", ("tensorfold",)),
+  "localai": ("LocalAI", 8080, r"local-?ai", r"local-?ai", ("localai",)),
+  "koboldcpp": ("KoboldCpp", 5001, r"koboldcpp.*", r"koboldcpp", ("koboldcpp",)),
+  "jan": ("Jan", 1337, r"jan(-desktop)?", r"jan", ("jan",)),
+}
+# Builds of an image for one kind of hardware.
+IMAGE_BUILD_RE = re.compile(r"([.-](cuda\w*|cu\d+|rocm\w*|vulkan|intel|cpu|gpu|arm64|aarch64|amd64|x86[_-]64))+$", re.I)
+GENERIC_RUNTIME = "openai"
+GENERIC_NAME = "OpenAI-compatible server"
+INTERPRETER_RE = re.compile(r"(python[\d.]*|node)$")
+# Models no agent can talk to, by the names they go by where a server doesn't say.
+NOT_CHAT_RE = re.compile(r"(^|[^a-z])(embed\w*|rerank\w*|sentence-transformers?|minilm|bge|whisper|tts)([^a-z]|$)", re.I)
+
+
+def external_path():
+  return os.path.join(config_dir(), "external.json")
+
+
+def external_key_path(rid):
+  return os.path.join(config_dir(), "external", f"{rid}.key")
+
+
+def discovered_path():
+  return os.path.join(state_dir(), "discovered.json")
+
+
+def external_models():
+  """The models added from servers Omarchy doesn't run: id -> record."""
+  try:
+    with open(external_path()) as handle:
+      models = json.load(handle)["models"]
+    return {rid: record for rid, record in sorted(models.items())
+            if rid.startswith(EXTERNAL_PREFIX) and ID_RE.match(rid) and isinstance(record["host"], str) and isinstance(record["port"], int)
+            and isinstance(record["base"], str) and isinstance(record["model"], str)}
+  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    return {}
+
+
+@contextlib.contextmanager
+def external_lock():
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "external.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
+
+
+def save_external(models):
+  write_atomic(external_path(), json.dumps({"schema": DISCOVERED_SCHEMA, "models": models}, indent=2, sort_keys=True) + "\n")
+
+
+def load_discovered():
+  try:
+    with open(discovered_path()) as handle:
+      found = json.load(handle)
+    if isinstance(found, dict) and isinstance(found.get("models"), dict):
+      return found
+  except (OSError, ValueError):
+    pass
+  return {"models": {}, "up": [], "seen": []}
+
+
+def runtime_name(runtime):
+  return RUNTIMES[runtime][0] if runtime in RUNTIMES else GENERIC_NAME
+
+
+def command_runtime(argv):
+  """The model runtime a command line is, or None. Only the program itself counts, seen through
+  Python or Node, so a runtime's name among some other program's arguments doesn't. What wraps a
+  server (a shell, uv, an init) has the server as a process of its own."""
+  # A process that renamed itself has its whole line in the first argument.
+  args = [arg for arg in (argv[0].split() if len(argv) == 1 else argv) if arg]
+  if args and INTERPRETER_RE.fullmatch(os.path.basename(args[0])):
+    args = args[1:]
+    while args and args[0].startswith("-"):
+      if args[0] == "-m":
+        args = args[1:]
+        break
+      if args[0] in ("-c", "-e", "-p", "--eval", "--print"):
+        return None
+      args = args[2 if args[0] in ("-W", "-X", "-r", "--require", "--import") else 1:]
+  if not args:
+    return None
+  # Ollama's own workers answer to it, not to anyone else.
+  if os.path.basename(args[0]) == "ollama" and args[1:2] != ["serve"]:
+    return None
+  program = os.path.basename(args[0]).removesuffix(".py")
+  return next((runtime for runtime, (_, _, command, _, _) in RUNTIMES.items() if re.fullmatch(command, program, re.I)), None)
+
+
+def image_runtime(image):
+  """The model runtime a container image is, by its repository's own name: never by its registry,
+  owner or tag."""
+  name = IMAGE_BUILD_RE.sub("", str(image or "").split("@")[0].rpartition("/")[2].split(":")[0])
+  return next((runtime for runtime, (_, _, _, pattern, _) in RUNTIMES.items() if re.fullmatch(pattern, name, re.I)), None)
+
+
+def declared_port(argv, runtime):
+  """The port a runtime's command line asks for, else the one it uses by default."""
+  for index, arg in enumerate(argv):
+    flag, _, value = arg.partition("=")
+    if flag in ("--port", "-p"):
+      value = value or (argv[index + 1] if index + 1 < len(argv) else "")
+      if value.isdigit():
+        return int(value)
+  return RUNTIMES[runtime][1]
+
+
+def listening_sockets(proc="/proc"):
+  """Every TCP listener here: {host, port, uid, inode, any, six, both}, a wildcard address as
+  this machine's own loopback."""
+  sockets = []
+  for name, family in (("tcp", socket.AF_INET), ("tcp6", socket.AF_INET6)):
+    for line in _read(os.path.join(proc, "net", name)).splitlines()[1:]:
+      fields = line.split()
+      if len(fields) < 10 or fields[3] != "0A":
+        continue
+      raw, _, port = fields[1].partition(":")
+      # Each 32-bit word is printed in the machine's own byte order.
+      packed = b"".join(int(raw[i:i + 8], 16).to_bytes(4, sys.byteorder) for i in range(0, len(raw), 8))
+      address = ipaddress.ip_address(socket.inet_ntop(family, packed))
+      address = getattr(address, "ipv4_mapped", None) or address
+      loopback = "127.0.0.1" if family == socket.AF_INET else "::1"
+      sockets.append({"host": loopback if address.is_unspecified else str(address), "port": int(port, 16),
+                      "uid": int(fields[7]), "inode": fields[9], "any": address.is_unspecified, "six": address.version == 6, "both": False})
+  # An IPv6 wildcard mostly takes IPv4 too, but not where something else has that port on IPv4.
+  taken = {row["port"] for row in sockets if not row["six"]}
+  for row in sockets:
+    row["both"] = row["any"] and row["six"] and row["port"] not in taken
+  return sockets
+
+
+def runtime_processes(proc="/proc"):
+  """The model runtimes running here, who runs which container engine, and the ports Docker
+  publishes: ([{pid, uid, runtime, argv, contained}], {engine: uids}, [(address here, port here,
+  container's address, its port)]). One started by another, as Jan starts llama-server, is left
+  out: it's that one's worker, on a port and key of its own making that go with the model it has
+  loaded. What's to be used is the address the other serves at."""
+  commands, parents, uids, programs = {}, {}, {}, {}
+  for pid in filter(str.isdigit, os.listdir(proc)):
+    try:
+      with open(os.path.join(proc, pid, "cmdline"), "rb") as handle:
+        argv = handle.read().decode(errors="replace").rstrip("\0").split("\0")
+      with open(os.path.join(proc, pid, "stat")) as handle:
+        parents[pid] = handle.read().rpartition(")")[2].split()[1]
+      uids[pid] = os.stat(os.path.join(proc, pid)).st_uid
+    except (OSError, IndexError):
+      continue
+    if argv[0]:
+      commands[pid] = argv
+      programs.setdefault(os.path.basename(argv[0].split()[0] if len(argv) == 1 else argv[0]), []).append(pid)
+  found = {pid: runtime for pid, argv in commands.items() if (runtime := command_runtime(argv))}
+
+  def owned(pid):
+    parent, seen = parents.get(pid), set()
+    while parent and parent not in seen:
+      if parent in found and found[parent] != found[pid]:
+        return True
+      seen.add(parent)
+      parent = parents.get(parent)
+    return False
+
+  rows = [{"pid": pid, "uid": uids[pid], "runtime": runtime, "argv": commands[pid],
+           "contained": "podman" if "libpod" in (cgroup := _read(os.path.join(proc, pid, "cgroup"))) else "docker" if re.search(r"docker|containerd|kubepods", cgroup) else ""}
+          for pid, runtime in found.items() if not owned(pid)]
+  proxies = []
+  for pid in programs.get("docker-proxy", []):
+    flags = dict(zip(commands[pid][1::2], commands[pid][2::2]))
+    if flags.get("-proto") == "tcp" and str(flags.get("-host-port")).isdigit() and str(flags.get("-container-port")).isdigit():
+      proxies.append((flags.get("-host-ip"), int(flags["-host-port"]), flags.get("-container-ip"), int(flags["-container-port"])))
+  engines = {name: {uids[pid] for pid in programs.get(name, [])} for name in ("dockerd", "conmon")}
+  return rows, engines, proxies
+
+
+def socket_inodes(pid, proc="/proc"):
+  """The sockets a process holds open, or None when that's not ours to read."""
+  folder = os.path.join(proc, pid, "fd")
+  try:
+    names = os.listdir(folder)
+  except OSError:
+    return None
+  inodes = set()
+  for name in names:
+    with contextlib.suppress(OSError):
+      target = os.readlink(os.path.join(folder, name))
+      if target.startswith("socket:["):
+        inodes.add(target[8:-1])
+  return inodes
+
+
+def published_sockets(sockets, ports, port):
+  """The listeners a container's server is published at: of its [(address here, port here, its
+  port)], the one leading to the port the server uses, or its only one."""
+  chosen = [(host, here) for host, here, there in ports if there == port]
+  if not chosen and len({there for _, _, there in ports}) == 1:
+    chosen = [(host, here) for host, here, _ in ports]
+  return [row for row in sockets for host, here in chosen if row["port"] == here and (listens_on(row, host) if host else row["any"])]
+
+
+def listens_on(row, host):
+  """Whether a listener is the one an address asks for, a wildcard being one address family's."""
+  if host in ("0.0.0.0", "::"):
+    return row["any"] and row["six"] == (host == "::")
+  return row["host"] == host and not row["any"]
+
+
+def asked_sockets(process, sockets):
+  """The listener a process asked for, where whose it is can't be read: its user's, on its port
+  and address. None when it could be more than one."""
+  port, argv = declared_port(process["argv"], process["runtime"]), process["argv"]
+  host = next((value or (argv[index + 1] if index + 1 < len(argv) else "") for index, arg in enumerate(argv)
+               for flag, _, value in [arg.partition("=")] if flag == "--host"), "")
+  rows = [row for row in sockets if row["port"] == port and row["uid"] == process["uid"]]
+  if host:
+    host = {"localhost": "127.0.0.1"}.get(host, host)
+    rows = [row for row in rows if listens_on(row, host)]
+  return rows if len({"*" if row["any"] else row["host"] for row in rows}) == 1 else []
+
+
+def container_sockets(process, sockets, proxies, proc="/proc"):
+  """The listeners here that lead to a containerized runtime. Told from the container's own
+  network tables, which anyone may read: most users can't ask Docker, as being let to is as good
+  as being root."""
+  inside = os.path.join(proc, process["pid"])
+  listening = listening_sockets(inside)
+  port = declared_port(process["argv"], process["runtime"])
+  if {row["inode"] for row in listening} & {row["inode"] for row in sockets}:
+    # On this machine's own network.
+    return asked_sockets(process, sockets)
+  addresses = set(re.findall(r"\|-- ([\d.]+)\n\s+/32 host LOCAL", _read(os.path.join(inside, "net", "fib_trie"))))
+  serving = {row["port"] for row in listening}
+  return published_sockets(sockets, [(host, here, there) for host, here, address, there in proxies if address in addresses and there in serving], port)
+
+
+class _UnixConnection(http.client.HTTPConnection):
+  def __init__(self, path, timeout):
+    super().__init__("localhost", timeout=timeout)
+    self.path = path
+
+  def connect(self):
+    self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    self.sock.settimeout(self.timeout)
+    self.sock.connect(self.path)
+
+
+def docker_containers(uids):
+  """The running containers of a Docker daemon that's already up. Its socket is activated by
+  systemd, so asking one that isn't would start it."""
+  rows = []
+  for uid, path in ((0, "/var/run/docker.sock"), (os.getuid(), f"/run/user/{os.getuid()}/docker.sock")):
+    if uid not in uids or not os.access(path, os.W_OK):
+      continue
+    connection = _UnixConnection(path, PROBE_TIMEOUT)
+    try:
+      connection.request("GET", "/containers/json")
+      answer = connection.getresponse()
+      listed = json.loads(answer.read(4 * HTTP_MAX_BYTES)) if answer.status == 200 else []
+      for item in listed:
+        rows.append({"source": "docker", "container": str((item.get("Names") or [""])[0]).lstrip("/"), "image": item.get("Image"), "command": item.get("Command"),
+                     "ports": [(port.get("IP"), port["PublicPort"], port["PrivatePort"]) for port in item.get("Ports") or [] if port.get("Type") == "tcp" and port.get("PublicPort")]})
+    except (OSError, ValueError, http.client.HTTPException, AttributeError, TypeError, KeyError):
+      pass
+    finally:
+      connection.close()
+  return rows
+
+
+def podman_containers(uids):
+  """This user's running Podman containers but the engine's own, asked for only when there are any."""
+  if os.getuid() not in uids or not shutil.which("podman"):
+    return []
+  try:
+    result = subprocess.run(["podman", "ps", "--format", "json"], capture_output=True, text=True, timeout=10)
+    listed = json.loads(result.stdout or "[]")
+    rows = []
+    for item in listed or []:
+      name = str((item.get("Names") or [""])[0])
+      if UNIT_PREFIX in name or UNIT_PREFIX in str((item.get("Labels") or {}).get("PODMAN_SYSTEMD_UNIT", "")):
+        continue
+      ports = [(port.get("host_ip"), port["host_port"] + step, port["container_port"] + step) for port in item.get("Ports") or [] if "tcp" in port.get("protocol", "tcp") for step in range(min(port.get("range") or 1, 16))]
+      command = item.get("Command")
+      rows.append({"source": "podman", "container": name, "image": item.get("Image"), "command": shlex.join(command) if isinstance(command, list) else command,
+                   "pid": str(item.get("Pid") or ""), "ports": ports})
+    return rows
+  except (OSError, ValueError, subprocess.SubprocessError, AttributeError, TypeError, KeyError):
+    return []
+
+
+def runtime_servers(proc="/proc", docker=docker_containers, podman=podman_containers):
+  """Where a known model runtime listens on this machine: [{host, port, base, runtime, source,
+  container}]. Nothing has been asked anything yet."""
+  sockets = [row for row in listening_sockets(proc) if row["port"] not in {SHARE_PROXY_PORT, LOCAL_PROXY_PORT, *load_ports().values()}]
+  processes, engines, proxies = runtime_processes(proc)
+  servers = {}
+
+  def add(rows, runtime, source, container, owner):
+    # One server may listen on several addresses: loopback reaches it whatever the network does.
+    for row in sorted(rows, key=lambda row: (row["host"] != "127.0.0.1", row["host"] != "::1", row["host"])):
+      if (owner, row["port"]) not in servers:
+        servers[owner, row["port"]] = {"host": row["host"], "port": row["port"], "base": "", "runtime": runtime, "source": source, "container": container, "both": row["both"]}
+
+  names, listed = {}, set()
+  for box in docker(engines["dockerd"]) + podman(engines["conmon"]):
+    try:
+      command = shlex.split(str(box["command"] or ""))
+    except ValueError:
+      command = []
+    names[box.get("pid")] = box["container"]
+    listed |= {here for _, here, _ in box["ports"]}
+    runtime = image_runtime(box["image"]) or (command_runtime(command) if command else None)
+    if runtime:
+      add(published_sockets(sockets, box["ports"], declared_port(command, runtime)), runtime, box["source"], box["container"], (box["source"], box["container"]))
+  for process in processes:
+    inodes = None if process["contained"] else socket_inodes(process["pid"], proc)
+    container = names.get(process["pid"], "")
+    if inodes is not None:
+      rows = [row for row in sockets if row["inode"] in inodes]
+    elif process["contained"]:
+      # What the engine listed has been settled by its image and command.
+      rows = [row for row in container_sockets(process, sockets, proxies, proc) if row["port"] not in listed or container]
+    else:
+      # Another user's process, as the packaged Ollama service is: the port it asked for, when
+      # that user is the one listening there.
+      rows = asked_sockets(process, sockets)
+    add(rows, process["runtime"], process["contained"] or "process", container, process["pid"])
+  # A server's worker processes hold the same listener.
+  found = {}
+  for server in servers.values():
+    if server.pop("both") and answers_at("127.0.0.1", server["port"]):
+      # The way people name it.
+      server["host"] = "127.0.0.1"
+    found.setdefault((server["host"], server["port"]), server)
+  return [found[place] for place in sorted(found, key=lambda place: (place[1], place[0]))]
+
+
+def is_here(host):
+  """Whether an address is this machine's. One a network handed out may be another's by now."""
+  if ipaddress.ip_address(host).is_loopback:
+    return True
+  try:
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM) as probe:
+      probe.bind((host, 0))
+    return True
+  except OSError:
+    return False
+
+
+def answers_at(host, port):
+  if not is_here(host):
+    return False
+  try:
+    socket.create_connection((host, port), timeout=0.3).close()
+    return True
+  except OSError:
+    return False
+
+
+def ask_server(server, path, key=None, data=None, raw=None):
+  """(status, answer) from a server on this machine: 0 when nothing answered in time, and the
+  answer None when it isn't JSON. A redirect is an answer like any other, never followed."""
+  if not is_here(server["host"]):
+    return 0, None
+  connection = http.client.HTTPConnection(server["host"], server["port"], timeout=PROBE_TIMEOUT)
+  headers = {"User-Agent": "omarchy-agent-local", "Accept": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
+  try:
+    connection.connect()
+    # A socket's timeout starts over with every byte: this ends the whole exchange.
+    with connection.sock.dup() as line:
+      def hang_up():
+        with contextlib.suppress(OSError):
+          line.shutdown(socket.SHUT_RDWR)
+      ends = threading.Timer(PROBE_TIMEOUT, hang_up)
+      ends.daemon = True
+      ends.start()
+      try:
+        body = json.dumps(data) if data is not None else raw
+        connection.request("GET" if body is None else "POST", server["base"] + path, body=body,
+                           headers={**headers, **({"Content-Type": "application/json"} if body is not None else {})})
+        answer = connection.getresponse()
+        body = answer.read(HTTP_MAX_BYTES)
+      finally:
+        ends.cancel()
+        ends.join()
+    try:
+      return answer.status, json.loads(body)
+    except (ValueError, RecursionError):
+      return answer.status, None
+  except (OSError, http.client.HTTPException):
+    return 0, None
+  finally:
+    connection.close()
+
+
+def _count(*values):
+  """The first of these that's a usable number of tokens."""
+  return next((int(value) for value in values if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 1e9), None)
+
+
+def _dict(value):
+  return value if isinstance(value, dict) else {}
+
+
+def served_models(server, listing, key=None, only=None, first=()):
+  """The models agents can use of those a server lists, or `only` the one, with what it says
+  about each. Servers' answers are untrusted: anything malformed costs only its own detail."""
+  runtime = server["runtime"]
+  native = {}
+  if runtime == "lm-studio":
+    rows = _dict(ask_server(server, "/api/v0/models", key)[1]).get("data")
+    native = {row["id"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)} if isinstance(rows, list) else {}
+  elif runtime == "ollama":
+    rows = _dict(ask_server(server, "/api/ps", key)[1]).get("models")
+    native = {row["name"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)} if isinstance(rows, list) else {}
+  props = _dict(ask_server(server, "/props", key)[1]) if runtime == "llama-cpp" else {}
+  room = _dict(ask_server(server, "/api/extra/true_max_context_length", key)[1]).get("value") if runtime == "koboldcpp" else None
+  models = []
+  ends = time.monotonic() + 3 * PROBE_TIMEOUT
+  if only is not None:
+    listing = [item for item in listing if isinstance(item, dict) and item.get("id") == only]
+  # The added ones come before any limit.
+  listing = sorted(listing, key=lambda item: not (isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"] in first))
+  for item in listing[:PROBE_MAX_MODELS]:
+    if time.monotonic() > ends:
+      break
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not 0 < len(item["id"]) <= 512 or CONTROL_RE.search(item["id"]):
+      continue
+    model = item["id"]
+    row = _dict(native.get(model))
+    capabilities = _dict(item.get("capabilities"))
+    limits = _dict(capabilities.get("limits"))
+    kinds = item.get("input_types") if isinstance(item.get("input_types"), list) else []
+    vision = "image" in kinds or capabilities.get("vision") is True or _dict(props.get("modalities")).get("vision") is True or row.get("type") == "vlm"
+    ctx = _count(room, row.get("loaded_context_length"), row.get("context_length"), _dict(props.get("default_generation_settings")).get("n_ctx"),
+                 item.get("max_model_len"), item.get("context_length"), item.get("context_window"), limits.get("context_window"))
+    if row.get("type") == "embeddings" or capabilities.get("text_generation") is False or NOT_CHAT_RE.search(model):
+      continue
+    if runtime == "ollama":
+      if re.search(r"[:-]cloud$", model):
+        continue
+      shown = _dict(ask_server(server, "/api/show", key, {"model": model})[1])
+      able = shown.get("capabilities") if isinstance(shown.get("capabilities"), list) else ["completion"]
+      if "completion" not in able or shown.get("remote_host") or shown.get("remote_model"):
+        continue
+      vision = "vision" in able
+      asked = re.search(r"^num_ctx\s+(\d+)", str(shown.get("parameters") or ""), re.M)
+      ctx = ctx or (_count(int(asked.group(1))) if asked else None)
+    efforts = _dict(item.get("reasoning")).get("supported_efforts")
+    efforts = [effort for effort in REASONING_EFFORTS if effort in efforts] if isinstance(efforts, list) else []
+    name = model.rsplit("/", 1)[-1].removesuffix(".gguf") or model
+    models.append({"model": model, "name": _clean(name), "ctx": ctx, "max_tokens": _count(limits.get("max_output_tokens")),
+                   "input": ["text", "image"] if vision else ["text"], **({"reasoning_efforts": efforts} if efforts else {})})
+  return models
+
+
+def chat_state(server, key=None):
+  """Whether a server that lists its models takes a chat: up, needs_key or pending. Some list them
+  to anyone and only guard the chat, as KoboldCpp does. What's sent isn't JSON, so a server that
+  lets it in has nothing to run. A key counts only once it has been let in."""
+  status = ask_server(server, "/v1/chat/completions", key, raw="[")[0]
+  if status in (401, 403):
+    return "needs_key"
+  return "pending" if status in (502, 503) or (key and status == 0) else "up"
+
+
+def probe_server(server, key=None, only=None, first=()):
+  """(state, models) of one server: up with its models, needs_key (with its models where it lists
+  them all the same), pending while it holds the port but doesn't answer yet, or none when it
+  serves nothing for agents."""
+  status, listing = ask_server(server, "/v1/models", key)
+  if status in (401, 403):
+    return "needs_key", []
+  if status in (0, 502, 503):
+    return "pending", []
+  rows = _dict(listing).get("data")
+  if status != 200 or not isinstance(rows, list):
+    return "none", []
+  if server["runtime"] == GENERIC_RUNTIME:
+    owners = {str(row.get("owned_by") or "").lower() for row in rows if isinstance(row, dict)}
+    server["runtime"] = next((runtime for runtime, entry in RUNTIMES.items() if owners & set(entry[4])), GENERIC_RUNTIME)
+  try:
+    models = served_models(server, rows, key, only, first)
+    state = chat_state(server, key) if models else "up"
+    return state, [] if state == "pending" else models
+  except (TypeError, ValueError, AttributeError, KeyError, RecursionError):
+    # One server's nonsense is that server's: the others are still found.
+    return "none", []
+
+
+def external_id(server, model):
+  """An id for a server's model that works as a path, a file name and a model name, short enough
+  to follow a host's name wherever a model's name has a limit. It ends in a digest of exactly
+  where and what the model is, so no other model ever goes by it, nor by a share of it."""
+  slug = re.sub(r"[^a-z0-9.]+", "-", (model.rsplit("/", 1)[-1].removesuffix(".gguf") if model.startswith("/") else model).lower())
+  slug = re.sub(r"\.*-[.-]*|\.{2,}", "-", slug).strip(".-")[:38].strip(".-")
+  digest = hashlib.sha256(json.dumps([server["host"], server["port"], server["base"], model]).encode()).hexdigest()[:8]
+  return "-".join(part for part in (EXTERNAL_PREFIX + server["runtime"], slug, digest) if part)
+
+
+def server_url(server):
+  host = f"[{server['host']}]" if ":" in server["host"] else server["host"]
+  return f"http://{host}:{server['port']}{server['base']}"
+
+
+def external_keys(records):
+  """The key of each server an added model has one for: (host, port, base) -> key."""
+  keys = {(record["host"], record["port"], record["base"]): _read(external_key_path(rid)) for rid, record in records.items()}
+  return {place: key for place, key in keys.items() if key}
+
+
+def scan_servers(look=True):
+  """Every model servers here offer, added or not: ({id: row}, {ids of added ones that are up},
+  whether a server is still coming up). Added ones' records follow what their server says now.
+  Without `look`, only the added ones are looked after and nothing is offered."""
+  records = external_models()
+  servers = runtime_servers() if look else []
+  at = lambda row: (row["host"], row["port"], row["base"])
+  known = {at(server) for server in servers}
+  # A server added by its address is asked again whatever it runs as.
+  for record in records.values():
+    if at(record) not in known:
+      known.add(at(record))
+      servers.append({"host": record["host"], "port": record["port"], "base": record["base"], "runtime": record["runtime"],
+                      "source": record.get("source", "process"), "container": record.get("container", ""), "recorded": True})
+  keys = external_keys(records)
+  with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    answers = list(pool.map(lambda server: probe_server(server, keys.get(at(server)), first={record["model"] for record in records.values() if at(record) == at(server)}), servers))
+  offers = []
+  for server, (state, models) in zip(servers, answers):
+    if state == "needs_key" and not models and not server.get("recorded"):
+      offers.append({**server, "model": "", "name": runtime_name(server["runtime"]), "ctx": None, "needs_key": True})
+    offers += [{**server, **model, "needs_key": state == "needs_key"} for model in models]
+  # A server that isn't there at all isn't on its way up.
+  pending = any(state == "pending" and not server.get("recorded") for server, (state, _) in zip(servers, answers))
+
+  with external_lock():
+    records = external_models()
+    before = json.dumps(records, sort_keys=True)
+    # An added model is the one at the address it was added at, and nothing that turns up elsewhere.
+    up = {}
+    for rid, record in records.items():
+      index = next((index for index, offer in enumerate(offers) if at(offer) == at(record) and offer["model"] == record["model"]), None)
+      # One that's listed but turns its key down is of no use until it's given another.
+      if index is None or offers[index].get("needs_key"):
+        continue
+      up[rid] = index
+      record.update({field: offers[index][field] for field in ("source", "container", "ctx", "max_tokens", "input", "name")})
+      record.pop("reasoning_efforts", None)
+      if offers[index].get("reasoning_efforts"):
+        record["reasoning_efforts"] = offers[index]["reasoning_efforts"]
+    if json.dumps(records, sort_keys=True) != before:
+      save_external(records)
+  rows = {rid: offers[index] for rid, index in up.items()}
+  for index, offer in enumerate(offers if look else []):
+    if index not in up.values():
+      rows[external_id(offer, offer["model"])] = offer
+  return rows, set(up), pending
+
+
+def discovered_row(rid, row, added):
+  return {
+    "id": rid, "name": row["name"], "model": row["model"], "runtime": row["runtime"], "runtime_name": runtime_name(row["runtime"]),
+    "vendor": row["runtime"] if row["runtime"] in RUNTIMES else "local", "source": row["source"], "container": row["container"],
+    "address": server_url(row), "ctx": row["ctx"], "needs_key": bool(row.get("needs_key")), "added": added,
+  }
+
+
+def discovery_off_path():
+  return os.path.join(config_dir(), "discovery-off")
+
+
+def discover(asked=False):
+  """Look again and keep what was found in discovered.json. Returns it, and the models nobody
+  has been told about yet, each of which is new only once. Turned off, only the added ones are
+  looked after, unless someone `asked`."""
+  look = asked or not os.path.exists(discovery_off_path())
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "discover.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    rows, up, pending = scan_servers(look)
+    models = {rid: discovered_row(rid, row, rid in up) for rid, row in sorted(rows.items())}
+    seen = [rid for rid in load_discovered().get("seen") or [] if isinstance(rid, str)]
+    news = {rid: f"{row['runtime']} {row['address']}" if row["runtime"] in LIBRARY_RUNTIMES else rid for rid, row in models.items()}
+    fresh = [row for rid, row in models.items() if news[rid] not in seen and not row["added"]]
+    found = {"schema": DISCOVERED_SCHEMA, "updated_ms": int(time.time() * 1000), "pending": pending, "models": models,
+             "up": sorted(up), "seen": sorted(set(seen) | set(news.values()))}
+    write_atomic(discovered_path(), json.dumps(found, indent=2) + "\n")
+  return found, fresh
+
+
+def external_endpoint(rid):
+  return f"http://127.0.0.1:{LOCAL_PROXY_PORT}/{rid}/v1"
+
+
+def external_ctx(record):
+  return record.get("ctx") or EXTERNAL_DEFAULT_CTX
+
+
+def external_max_tokens(record):
+  return min(record.get("max_tokens") or DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS, external_ctx(record))
+
+
+def note_added(answers):
+  """What an added model's server has just said, id -> whether it serves it, kept without asking
+  anything else here again. One removed meanwhile stays gone."""
+  with open(os.path.join(state_dir(), "discover.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with external_lock():
+      records = {rid: record for rid, record in external_models().items() if rid in answers}
+    found = load_discovered()
+    # A server that wanted its key was one offer for all it serves, or, where it lists its models
+    # to anyone, one for each: those have it now too.
+    places = {server_url(record) for record in records.values()}
+    # One removed meanwhile is on offer again.
+    models = {rid: row for rid, row in found["models"].items() if (rid not in answers or (rid not in records and row.get("added") is False))
+              and (row.get("model") or not (row.get("needs_key") and row.get("address") in places))}
+    models = {rid: {**row, "needs_key": False} if row.get("address") in places else row for rid, row in models.items()}
+    models.update({rid: discovered_row(rid, record, True) for rid, record in records.items() if answers[rid]})
+    up = {rid for rid in found.get("up") or [] if rid not in answers} | {rid for rid in records if answers[rid]}
+    write_atomic(discovered_path(), json.dumps({**found, "models": models, "up": sorted(up)}, indent=2) + "\n")
+
+
+def status_external():
+  """The added models as status.json has them now."""
+  try:
+    with open(os.path.join(state_dir(), "status.json")) as handle:
+      return {rid: row for rid, row in json.load(handle)["models"].items() if row.get("external")}
+  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    return {}
+
+
+def external_rows():
+  """The added models as status.json rows, beside those set up from a recipe."""
+  records = external_models()
+  shares = shared_recipes()
+  up = load_discovered().get("up") or []
+  ram = round(gib(meminfo().get("MemTotal", 0)), 1) if records else 0
+  # Many may be one server's: it's connected to once.
+  places = {(record["host"], record["port"]) for rid, record in records.items() if rid in up}
+  there = {place for place in places if answers_at(*place)} if places and local_proxy_state()[0] else set()
+  rows = {}
+  for rid, record in records.items():
+    running = rid in up and (record["host"], record["port"]) in there
+    rows[rid] = {
+      "external": True, "error": "", "fits": True, "fit_reason": "", "shared": rid in shares, "recipe": rid, "kind": "text", "memory_kind": "ram", "edit": False,
+      "name": record.get("name") or rid, "vendor": record["runtime"] if record.get("runtime") in RUNTIMES else "local",
+      "runtime": record.get("runtime", GENERIC_RUNTIME), "runtime_name": runtime_name(record.get("runtime")), "source": record.get("source", "process"),
+      "container": record.get("container", ""), "server": server_url(record), "image": "", "ctx": record.get("ctx"),
+      "unit": "active" if running else "inactive", "sub_state": "running" if running else "dead", "result": "success",
+      "port": LOCAL_PROXY_PORT, "endpoint": external_endpoint(rid), "observed": None, "ram_total_gib": ram, "since_ms": None,
+      "expected_load_seconds": None, "expected_stop_seconds": None, "expected_remove_seconds": None, "update": None, "updating": False,
+    }
+  return rows
+
+
+def external_listing(rid, row):
+  """An added model as paired machines see it: a running or stopped model like any other."""
+  record = external_models().get(rid) or {}
+  return {
+    **{field: row[field] for field in ("name", "vendor", "kind", "edit", "unit", "error", "fits", "since_ms", "expected_load_seconds", "expected_stop_seconds", "observed")},
+    "recipe": rid, "architecture": "", "ctx": external_ctx(record), "max_tokens": external_max_tokens(record), "input": record.get("input") or ["text"],
+    **({"reasoning_efforts": record["reasoning_efforts"]} if record.get("reasoning_efforts") else {}), "decode_tok_s": None, "prefill_tok_s": None,
+  }
+
+
+def external_target(rid, record):
+  """An added model as an overlay target: this machine's provider and key, at the share proxy."""
+  return {
+    "provider": OVERLAY_PROVIDER, "provider_name": "Omarchy local model", "base_url": external_endpoint(rid), "key_path": key_path(), "model": rid,
+    "name": record.get("name") or rid, "ctx": external_ctx(record), "max_tokens": external_max_tokens(record), "input": record.get("input") or ["text"],
+    "reasoning_efforts": record.get("reasoning_efforts"), "file": rid,
+  }
+
+
+def refuse_external(rid):
+  """Commands that run a model don't work on one Omarchy doesn't run."""
+  record = external_models().get(rid)
+  if record:
+    where = f" in the {record['container']} container" if record.get("container") else ""
+    raise LocalError(f"{record.get('name') or rid} is run by {runtime_name(record.get('runtime'))}{where}, not Omarchy\nStart, stop or update it there")
+
+
+def local_address(value):
+  """A server on this machine from the address it's added by."""
+  hint = "Name the server by its address here, like http://127.0.0.1:8000"
+  try:
+    parts = urllib.parse.urlsplit(value)
+    host = ipaddress.ip_address("127.0.0.1" if parts.hostname == "localhost" else parts.hostname or "")
+    port = parts.port
+  except ValueError:
+    raise LocalError(hint) from None
+  base = parts.path.rstrip("/").removesuffix("/v1")
+  if parts.scheme != "http" or port == 0 or "@" in parts.netloc or parts.query or parts.fragment or not re.fullmatch(r"(/[A-Za-z0-9._-]+)*", base):
+    raise LocalError(hint)
+  if port is None:
+    port = 80
+  if host.is_unspecified:
+    host = ipaddress.ip_address("127.0.0.1")
+  if port in (SHARE_PROXY_PORT, LOCAL_PROXY_PORT) or port in load_ports().values():
+    raise LocalError("That's a model Omarchy already runs")
+  # Only this machine's own servers: another machine's is that machine's to share.
+  if not is_here(str(host)):
+    raise LocalError(f"{host} isn't this machine\nAdd the model there, then share it")
+  return {"host": str(host), "port": port, "base": base, "runtime": GENERIC_RUNTIME, "source": "process", "container": ""}
+
+
+def cmd_discover(argv):
+  parser = argparse.ArgumentParser(prog="omarchy models discover", description="Find models served on this machine by something other than Omarchy")
+  parser.add_argument("--json", action="store_true")
+  parser.add_argument("--write", action="store_true", help=argparse.SUPPRESS)
+  switch = parser.add_mutually_exclusive_group()
+  switch.add_argument("--off", action="store_true", help="stop Omarchy looking for them on its own")
+  switch.add_argument("--on", action="store_true", help="have Omarchy look for them on its own again")
+  args = parser.parse_args(argv)
+  if args.off:
+    write_atomic(discovery_off_path(), "")
+  elif args.on and os.path.exists(discovery_off_path()):
+    os.unlink(discovery_off_path())
+  found, fresh = discover(asked=not args.write and not args.off)
+  # Added ones that came up, went away or changed show on their lines and to paired machines.
+  if status_external() != external_rows():
+    write_status(load_catalog(), machine_profile())
+  if args.write:
+    # The desktop tells the user about these, once.
+    print(json.dumps({"fresh": fresh, "pending": found["pending"]}))
+    return 0
+  if args.json:
+    print(json.dumps(found, indent=2))
+    return 0
+  if args.off:
+    say("Omarchy no longer looks for running models. Turn it back on with: omarchy models discover --on")
+    return 0
+  if not found["models"]:
+    say("No other model server is running here" + (", but one is still starting" if found["pending"] else ""))
+  for rid, row in found["models"].items():
+    where = f" in {row['container']}" if row["container"] else ""
+    context = f" · context {row['ctx']}" if row["ctx"] else ""
+    say(f"{rid} ({row['name']}): {row['runtime_name']}{where} at {row['address']}{context}")
+    if not row["added"]:
+      say(f"  {'needs its key, ' if row['needs_key'] else ''}add it with: omarchy models add {rid}")
+  return 0
+
+
+def cmd_add(argv):
+  parser = argparse.ArgumentParser(prog="omarchy models add", description="Use a model another server on this machine already runs")
+  parser.add_argument("server", help="what `omarchy models discover` lists, or a server's address, like http://127.0.0.1:8000")
+  parser.add_argument("model", nargs="?", help="which model, when the server has several")
+  args = parser.parse_args(argv)
+  records = external_models()
+  if "://" in args.server:
+    server = local_address(args.server)
+    # Found at that very address, it also shows the runtime and container it's known to be.
+    server = next((row for row in runtime_servers() if (row["host"], row["port"], row["base"]) == (server["host"], server["port"], server["base"])), server)
+  else:
+    # Only the server it was found at is asked again, not everything else here.
+    if args.server in records:
+      row = discovered_row(args.server, records[args.server], True)
+    else:
+      row = load_discovered()["models"].get(args.server)
+    if not row:
+      raise LocalError(f"{args.server} isn't running here\nSee what is: omarchy models discover")
+    server = {**local_address(row["address"]), **{field: row[field] for field in ("runtime", "source", "container")}}
+    # One that wants its key hasn't said what it serves yet.
+    args.model = args.model or row["model"] or None
+  # A server one of whose models is added has given its key already.
+  key = external_keys(records).get((server["host"], server["port"], server["base"]))
+  state, models = probe_server(server, key, args.model)
+  if args.server in records and state == "up" and models:
+    say(f"{args.server} is already added")
+    return 0
+  if state == "needs_key":
+    if sys.stdin.isatty():
+      import getpass
+      key = getpass.getpass(f"Key for {server_url(server)}: ").strip()
+    else:
+      key = sys.stdin.readline().strip()
+    if not key or CONTROL_RE.search(key) or not key.isascii():
+      raise LocalError(f"{runtime_name(server['runtime'])} needs its key")
+    state, models = probe_server(server, key, args.model)
+    if state == "needs_key":
+      raise LocalError(f"{runtime_name(server['runtime'])} refused the key")
+  if state == "pending":
+    raise LocalError(f"{server_url(server)} doesn't answer\nTry again once its model has loaded")
+  if not models:
+    raise LocalError(f"{server_url(server)} doesn't serve {args.model}" if args.model else f"{server_url(server)} lists no model agents can use")
+  if len(models) > 1:
+    if not sys.stdin.isatty():
+      raise LocalError(f"{server_url(server)} serves several models\nName one: " + ", ".join(model["model"] for model in models))
+    for number, model in enumerate(models, 1):
+      say(f"{number:>3}  {model['model']}")
+    choice = input("Which one? ").strip()
+    if not choice.isdecimal() or not 0 < int(choice) <= len(models):
+      raise LocalError("Nothing was added")
+    models = [models[int(choice) - 1]]
+  host_key()
+  ensure_local_proxy()
+  with external_lock():
+    records = external_models()
+    record = {**{field: server[field] for field in ("host", "port", "base", "runtime", "source", "container")}, **models[0]}
+    rid = next((rid for rid, old in records.items() if all(old[field] == record[field] for field in ("host", "port", "base", "model"))), None)
+    if not rid:
+      rid = external_id(record, record["model"])
+      # Sharing is chosen for each model added, never left over from one before.
+      unshare(rid)
+    # The key is the server's, so it's every added model's there: one it has changed would leave
+    # the others with the old. It's written first, as a record is no use without the one it needs.
+    others = {other: old for other, old in records.items() if other != rid and all(old[field] == record[field] for field in ("host", "port", "base"))}
+    if key:
+      ensure_dir(os.path.dirname(external_key_path(rid)), 0o700)
+      for model in (rid, *others):
+        write_atomic(external_key_path(model), key + "\n", mode=0o600)
+    records[rid] = record
+    save_external(records)
+  # A changed key may bring the server's other models back, or not be let at them.
+  def served(old):
+    state, models = probe_server(dict(old), key, old["model"])
+    return state == "up" and bool(models)
+  note_added({rid: True, **({other: served(old) for other, old in others.items()} if key else {})})
+  write_status(load_catalog(), machine_profile())
+  say(f"Added {record['name']} as {rid}\nShare it with your other machines: omarchy models share {rid}")
+  return 0
+
+
+def unshare(rid):
+  with share_lock():
+    shares = shared_recipes()
+    if rid in shares:
+      save_shares([other for other in shares if other != rid])
+
+
+def remove_external(rid):
+  """Forget an added model: its record, key and share. Its server carries on."""
+  with external_lock():
+    records = external_models()
+    record = records.pop(rid, None)
+    if record is None:
+      raise LocalError(f"{rid} isn't added")
+    save_external(records)
+    unshare(rid)
+    if os.path.exists(external_key_path(rid)):
+      os.unlink(external_key_path(rid))
+  discover()
+  write_status(load_catalog(), machine_profile())
+  if not external_models() and not shared_recipes():
+    stop_share_proxy()
+  say(f"Removed {record.get('name') or rid} from Omarchy. {runtime_name(record.get('runtime'))} still runs it")
+  return 0
+
+
 # ---------------------------------------------------------------- tailnet sharing
 #
 # A machine shares a model by putting its loopback endpoint behind
@@ -6975,6 +7874,9 @@ def shared_listing(record, catalog, profile, dns):
     model = record["models"].get(rid)
     if not model:
       continue
+    if model.get("external"):
+      models.append(external_listing(rid, model))
+      continue
     manifest = load_model(rid) or {}
     recipe = catalog.recipes.get(rid) or manifest.get("recipe") or {}
     runtime = catalog.runtimes.get(recipe.get("runtime")) or manifest.get("runtime")
@@ -7029,6 +7931,11 @@ def publish_shares(record, catalog, profile, force=False):
   with share_lock():
     shares = shared_recipes()
     published = _read(published_path())
+    # Agents here reach an added model through the proxy too, shared or not.
+    added = any(model.get("external") for model in record["models"].values())
+    if added:
+      with contextlib.suppress(LocalError):
+        ensure_share_proxy()
     if not shares and not published and not force:
       return
     # Without tailscaled running, as for a while after boot, there is nothing
@@ -7059,7 +7966,8 @@ def publish_shares(record, catalog, profile, force=False):
           serve_off(LISTING_ROUTE)
         if os.path.exists(published_path()):
           os.unlink(published_path())
-        stop_share_proxy()
+        if not added:
+          stop_share_proxy()
       if os.path.exists(share_error_path()):
         os.unlink(share_error_path())
     except LocalError as error:
@@ -7270,7 +8178,7 @@ def cmd_share(argv):
     # key leaves this machine.
     status = tailscale_status()
     dns = self_dns(status)
-    print(json.dumps({"schema": NETWORK_SCHEMA, "host": dns.split(".")[0], "dns": dns, "key": ensure_key(), "shared": shared_recipes()}))
+    print(json.dumps({"schema": NETWORK_SCHEMA, "host": dns.split(".")[0], "dns": dns, "key": host_key(), "shared": shared_recipes()}))
     return 0
   catalog = load_catalog()
   profile = machine_profile()
@@ -7285,13 +8193,16 @@ def cmd_share(argv):
   if not ID_RE.match(rid):
     raise LocalError("Not a recipe id")
   if not args.off:
-    if not load_model(rid):
+    if not load_model(rid) and rid not in external_models():
       raise LocalError(f"{rid} isn't set up. Run: omarchy models use {rid}")
     self_dns()
   with share_lock():
     shares = set(shared_recipes())
     if args.off:
       shares.discard(rid)
+    elif not load_model(rid) and rid not in external_models():
+      # Removed since it was looked up: a share left behind would go to the next one of its name.
+      raise LocalError(f"{rid} isn't set up any more")
     else:
       shares.add(rid)
     save_shares(shares)
@@ -7318,7 +8229,12 @@ def cmd_share(argv):
 # count per shared model, rewritten only when a count changes.
 
 SHARE_PROXY_PORT = 11430
+# Where agents on this machine reach the models it runs outside Omarchy. A listener of its own, so
+# what comes over the tailnet, always on the other, never passes for a caller here.
+LOCAL_PROXY_PORT = 11429
 SHARE_PROXY_UNIT = "omarchy-agent-local-share.service"
+# Raised when the proxy changes, so one still running from before is replaced.
+SHARE_PROXY_VERSION = 2
 ACTIVE_CLIENT_MS = 5 * 60 * 1000
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 
@@ -7338,17 +8254,71 @@ def ensure_share_proxy():
     "Description=Omarchy local AI: count who uses the shared models",
     "",
     "[Service]",
+    f"Environment=OMARCHY_SHARE_PROXY={SHARE_PROXY_VERSION}",
     f"ExecStart={_quote(ENGINE)} share-proxy",
     "Restart=on-failure",
     "",
   ])
   path = share_proxy_unit_path()
-  if _read(path) != text.strip():
+  before = _read(path)
+  if before != text.strip():
     write_atomic(path, text)
     systemctl("daemon-reload")
-  result = systemctl("start", SHARE_PROXY_UNIT)
+  result = systemctl("restart" if before and before != text.strip() else "start", SHARE_PROXY_UNIT)
   if result.returncode != 0:
     raise LocalError(f"Can't start the share proxy: {result.stderr.strip()}")
+
+
+def local_proxy_path():
+  return os.path.join(state_dir(), "local_proxy")
+
+
+def local_proxy_state():
+  """(ready, why not) of the proxy's listener for this machine's agents, as the proxy itself
+  says: something else answering on the port proves nothing."""
+  pid, _, error = _read(local_proxy_path()).partition(" ")
+  running = pid.isdigit() and "share-proxy" in _read(f"/proc/{pid}/cmdline")
+  return running and not error, error if running else ""
+
+
+def ensure_local_proxy():
+  """The proxy with its listener for this machine's agents: an added model is no use without."""
+  ensure_share_proxy()
+  # Longer than the listener waits before it tries a taken port again.
+  for _ in range(40):
+    ready, error = local_proxy_state()
+    if ready:
+      return
+    time.sleep(0.1)
+  raise LocalError(error or f"The proxy for added models didn't start\nSee: journalctl --user -u {SHARE_PROXY_UNIT}")
+
+
+def serve_local_proxy(tracker):
+  """The listener for this machine's agents. It waits for a port that's taken on its own: what's
+  shared from here doesn't need it, so that carries on meanwhile."""
+  import http.server
+
+  def say_so(error=""):
+    state = f"{os.getpid()} {error}".strip()
+    if _read(local_proxy_path()) != state:
+      write_atomic(local_proxy_path(), state + "\n")
+      # The added models' lines and pi's list of them go by it.
+      if external_models():
+        try:
+          write_status(load_catalog(), machine_profile())
+        except (LocalError, OSError, subprocess.SubprocessError) as problem:
+          print(problem, file=sys.stderr)
+
+  while True:
+    try:
+      here = http.server.ThreadingHTTPServer(("127.0.0.1", LOCAL_PROXY_PORT), make_share_proxy(tracker, local=True))
+      break
+    except OSError as error:
+      say_so(f"Port {LOCAL_PROXY_PORT} is taken: {error.strerror}")
+      time.sleep(2)
+  here.daemon_threads = True
+  threading.Thread(target=here.serve_forever, daemon=True).start()
+  say_so()
 
 
 def stop_share_proxy():
@@ -7413,12 +8383,13 @@ def proxy_client(headers, address):
     return address
 
 
-def make_share_proxy(tracker, ports=None, shares=None, key=None):
+def make_share_proxy(tracker, ports=None, shares=None, key=None, external=None, local=False):
   import hmac
   import http.client
   import http.server
   ports = ports or load_ports
   shares = shares or shared_recipes
+  external = external or external_models
 
   def read_key():
     with open(key_path()) as handle:
@@ -7481,8 +8452,10 @@ def make_share_proxy(tracker, ports=None, shares=None, key=None):
 
     def _forward(self):
       rid, _, rest = self.path.lstrip("/").partition("/")
+      if rid.startswith(EXTERNAL_PREFIX):
+        return self._external(rid, rest)
       port = ports().get(rid)
-      if not ID_RE.match(rid) or rid not in shares() or not port:
+      if local or not ID_RE.match(rid) or rid not in shares() or not port:
         return self._refuse(404)
       with contextlib.ExitStack() as held:
         # A caller with the key holds the model from before its request reaches it until the
@@ -7502,31 +8475,123 @@ def make_share_proxy(tracker, ports=None, shares=None, key=None):
         # Only a request the model accepted counts: a wrong key or a bad path doesn't.
         if answer.status < 400:
           tracker.saw(rid, proxy_client(self.headers, self.client_address[0]))
+        self._relay(upstream, answer)
+
+    def _relay(self, upstream, answer):
+      try:
+        self.send_response(answer.status, answer.reason)
+        for name, value in answer.getheaders():
+          if name.lower() not in HOP_HEADERS and name.lower() != "content-length":
+            self.send_header(name, value)
+        length = answer.getheader("Content-Length")
+        if self.command == "HEAD":
+          self.send_header("Content-Length", length or "0")
+          self.end_headers()
+        elif length is not None:
+          self.send_header("Content-Length", length)
+          self.end_headers()
+          while chunk := answer.read1(65536):
+            self.wfile.write(chunk)
+        else:
+          # A streamed reply (server-sent events) goes out chunk by chunk as it arrives.
+          self.send_header("Transfer-Encoding", "chunked")
+          self.end_headers()
+          while chunk := answer.read1(65536):
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+            self.wfile.flush()
+          self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+      finally:
+        upstream.close()
+
+    def _external(self, rid, rest):
+      """A model Omarchy doesn't run. The server behind may check no key and serve far more than
+      this model, so the proxy checks the key itself, takes only chat requests, and puts the
+      server's own name for the model in each. The tailnet reaches it only while it's shared."""
+      record = external().get(rid)
+      if not record or not (local or rid in shares()):
+        return self._refuse(404)
+      if not is_here(record["host"]):
+        return self._refuse(502)
+      if not self._keyed():
+        return self._refuse(401)
+      path = rest.partition("?")[0]
+      if self.command == "GET" and path == "v1/models":
+        return self._answer({"object": "list", "data": [{"id": rid, "object": "model", "owned_by": record.get("runtime", ""), "max_model_len": external_ctx(record)}]})
+      if self.command != "POST" or path != "v1/chat/completions":
+        return self._refuse(404)
+      try:
+        # A caller that stops halfway lets go of its thread.
+        self.connection.settimeout(60)
+        body, status = self._whole_body()
+      except TimeoutError:
+        body, status = None, 408
+      finally:
+        self.connection.settimeout(None)
+      if status:
+        return self._refuse(status)
+      try:
+        request = json.loads(body)
+      except (ValueError, RecursionError):
+        request = None
+      if not isinstance(request, dict):
+        return self._refuse(400)
+      request["model"] = record["model"]
+      headers = {name: value for name, value in self.headers.items() if name.lower() in EXTERNAL_HEADERS}
+      theirs = _read(external_key_path(rid))
+      if theirs:
+        headers["Authorization"] = f"Bearer {theirs}"
+      upstream = http.client.HTTPConnection(record["host"], record["port"], timeout=600)
+      try:
+        upstream.request("POST", f"{record['base']}/{path}", body=json.dumps(request).encode(), headers=headers)
+        answer = upstream.getresponse()
+      except (OSError, http.client.HTTPException):
+        upstream.close()
+        return self._refuse(502)
+      # Agents on this machine aren't machines using it.
+      if not local and answer.status < 400:
+        tracker.saw(rid, proxy_client(self.headers, self.client_address[0]))
+      self._relay(upstream, answer)
+
+    def _whole_body(self):
+      """(body, 0), or (None, the status to refuse with). Only a caller with the key gets here."""
+      lengths = self.headers.get_all("Content-Length") or []
+      encoding = self.headers.get("Transfer-Encoding")
+      if encoding is None and len(lengths) == 1 and lengths[0].strip().isdecimal():
+        length = int(lengths[0])
+        if length > EXTERNAL_BODY_MAX:
+          return None, 413
+        body = self.rfile.read(length)
+        return (body, 0) if len(body) == length else (None, 400)
+      if encoding is None or encoding.strip().lower() != "chunked" or lengths:
+        return None, 400 if lengths or encoding else 411
+      body = bytearray()
+      while True:
         try:
-          self.send_response(answer.status, answer.reason)
-          for name, value in answer.getheaders():
-            if name.lower() not in HOP_HEADERS and name.lower() != "content-length":
-              self.send_header(name, value)
-          length = answer.getheader("Content-Length")
-          if self.command == "HEAD":
-            self.send_header("Content-Length", length or "0")
-            self.end_headers()
-          elif length is not None:
-            self.send_header("Content-Length", length)
-            self.end_headers()
-            while chunk := answer.read1(65536):
-              self.wfile.write(chunk)
-          else:
-            # A streamed reply (server-sent events) goes out chunk by chunk as it arrives.
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            while chunk := answer.read1(65536):
-              self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-              self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
-          self.wfile.flush()
-        finally:
-          upstream.close()
+          size = int(self.rfile.readline(1024).split(b";")[0].strip(), 16)
+        except ValueError:
+          return None, 400
+        if size < 0:
+          return None, 400
+        if size == 0:
+          while self.rfile.readline(1024).strip():
+            pass
+          return bytes(body), 0
+        if len(body) + size > EXTERNAL_BODY_MAX:
+          return None, 413
+        block = self.rfile.read(size)
+        if len(block) != size:
+          return None, 400
+        body += block
+        self.rfile.readline(1024)
+
+    def _answer(self, value):
+      text = json.dumps(value).encode()
+      self.send_response(200)
+      self.send_header("Content-Type", "application/json")
+      self.send_header("Content-Length", str(len(text)))
+      self.end_headers()
+      self.wfile.write(text)
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _forward
 
@@ -7540,6 +8605,7 @@ def cmd_share_proxy(argv):
   tracker.expire()
   server = http.server.ThreadingHTTPServer(("127.0.0.1", SHARE_PROXY_PORT), make_share_proxy(tracker))
   server.daemon_threads = True
+  threading.Thread(target=serve_local_proxy, args=(tracker,), daemon=True).start()
   threading.Thread(target=tracker.run_expiry, daemon=True).start()
 
   def stop(*_):
@@ -8096,6 +9162,18 @@ def overlay_target(rid=None):
     if model.get("kind", "text") != "text":
       raise LocalError(f"{rid} is an image model; agents run on text models")
     return remote_target(model)
+  record = external_models().get(rid)
+  if record:
+    state, models = probe_server(dict(record), _read(external_key_path(rid)) or None, record["model"])
+    if state == "needs_key":
+      target = shlex.join([server_url(record), record["model"]])
+      raise LocalError(f"The server needs a valid key\nEnter it again with: omarchy models add {target}")
+    if state == "pending":
+      raise LocalError(f"{record.get('name') or rid} isn't running or is still loading\nCheck {runtime_name(record.get('runtime'))} and try again")
+    if not models:
+      raise LocalError(f"{server_url(record)} doesn't serve {record['model']}")
+    ensure_local_proxy()
+    return external_target(rid, record)
   return local_target(resolve_model(rid, running_only=True))
 
 
@@ -8192,7 +9270,9 @@ def local_targets():
       targets.append(local_target(load_model(rid)))
     except (KeyError, TypeError, AttributeError, LocalError):
       pass
-  return targets
+  # Not while something else may have the port they're reached at: it would be sent the key.
+  added = external_models()
+  return targets + ([external_target(rid, record) for rid, record in added.items()] if added and local_proxy_state()[0] else [])
 
 
 def remote_targets():
@@ -8347,6 +9427,7 @@ def cmd_logs(argv):
   rid = args.recipe or last_model_id()
   if not rid or not ID_RE.match(rid):
     raise LocalError("Name the model: omarchy models logs <recipe>")
+  refuse_external(rid)
   # A first setup or start that failed keeps its reason, and its peer, in its installing record.
   installing = load_installing(rid) or {}
   error = _read(error_path(rid)) or installing.get("error", "")
@@ -8395,6 +9476,8 @@ COMMANDS = {
   "hold": cmd_hold,
   "update": cmd_update,
   "remove": cmd_remove,
+  "discover": cmd_discover,
+  "add": cmd_add,
   "share": cmd_share,
   "network": cmd_network,
   "pair": cmd_pair,
@@ -8424,6 +9507,8 @@ SUMMARIES = {
   "hold": "Hold models as in use until standard input closes",
   "update": "Update a model that's set up to the catalog's runtime, weights and settings",
   "remove": "Remove a model's weights, manifests and unused image",
+  "discover": "Find models served on this machine by something other than Omarchy",
+  "add": "Use a model another server on this machine already runs",
   "share": "Share a model with the other machines on your tailnet, or stop with --off",
   "network": "List the models shared on your tailnet, including hosts that are offline",
   "pair": "Pair with a machine over SSH, or a gateway by its https name, to use the models it shares",

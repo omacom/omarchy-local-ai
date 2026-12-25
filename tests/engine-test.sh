@@ -3314,6 +3314,332 @@ proxy.shutdown()
 model.shutdown()
 
 
+# ---- models Omarchy doesn't run
+
+def external_model_tests():
+  for argv, expected in (
+    (["ollama", "serve"], "ollama"), (["/usr/bin/ollama", "runner", "--port", "4000"], None), (["ollama", "run", "qwen4"], None),
+    (["/opt/venv/bin/python3.13", "/opt/venv/bin/vllm", "serve", "Qwen/Qwen4"], "vllm"),
+    (["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "x"], "vllm"), (["VLLM::APIServer_0"], "vllm"),
+    (["python", "-u", "-m", "sglang.launch_server"], "sglang"), (["llama-server", "-m", "x.gguf"], "llama-cpp"),
+    (["tensorfold-native", "serve", "/m"], "tensorfold"), (["python3", "test.py", "-m", "vllm"], None), (["uv", "run", "--with", "vllm", "http.py"], None),
+    (["/opt/Jan/usr/bin/Jan-Desktop"], "jan"), (["jan-llama-worker", "--preset", "x"], None), (["nvim", "vllm.py"], None), (["python", "app.py", "vllm"], None), (["bash", "-c", "sleep 1"], None), (["uvicorn", "ollama:app"], None),
+  ):
+    check(f"a command line is told to be {expected or 'no runtime'}: {' '.join(argv)}", a.command_runtime(argv) == expected, repr(a.command_runtime(argv)))
+  for image, expected in (("vllm/vllm-openai:latest", "vllm"), ("tensorfold:source", "tensorfold"), ("ghcr.io/ggml-org/llama.cpp:server-cuda", "llama-cpp"),
+                         ("ollama/ollama", "ollama"), ("nvcr.io/nvidia/vllm:26.11", "vllm"), ("example/vllm-metrics-exporter", None), ("vllm.example.org/tools/postgres", None), ("ghcr.io/open-webui/open-webui:ollama", None), ("localhost:5000/postgres:16", None), ("ghcr.io/berriai/litellm:main", None)):
+    check(f"an image is told to be {expected or 'no runtime'}: {image}", a.image_runtime(image) == expected, repr(a.image_runtime(image)))
+
+  # A process and socket table of this machine's: only a runtime's own port is ever a candidate.
+  with tempfile.TemporaryDirectory() as temporary:
+    proc = Path(temporary)
+    (proc / "net").mkdir()
+    def listener(port, uid, inode, host="0100007F"):
+      return f"   0: {host}:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {uid:5d}        0 {inode} 1 0 100 0 0 10 0\n"
+    me = os.getuid()
+    (proc / "net/tcp").write_text("header\n" + listener(8000, me, 11, "00000000") + listener(3000, me, 12) + listener(11434, 977, 13) + listener(8888, 0, 14, "00000000") + listener(631, 0, 15)
+                                  + "   9: 0100007F:1F40 0100007F:9999 01 00000000:00000000 00:00000000 00000000  1000        0 16 1 0 20 4 30 10 -1\n")
+    (proc / "net/tcp6").write_text("header\n" + listener(8000, me, 17, "00000000000000000000000000000000") + listener(5001, me, 18, "00000000000000000000000000000000") + listener(8000, 978, 19, "00000000000000000000000001000000"))
+    def process(pid, argv, ppid=1, cgroup="/user.slice", inodes=()):
+      folder = proc / str(pid)
+      (folder / "fd").mkdir(parents=True)
+      (folder / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+      (folder / "stat").write_text(f"{pid} (a b) c) S {ppid} 0")
+      (folder / "cgroup").write_text(f"0::{cgroup}\n")
+      for index, inode in enumerate(inodes):
+        (folder / "fd" / str(index)).symlink_to(f"socket:[{inode}]")
+    process(100, ["python3", "/venv/bin/vllm", "serve"], inodes=[11, 17])
+    process(101, ["node", "server.js", "--port", "3000"], inodes=[12])
+    process(102, ["ollama", "serve"])
+    process(103, ["docker-proxy", "-proto", "tcp", "-host-ip", "0.0.0.0", "-host-port", "8888", "-container-ip", "172.17.0.4", "-container-port", "9000"])
+    process(106, ["docker-proxy", "-proto", "tcp", "-host-ip", "0.0.0.0", "-host-port", "631", "-container-ip", "172.17.0.9", "-container-port", "9000"])
+    process(104, ["tensorfold-native", "serve", "/m", "--port", "9000"], cgroup="/system.slice/docker-abc.scope")
+    (proc / "104/net").mkdir()
+    (proc / "104/net/tcp").write_text("header\n" + listener(9000, 0, 90, "00000000"))
+    (proc / "104/net/fib_trie").write_text("Main:\n     |-- 172.17.0.4\n        /32 host LOCAL\nLocal:\n     |-- 172.17.0.9\n        /32 link BROADCAST\n")
+    process(107, ["koboldcpp"], inodes=[18])
+    process(105, ["llama-server", "--port", "3000"], ppid=100, inodes=[12])
+    real_inodes, real_stat = a.socket_inodes, os.stat
+    # The packaged Ollama service runs as a user of its own, whose sockets can't be read.
+    with patch.object(a, "socket_inodes", side_effect=lambda pid, proc: None if pid == "102" else real_inodes(pid, proc)), \
+         patch.object(a.os, "stat", side_effect=lambda path, **kw: SimpleNamespace(st_uid=977) if str(path).endswith("/102") else real_stat(path, **kw)):
+      found = a.runtime_servers(str(proc), docker=lambda uids: [], podman=lambda uids: [])
+      boxed = a.runtime_servers(str(proc), docker=lambda uids: [{"source": "docker", "container": "elsewhere", "image": "vllm/vllm-openai", "command": "", "ports": [("127.0.0.2", 3000, 8000)]}], podman=lambda uids: [])
+    check("only the ports of known runtimes are candidates: a process's, another user's service's and, among containers on the same port, the right one's",
+          [(row["port"], row["runtime"], row["source"]) for row in found] == [(5001, "koboldcpp", "process"), (8000, "vllm", "process"), (8888, "tensorfold", "docker"), (11434, "ollama", "process")], json.dumps(found))
+    check("a wildcard listener is reached over loopback, IPv6's own where it takes nothing else", [row["host"] for row in found] == ["::1", "127.0.0.1", "127.0.0.1", "127.0.0.1"], repr(found))
+    check("a container published on another address doesn't claim this one's listener", boxed == found, repr(boxed))
+  with patch.object(a.os, "access", side_effect=AssertionError("asked")):
+    check("a Docker daemon that isn't running is never woken", a.docker_containers(set()) == [])
+
+  # A server that lists two models, checks a key of its own, and has routes no peer should reach.
+  import http.server
+  import threading
+
+  class FakeRuntime(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    key, status, requests, extra, listed, chat = "", 200, [], [], False, 400
+    def log_message(self, *args):
+      pass
+    def _reply(self, status, value):
+      text = json.dumps(value).encode()
+      self.send_response(status)
+      self.send_header("Content-Length", str(len(text)))
+      self.end_headers()
+      self.wfile.write(text)
+    def _serve(self):
+      body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+      if FakeRuntime.key and self.headers.get("Authorization") != f"Bearer {FakeRuntime.key}" and not (FakeRuntime.listed and self.path == "/v1/models"):
+        return self._reply(401, {})
+      if self.path == "/v1/models":
+        return self._reply(FakeRuntime.status, {"data": [{"id": "Org/Chat-Model", "owned_by": "vllm", "max_model_len": 65536}, {"id": "Org/bge-embedding"}, {"id": "sentence-transformer-mini"}, {"id": 7}, "x"] + FakeRuntime.extra})
+      if body == b"[":
+        return self._reply(FakeRuntime.chat, {})
+      FakeRuntime.requests.append((self.path, dict(self.headers), json.loads(body or b"null")))
+      self._reply(200, {"ok": True})
+    do_GET = do_POST = do_DELETE = _serve
+
+  def serve_external(handler):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+  chat_server = serve_external(FakeRuntime)
+  place = {"host": "127.0.0.1", "port": chat_server.server_address[1], "base": "", "runtime": "vllm", "source": "docker", "container": "chat"}
+  servers = [place]
+  rid = a.external_id(place, "Org/Chat-Model")
+  proxy_state = a.local_proxy_state
+  quiet = [patch.object(a, "runtime_servers", side_effect=lambda: [dict(row) for row in servers]), patch.object(a, "tailscale_status", return_value=None),
+           patch.object(a, "known_models", return_value=[]), patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile),
+           patch.object(a, "say"), patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stderr="")), patch.object(a, "ensure_local_proxy"), patch.object(a, "local_proxy_state", return_value=(True, ""))]
+  for item in quiet:
+    item.start()
+  found, fresh = a.discover()
+  check("a server's chat model is offered, not its embedding model or malformed rows", list(found["models"]) == [rid] and found["models"][rid]["ctx"] == 65536 and found["models"][rid]["container"] == "chat", json.dumps(found))
+  check("a model is new only once", [row["id"] for row in fresh] == [rid] and a.discover()[1] == [])
+  check("finding a model adds nothing", a.external_models() == {} and a.external_rows() == {})
+  FakeRuntime.status = 503
+  check("a server still loading is looked for again", a.discover()[0]["pending"] is True)
+  FakeRuntime.status = 200
+  a.discover()
+  a.cmd_add([rid])
+  row = a.external_rows()[rid]
+  check("an added model is a running row at the proxy's listener for this machine", row["unit"] == "active" and row["sub_state"] == "running" and row["external"] and not row["shared"]
+        and row["endpoint"] == f"http://127.0.0.1:{a.LOCAL_PROXY_PORT}/{rid}/v1" and row["vendor"] == "vllm")
+  check("the overlay gives agents this machine's key and the model's id here", (target := a.overlay_target(rid))["key_path"] == a.key_path() and target["model"] == rid and target["ctx"] == 65536)
+  raises("starting one says who runs it", lambda: a.resolve_model(rid), "is run by vLLM in the chat container")
+  for command in ("use", "logs"):
+    raises(f"{command} says who runs an added model", lambda: a.COMMANDS[command]([rid]), "is run by vLLM in the chat container")
+  FakeRuntime.status = 503
+  raises("agent launch explains a server may still be loading", lambda: a.overlay_target(rid), "still loading")
+  FakeRuntime.status = 200
+
+  shared_now = []
+  tracker = a.ClientTracker(a.clients_path())
+  front = serve_external(a.make_share_proxy(tracker, ports=dict, shares=lambda: shared_now, key=lambda: "k"))
+  here = serve_external(a.make_share_proxy(tracker, ports=lambda: {"managed": 9}, shares=lambda: ["managed"], key=lambda: "k", local=True))
+  def call(method, path, body=None, remote=False, key="k", **extra):
+    connection = http.client.HTTPConnection("127.0.0.1", (front if remote else here).server_address[1], timeout=10)
+    headers = {"Authorization": f"Bearer {key}", "Tailscale-User-Login": "me@example.com", **({"X-Forwarded-For": "100.64.0.9"} if remote == "seen" else {}), **extra}
+    connection.request(method, f"/{rid}/{path}", body=json.dumps(body) if body is not None else None, headers=headers)
+    answer = connection.getresponse()
+    text = answer.read()
+    connection.close()
+    return answer.status, text
+  status, _ = call("POST", "v1/chat/completions", {"model": rid, "messages": []})
+  path, headers, body = FakeRuntime.requests[-1]
+  check("a request runs the server's own model whatever it names", status == 200 and path == "/v1/chat/completions" and body == {"model": "Org/Chat-Model", "messages": []})
+  check("this machine's key and the caller's identity stay out of the server", "Authorization" not in headers and "Tailscale-User-Login" not in headers and "X-Forwarded-For" not in headers, repr(headers))
+  sent = len(FakeRuntime.requests)
+  check("the key is checked here, as the server may check none", call("POST", "v1/chat/completions", {}, key="wrong")[0] == 401)
+  check("a model that isn't shared can't be reached over the tailnet", call("POST", "v1/chat/completions", {}, remote=True)[0] == 404)
+  shared_now.append(rid)
+  check("the server's other routes stay out of reach", all(call(method, path, {}, remote=True)[0] == 404 for method, path in (
+    ("DELETE", "api/delete"), ("POST", "api/pull"), ("POST", "v1/chat/completions/../../api/pull"), ("GET", "metrics"), ("DELETE", "v1/chat/completions"), ("POST", "v1/embeddings"))))
+  check("a body that isn't one JSON object is refused", call("POST", "v1/chat/completions", [1], remote=True)[0] == 400)
+  check("a body framed two ways is refused", call("POST", "v1/chat/completions", {}, remote=True, **{"Transfer-Encoding": "chunked", "Content-Length": "2"})[0] == 400)
+  check("none of those reached the server", len(FakeRuntime.requests) == sent)
+  status, text = call("GET", "v1/models", remote=True)
+  check("its model list is this model alone", status == 200 and [item["id"] for item in json.loads(text)["data"]] == [rid])
+  check("only machines on the tailnet count as using it", tracker.seen == {} and call("POST", "v1/chat/completions", {}, remote="seen")[0] == 200 and list(tracker.seen) == [rid])
+  front.shutdown()
+  here.shutdown()
+
+  record = a.write_status(cat, profile, publish=False)
+  a.save_shares([rid])
+  listed = a.clean_listing(a.shared_listing(record, cat, profile, "me.tail.ts.net"), "me.tail.ts.net")["models"][0]
+  check("a paired machine reads its listing as it reads a recipe's", listed["recipe"] == rid and listed["unit"] == "active" and listed["ctx"] == 65536 and listed["vendor"] == "vllm" and listed["kind"] == "text")
+
+  # Its server goes, and one like it turns up elsewhere: that one is only offered.
+  moved = serve_external(FakeRuntime)
+  chat_server.shutdown()
+  chat_server.server_close()
+  servers[:] = [dict(place, port=moved.server_address[1])]
+  found, fresh = a.discover()
+  check("an added model stays at the address it was added at", a.external_rows()[rid]["unit"] == "inactive" and a.external_models()[rid]["port"] == place["port"]
+        and list(found["models"]) == [a.external_id(servers[0], "Org/Chat-Model")] and len(fresh) == 1, json.dumps(found))
+  raises("an agent isn't opened on one that's gone", lambda: a.overlay_target(rid), "isn't running")
+  a.cmd_discover(["--off"])
+  a.cmd_remove([rid])
+  check("turned off, removing one or a look of the desktop's own offers nothing", json.load(open(a.discovered_path()))["models"] == {} and a.discover()[0]["models"] == {})
+  a.cmd_discover(["--on"])
+  rid = a.external_id(servers[0], "Org/Chat-Model")
+  # Removed while a share of it was on its way: nothing is left for the next one of its name.
+  a.cmd_add([rid])
+  with patch.object(a, "self_dns", side_effect=lambda *args: a.cmd_remove([rid]) and "me.tail.ts.net"):
+    raises("a model removed while being shared isn't shared", lambda: a.cmd_share([rid]), "isn't set up any more")
+  a.save_shares([rid])
+  a.cmd_add([rid])
+  check("an added model is never shared by what came before it", a.shared_recipes() == [])
+  a.save_shares([rid])
+  # The connection behind a status write fails once; nothing about the server changes.
+  with patch.object(a, "answers_at", return_value=False):
+    a.write_status(cat, profile, publish=False)
+  a.cmd_discover(["--write"])
+  check("a line that was down for a moment comes back", a.status_external()[rid]["unit"] == "active")
+  FakeRuntime.key = "theirs"
+  found, _ = a.discover()
+  check("a server that wants a key says so instead of its models", found["up"] == [] and [row["needs_key"] for row in found["models"].values()] == [True])
+  with patch.object(a.sys, "stdin", io.StringIO("theirs\n")):
+    a.cmd_add(list(found["models"]))
+  check("a server offered for its key is added by that offer, which goes", list(a.load_discovered()["models"]) == [rid] and a.load_discovered()["up"] == [rid], json.dumps(a.load_discovered()))
+  check("its key is kept for it alone, and agents still get this machine's", oct(os.stat(a.external_key_path(rid)).st_mode & 0o777) == "0o600" and a.external_rows()[rid]["unit"] == "active"
+        and "theirs" not in open(a.external_path()).read() and "theirs" not in json.dumps(a.external_rows()))
+  FakeRuntime.extra = [{"id": "Org/Second"}]
+  second = a.external_id(servers[0], "Org/Second")
+  a.discover()
+  # Only that server is asked, not whatever else is here.
+  with patch.object(a, "runtime_servers", side_effect=AssertionError("looked around")), patch.object(a, "discover", side_effect=AssertionError("looked around")):
+    a.cmd_add([second])
+  a.discover()
+  check("another model of a server that has given its key is added with it", a.external_rows()[second]["unit"] == "active")
+  # The server changes its key: given again for one model, it's both models' key.
+  FakeRuntime.key = "changed"
+  raises("a rejected key says how to replace it", lambda: a.overlay_target(rid), f"omarchy models add {a.server_url(servers[0])} Org/Chat-Model")
+  a.discover()
+  check("models are down once their server has changed its key", {a.external_rows()[name]["unit"] for name in (rid, second)} == {"inactive"})
+  with patch.object(a.sys, "stdin", io.StringIO("changed\n")):
+    a.cmd_add([a.server_url(servers[0]), "Org/Second"])
+  check("a changed key given for one model brings back every model of that server",
+        [a._read(a.external_key_path(name)) for name in (rid, second)] == ["changed"] * 2 and {a.external_rows()[name]["unit"] for name in (rid, second)} == {"active"})
+  # A key that's let at one of them only, with no look in between; and one removed while it's asked about.
+  FakeRuntime.key, FakeRuntime.extra = "narrow", []
+  with patch.object(a.sys, "stdin", io.StringIO("narrow\n")):
+    a.cmd_add([a.server_url(servers[0]), "Org/Chat-Model"])
+  check("a model the new key can't see is down at once", (a.external_rows()[rid]["unit"], a.external_rows()[second]["unit"]) == ("active", "inactive"))
+  raises("agent launch distinguishes an unlisted model from a stopped server", lambda: a.overlay_target(second), "doesn't serve Org/Second")
+  FakeRuntime.extra = [{"id": "Org/Second"}]
+  a.cmd_remove([second])
+  a.note_added({second: True})
+  check("a model removed meanwhile stays removed, and on offer", a.load_discovered()["models"][second]["added"] is False and second not in a.load_discovered()["up"])
+  FakeRuntime.extra = []
+  a.cmd_remove([rid])
+  # KoboldCpp lists its model to anyone and only guards the chat.
+  FakeRuntime.key, FakeRuntime.listed = "guarded", True
+  asked = len(FakeRuntime.requests)
+  found, _ = a.discover()
+  check("a server that lists its models but guards the chat wants its key", [(row["model"], row["needs_key"]) for row in found["models"].values()] == [("Org/Chat-Model", True)])
+  with patch.object(a.sys, "stdin", io.StringIO("\n")):
+    raises("it isn't added without one", lambda: a.cmd_add([rid]), "needs its key")
+  FakeRuntime.chat = 503
+  with patch.object(a.sys, "stdin", io.StringIO("guarded\n")):
+    raises("nor with one the chat hasn't let in yet", lambda: a.cmd_add([rid]), "doesn't answer")
+  FakeRuntime.chat, FakeRuntime.extra = 400, [{"id": "Org/Second"}]
+  a.discover()
+  with patch.object(a.sys, "stdin", io.StringIO("guarded\n")):
+    a.cmd_add([rid])
+  with patch.object(a.sys, "stdin", io.StringIO("")):
+    a.cmd_add([second])
+  check("the server's other models are still on offer, its key given", a.external_rows()[second]["unit"] == "active")
+  a.cmd_remove([second])
+  FakeRuntime.extra = []
+  check("and is with it", a.external_rows()[rid]["unit"] == "active" and a._read(a.external_key_path(rid)) == "guarded")
+  FakeRuntime.key = "another"
+  found, _ = a.discover()
+  check("once its key has changed it's down, and offered for the new one", a.external_rows()[rid]["unit"] == "inactive" and found["models"][rid]["needs_key"])
+  with patch.object(a.sys, "stdin", io.StringIO("another\n")):
+    a.cmd_add([rid])
+  check("which brings it back", a.external_rows()[rid]["unit"] == "active" and a._read(a.external_key_path(rid)) == "another")
+  FakeRuntime.key = "rotated"
+  with patch.object(a.sys, "stdin", io.StringIO("rotated\n")):
+    a.cmd_add([rid])
+  check("adding by id refreshes a changed key even before the next scan", a._read(a.external_key_path(rid)) == "rotated")
+  check("telling whether a key is wanted runs nothing", len(FakeRuntime.requests) == asked)
+  FakeRuntime.listed = False
+  a.cmd_remove([rid])
+  check("removing one forgets its record, key and share", a.external_models() == {} and not os.path.exists(a.external_key_path(rid)) and a.shared_recipes() == [])
+  FakeRuntime.key = ""
+  moved.shutdown()
+  moved.server_close()
+  here = {"host": "127.0.0.1", "port": 8000, "base": "", "runtime": "vllm"}
+  ids = [a.external_id(here, "x/" + "Long_Name." * 30), a.external_id(here, "a/b"), a.external_id(here, "a-b"), a.external_id(dict(here, host="127.0.0.2"), "a/b"), a.external_id(dict(here, port=8001), "a/b"), a.external_id(here, "模型")]
+  check("ids stay short, valid and one model's alone", len(set(ids)) == 6 and all(a.ID_RE.match(name) and len(name) <= 64 for name in ids), repr(ids))
+  listing = [{"id": f"m{number}"} for number in range(70)]
+  check("an added model is found however many its server lists", "m69" in [model["model"] for model in a.served_models(dict(here), listing, first={"m69"})])
+  sockets = [{"host": host, "port": 8000, "uid": 0, "inode": "1", "any": False, "six": False, "both": False} for host in ("127.0.0.1", "127.0.0.2")]
+  asked = lambda *flags: [row["host"] for row in a.asked_sockets({"argv": ["vllm", "serve", *flags], "runtime": "vllm", "uid": 0}, sockets)]
+  check("where a listener's owner can't be read, the address it asked for decides, and doubt finds nothing", asked("--host", "127.0.0.2") == ["127.0.0.2"] and asked() == [])
+  both = [dict(sockets[0], host=host, any=True, six=six, inode=inode) for host, six, inode in (("127.0.0.1", False, "1"), ("::1", True, "2"))]
+  check("a wildcard address asked for is one address family's", [row["inode"] for row in a.asked_sockets({"argv": ["vllm", "serve", "--host", "::"], "runtime": "vllm", "uid": 0}, both)] == ["2"])
+  away = dict(here, host="203.0.113.7", model="m")
+  with patch.object(a.http.client, "HTTPConnection", side_effect=AssertionError("asked")), patch.object(a.socket, "create_connection", side_effect=AssertionError("asked")):
+    check("an address that's another machine's by now is never asked or sent a key", a.ask_server(away, "/v1/models", "theirs") == (0, None) and not a.answers_at(away["host"], 8000))
+  with patch.object(a, "external_models", return_value={rid: away}), patch.object(a, "known_models", return_value=[]):
+    listed = {}
+    for ready in (True, False):
+      with patch.object(a, "local_proxy_state", return_value=(ready, "")):
+        listed[ready] = [target["model"] for target in a.local_targets()]
+  check("pi lists added models only while the proxy has its port", listed == {True: [rid], False: []})
+  with patch.object(a, "external_models", return_value={"x": {"port": a.BASE_PORT}}), patch.object(a, "load_ports", return_value={}), patch.object(a, "write_atomic"):
+    check("a recipe never gets an added server's port", a.port_for("new-recipe") == a.BASE_PORT + 1)
+  # A server that sends its answer a byte at a time.
+  import socket
+  with socket.create_server(("127.0.0.1", 0)) as slow, patch.object(a, "PROBE_TIMEOUT", 0.4):
+    def drip():
+      line, _ = slow.accept()
+      with line, a.contextlib.suppress(OSError):
+        for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"x" * 200:
+          line.sendall(bytes([byte]))
+          a.time.sleep(0.05)
+    threading.Thread(target=drip, daemon=True).start()
+    began = a.time.monotonic()
+    answer = a.ask_server(dict(here, port=slow.getsockname()[1]), "/v1/models")
+    check("a server that trickles its answer is given up on", answer == (0, None) and a.time.monotonic() - began < 2, f"{answer} {a.time.monotonic() - began}")
+  with patch.object(a, "ask_server", side_effect=lambda server, path, *rest, **kw: (200, {"data": [{"id": "good"}] if path == "/v1/models" else [{"id": ["odd"]}, {"id": "good", "loaded_context_length": 4096}]})):
+    check("a server's malformed detail costs only itself", [(model["model"], model["ctx"]) for model in a.probe_server(dict(here, runtime="lm-studio"))[1]] == [("good", 4096)])
+  with patch.object(a, "runtime_servers", return_value=[dict(here, source="process", container="")]), patch.object(a, "ensure_local_proxy"), patch.object(a, "discover"), patch.object(a, "write_status"), \
+       patch.object(a, "load_catalog"), patch.object(a, "machine_profile"), patch.object(a, "say"), \
+       patch.object(a, "ask_server", return_value=(200, {"data": [{"id": "m", "owned_by": "vllm"}]})):
+    a.cmd_add(["http://127.0.0.2:8000"])
+    check("a server is added at the address given, not one like it", [record["host"] for record in a.external_models().values()] == ["127.0.0.2"])
+  a.save_external({})
+  # The listener for this machine's agents finds its port taken: sharing goes on without it.
+  taken = socket.create_server(("127.0.0.1", 0))
+  with socket.create_server(("127.0.0.1", 0)) as spare:
+    free = spare.getsockname()[1]
+  child = subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {os.environ['ENGINE_ROOT']!r}); import agent_local as a; a.SHARE_PROXY_PORT, a.LOCAL_PROXY_PORT = {free}, {taken.getsockname()[1]}; a.cmd_share_proxy([])  # share-proxy"])
+  wait_for = lambda ready: any(ready() or a.time.sleep(0.05) for _ in range(100))
+  try:
+    check("a taken port for added models is never mistaken for the proxy", wait_for(lambda: "is taken" in proxy_state()[1]) and not proxy_state()[0])
+    check("sharing runs without it", a.answers_at("127.0.0.1", free))
+    taken.close()
+    check("the listener comes up by itself once its port is free", wait_for(lambda: proxy_state()[0]) and child.poll() is None)
+  finally:
+    child.terminate()
+    child.wait(10)
+  check("a proxy that's gone isn't ready", proxy_state() == (False, ""))
+  raises("another machine's server can't be added here", lambda: a.local_address("http://203.0.113.7:8000"), "isn't this machine")
+  raises("an address with a login is refused", lambda: a.local_address("http://a:b@127.0.0.1:8000"), "Name the server by its address")
+  raises("port zero doesn't select the default port", lambda: a.local_address("http://127.0.0.1:0"), "Name the server by its address")
+  raises("an incomplete IPv6 address gets the address hint", lambda: a.local_address("http://[::1:8000"), "Name the server by its address")
+  for item in quiet:
+    item.stop()
+
+
+external_model_tests()
+
+
 # ---- image models
 
 # An image runtime: sd-server names no model, so it maps no alias, and takes a text encoder and a VAE.
