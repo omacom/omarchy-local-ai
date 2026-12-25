@@ -7620,24 +7620,28 @@ def cmd_add(argv):
   parser.add_argument("server", help="what `omarchy models discover` lists, or a server's address, like http://127.0.0.1:8000")
   parser.add_argument("model", nargs="?", help="which model, when the server has several")
   args = parser.parse_args(argv)
+  records = external_models()
   if "://" in args.server:
     server = local_address(args.server)
     # Found at that very address, it also shows the runtime and container it's known to be.
     server = next((row for row in runtime_servers() if (row["host"], row["port"], row["base"]) == (server["host"], server["port"], server["base"])), server)
   else:
     # Only the server it was found at is asked again, not everything else here.
-    row = load_discovered()["models"].get(args.server)
-    if args.server in external_models() and not (row or {}).get("needs_key"):
-      say(f"{args.server} is already added")
-      return 0
+    if args.server in records:
+      row = discovered_row(args.server, records[args.server], True)
+    else:
+      row = load_discovered()["models"].get(args.server)
     if not row:
       raise LocalError(f"{args.server} isn't running here\nSee what is: omarchy models discover")
     server = {**local_address(row["address"]), **{field: row[field] for field in ("runtime", "source", "container")}}
     # One that wants its key hasn't said what it serves yet.
     args.model = args.model or row["model"] or None
   # A server one of whose models is added has given its key already.
-  key = external_keys(external_models()).get((server["host"], server["port"], server["base"]))
+  key = external_keys(records).get((server["host"], server["port"], server["base"]))
   state, models = probe_server(server, key, args.model)
+  if args.server in records and state == "up" and models:
+    say(f"{args.server} is already added")
+    return 0
   if state == "needs_key":
     if sys.stdin.isatty():
       import getpass

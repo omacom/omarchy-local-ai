@@ -3545,6 +3545,10 @@ def external_model_tests():
   with patch.object(a.sys, "stdin", io.StringIO("another\n")):
     a.cmd_add([rid])
   check("which brings it back", a.external_rows()[rid]["unit"] == "active" and a._read(a.external_key_path(rid)) == "another")
+  FakeRuntime.key = "rotated"
+  with patch.object(a.sys, "stdin", io.StringIO("rotated\n")):
+    a.cmd_add([rid])
+  check("adding by id refreshes a changed key even before the next scan", a._read(a.external_key_path(rid)) == "rotated")
   check("telling whether a key is wanted runs nothing", len(FakeRuntime.requests) == asked)
   FakeRuntime.listed = False
   a.cmd_remove([rid])
