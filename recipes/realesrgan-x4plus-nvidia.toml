@@ -1,0 +1,26 @@
+# Real-ESRGAN x4plus general-purpose 4x super-resolution upscaler on NCNN Vulkan for NVIDIA GPUs.
+# Runs natively at 4x with optional linear-RGB Lanczos3 resizing (e.g. 5K cap) and sharp-YUV WebP output.
+name = "Real-ESRGAN x4plus"
+kind = "upscale"
+runtime = "upscale-nvidia"
+download_gib = 0.06
+
+[[hardware]]
+gpu = "nvidia-rtx5090-laptop"
+measured = "measurements/realesrgan-x4plus-nvidia-rtx5090-laptop.toml"
+
+[[artifacts]]
+repo = "edgetools/realesrgan"
+revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"
+license = "bsd-3-clause"
+files = ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
+dest = "realesrgan-x4plus"
+model = "."
+
+# Measured on RTX 5090 Laptop: 5.9 GiB peak GPU memory, 2.53 s per 512->2048 4x upscale.
+[[variant]]
+peak_ram_gib = 1
+peak_gpu_gib = 6
+
+[server]
+args = ["--scale", "4", "--tile-size", "512"]

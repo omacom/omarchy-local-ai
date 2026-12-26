@@ -1,0 +1,30 @@
+recipe = "realesrgan-x4plus-nvidia"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
+load_seconds = 1.0
+fileset = "3e6139fa67cfb7dc"
+method = "tools/bench: 1 warmup, then 3 512x512 images through /v1/images/upscale, the median kept"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090-laptop"
+ram_class = 128
+vram_class = 24
+system = "Razer Blade 18 - RZ09-0582"
+kernel = "7.3.6-13-omarchy"
+cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.1
+min_available_during_bench_gib = 110.1
+total_gib = 125.2
+peak_gpu_gib = 5.9
+
+[upscale]
+size = 512
+seconds = 2.53
+
+[[artifacts]]
+repo = "edgetools/realesrgan"
+revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"

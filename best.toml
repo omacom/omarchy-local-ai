@@ -258,6 +258,7 @@ voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cu
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 videos = ["minimax-h3-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+upscalers = ["realesrgan-x4plus-nvidia"]
 
 # The 32 GB desktop RTX 5090 takes the laptop card's picks, all but Glimmer measured on it as well: Glimmer peaked at
 # 18.0 GiB on the laptop at 262K.

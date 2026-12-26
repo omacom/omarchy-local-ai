@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
+publisher = "Omacom (published by .github/workflows/images.yml as upscale:37026f49-335 from images/upscale: xinntao/Real-ESRGAN-ncnn-vulkan 37026f49 with authenticated upscale-server)"
+reviewer = "Antigravity for David Heinemeier Hansson"
+date = "2026-12-26"
+version = "Real-ESRGAN-ncnn-vulkan v0.2.0 (37026f49824c5cf84062e7c6a5dd71445dcf610f) + zero-dependency Python upscale-server on Ubuntu 24.04 (multi-arch amd64 + arm64)"
+source = "open (MIT), https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan; image recipe images/upscale"
+license_url = "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/37026f49824c5cf84062e7c6a5dd71445dcf610f/LICENSE"
+license_sha256 = "5abb941454de437b0e90d78dcb72e3688f74e14bcd4e24393273cb5cd0e9c937"
+checked = [
+  "license: Real-ESRGAN-ncnn-vulkan is MIT (LICENSE at 37026f49 hashes as above); ncnn and libwebp are BSD-3-Clause; third-party licenses ship under /usr/share/licenses/realesrgan-ncnn-vulkan",
+  "build: images/upscale/Containerfile builds xinntao/Real-ESRGAN-ncnn-vulkan at commit 37026f49824c5cf84062e7c6a5dd71445dcf610f on pinned Ubuntu 24.04 for amd64 and arm64, strips realesrgan-ncnn-vulkan, and installs Mesa Vulkan drivers, libegl1/libx11-6/libxext6 for NVIDIA CDI Vulkan ICD loading, ImageMagick, cwebp, and upscale-server; built and published as 37026f49-335 by .github/workflows/images.yml (run 51895686029)",
+  "behavior: loads NCNN .param/.bin weights from local read-only --models path only; carries no weights; requires Authorization: Bearer key from --api-key-file or UPSCALE_API_KEY on all routes; sets XDG_CACHE_HOME=/tmp for read-only rootfs",
+  "acceptance (2026-12-26): pulled anonymously from GHCR on RTX 5090 Laptop under --read-only --tmpfs /tmp --network none --device nvidia.com/gpu=all; Vulkan enumerates RTX 5090 Laptop GPU as device 0 and serves authenticated /health, /props, and /v1/images/upscale",
+]

@@ -1,0 +1,17 @@
+# Real-ESRGAN NCNN Vulkan image upscaling server (images/upscale) for AMD and Intel GPUs
+# via Mesa RADV/ANV (/dev/dri/renderD*). Multi-arch (amd64 + arm64).
+image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
+tier = "third-party"
+review = "reviews/upscale-4575b6a18e15.toml"
+api = "upscale"
+port = 8087
+command = ["upscale-server", "--host", "0.0.0.0", "--port", "8087"]
+health = { probe = ["upscale-server", "--health-check", "http://127.0.0.1:8087/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
+gpus = ["amd", "intel"]
+reserved = ["--host", "--port", "--api-key-file", "UPSCALE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }
