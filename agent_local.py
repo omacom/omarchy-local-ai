@@ -7626,6 +7626,15 @@ def make_share_proxy(tracker, ports=None, shares=None, key=None):
         upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
         try:
           upstream.request(self.command, "/" + rest, body=body, headers=headers, encode_chunked=chunked)
+          # A caller that leaves before the answer takes its request with it, so the model can stop.
+          first = select.poll()
+          first.register(upstream.sock, select.POLLIN)
+          first.register(self.connection, select.POLLRDHUP)
+          ready = dict(first.poll(600_000))
+          if ready and upstream.sock.fileno() not in ready:
+            upstream.close()
+            self.close_connection = True
+            return
           answer = upstream.getresponse()
         except OSError:
           upstream.close()

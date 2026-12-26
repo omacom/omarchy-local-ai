@@ -3357,7 +3357,7 @@ import http.client
 import http.server
 import threading
 
-release = threading.Event()
+release, arrived, left = threading.Event(), threading.Event(), threading.Event()
 
 class FakeModel(http.server.BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"
@@ -3376,6 +3376,11 @@ class FakeModel(http.server.BaseHTTPRequestHandler):
       self.send_response(401)
       self.send_header("Content-Length", "0")
       self.end_headers()
+      return
+    if body == b"slow":
+      arrived.set()
+      if self.connection.recv(1) == b"":
+        left.set()
       return
     self.send_response(200)
     self.send_header("Content-Type", "text/event-stream")
@@ -3450,6 +3455,12 @@ check("a request with the key holds the model before it reaches it", locked("sha
 stalled.close()
 release.clear()
 release.set()
+leaver = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=10)
+leaver.request("POST", "/shared/v1/images/upscale", body=b"slow", headers={"Authorization": "Bearer k"})
+arrived.wait(5)
+stayed = not left.wait(0.3)
+leaver.close()
+check("a caller that leaves before the answer takes its request to the model with it", arrived.is_set() and stayed and left.wait(5))
 status, body = ask("/shared/v1/chat/completions")
 check("a request with a length passes its body through", status == 200 and body == b"data: hello\n\ndata: [DONE]\n\n", f"{status} {body!r}")
 check("an accepted request counts its machine", counts() == {"shared": 1})
