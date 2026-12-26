@@ -32,10 +32,11 @@ RUN mkdir -p /licenses \
 FROM ${BASE}
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    XDG_CACHE_HOME=/tmp
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 libvulkan1 mesa-vulkan-drivers libgomp1 imagemagick webp \
+      python3 libvulkan1 mesa-vulkan-drivers libegl1 libx11-6 libxext6 libgomp1 imagemagick webp \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /build/realesrgan-ncnn-vulkan /usr/bin/realesrgan-ncnn-vulkan

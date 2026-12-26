@@ -25,7 +25,7 @@
   "tensorfold-inkling2": {"runners": ["arm64"], "check": "command -v tensorfold-native"},
   "tensorfold-inkling2-small": {"runners": ["arm64"], "check": "command -v tensorfold-native && ! ldd /opt/tensorfold/native/bin/tensorfold-native /opt/cuda/lib/libcublasLt.so.13 /opt/cuda/nccl/libnccl.so.2 /opt/tensorfold/native/lib/libtfgrammar.so /opt/tensorfold/native/lib/libturbojpeg.so.0 /opt/tensorfold/native/lib/libwebpdecoder.so.3 | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "tensorfold-nemotron-bolt": {"runners": ["arm64"], "check": "command -v tensorfold-native"},
-  "upscale": {"runners": ["amd64", "arm64"], "check": "command -v upscale-server realesrgan-ncnn-vulkan cwebp && upscale-server --help >/dev/null"},
+  "upscale": {"runners": ["amd64", "arm64"], "check": "command -v upscale-server realesrgan-ncnn-vulkan cwebp && upscale-server --help >/dev/null && ldconfig -p | grep -q 'libEGL\\.so\\.1'"},
   "voice-cuda": {"runners": ["amd64", "arm64"], "check": "voice-server --help && PYTHONPATH=/usr/bin python3 -c 'import onnxruntime, sherpa_onnx, voice_gpu, torch; from transformers import pipeline; assert torch.version.cuda'"},
   "voice-danish-cpu": {"runners": ["amd64", "arm64"], "check": "command -v espeak-ng && voice-server --help && PYTHONPATH=/usr/bin python3 -c 'import voice_cpu, sherpa_onnx; from scipy.signal import resample_poly'"},
   "voice-lite": {"runners": ["amd64", "arm64"], "check": "command -v voice-server >/dev/null && voice-server --help >/dev/null && python3 -c 'import sherpa_onnx, onnxruntime, numpy' && command -v espeak-ng >/dev/null"},
