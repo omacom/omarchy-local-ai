@@ -1,0 +1,38 @@
+experimental = true
+name = "Qwen4 35B-A3B (IQ2_XS, CPU expert offload)"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+  "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/qwen4-35b-a3b-iq2xs-llamacpp-cuda-offload-rtx4080-super.toml"
+
+[[variant]]
+ctx = 65536
+peak_ram_gib = 10
+peak_gpu_gib = 13
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--n-cpu-moe", "6", "--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--no-mmproj-offload"]
