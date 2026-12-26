@@ -378,7 +378,7 @@ def bench_upscale(rid, key, size=512, runs=3):
       raise LocalError("Upscale benchmark did not receive a PNG response")
     if attempt > 0:
       times.append(time.monotonic() - t0)
-  return {"size": size, "seconds": round(statistics.median(times), 2)}
+  return {"size": size, "seconds": round(sorted(times)[len(times) // 2], 2)}
 
 
 def cmd_bench(argv):
@@ -514,7 +514,7 @@ def cmd_bench(argv):
       "total_gib": round(gib(mem.get("MemTotal", 0)), 1),
       # What the GPU held at its busiest: the load's share plus what generating took on top, or
       # where the driver counts by process, the most the server's processes held.
-      **({"peak_gpu_gib": round(max(held) / 1024, 1) if any(held) else round(observed["gpu_used_gib"] + low_gpu[0] - min(low_gpu), 1)} if (image or voice or not gpu.get("unified")) and (any(held) or observed.get("gpu_used_gib") is not None) else {}),
+      **({"peak_gpu_gib": round(max(held) / 1024, 1) if any(held) else round(observed["gpu_used_gib"] + low_gpu[0] - min(low_gpu), 1)} if (image or voice or upscale or not gpu.get("unified")) and (any(held) or observed.get("gpu_used_gib") is not None) else {}),
     },
     "load_seconds": observed.get("load_seconds"),
     # A Hugging Face revision fixes every file's bytes, and the file set hashes the ones used.

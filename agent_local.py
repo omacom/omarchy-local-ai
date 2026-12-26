@@ -8164,8 +8164,10 @@ def _remote_kind_candidates(kind, host_filter=None, recipe_filter=None):
   if not network.get("models") or (now_ms - updated_ms) > RESOLVE_NETWORK_TTL_MS:
     try:
       network = write_network()
-    except Exception:
-      pass
+    except Exception as err:
+      if host_filter:
+        raise LocalError(f"Could not refresh tailnet status for {host_filter}: {err}") from err
+      return []
   found = []
   for model in network.get("models", {}).values():
     if not isinstance(model, dict) or model.get("kind") != kind:

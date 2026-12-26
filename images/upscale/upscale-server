@@ -276,11 +276,21 @@ class UpscaleEngine:
             raise ValueError(f"Upscaled image {native_w}x{native_h} exceeds {MAX_OUTPUT_EDGE}px limit")
 
           target_w, target_h = width, height
-          if target_w is None and target_h is None and max_edge is None and scale != run_scale:
-            target_w, target_h = in_w * scale, in_h * scale
+          eff_max_edge = max_edge
+          if target_w is None and target_h is None and scale != run_scale:
+            req_w, req_h = in_w * scale, in_h * scale
+            if eff_max_edge is None:
+              target_w, target_h = req_w, req_h
+            else:
+              eff_max_edge = min(eff_max_edge, max(req_w, req_h))
 
-          if max_edge is not None:
-            est_w, est_h = min(native_w, max_edge), min(native_h, max_edge)
+          if eff_max_edge is not None:
+            longest = max(native_w, native_h)
+            if longest > eff_max_edge:
+              est_w = max(1, round(native_w * eff_max_edge / longest))
+              est_h = max(1, round(native_h * eff_max_edge / longest))
+            else:
+              est_w, est_h = native_w, native_h
           elif target_w is not None and target_h is not None:
             est_w, est_h = target_w, target_h
           elif target_w is not None:
@@ -317,13 +327,13 @@ class UpscaleEngine:
             raise RuntimeError(f"upscaler failed: {detail[:240]}")
 
           # Optional linear-RGB Lanczos3 resize & output format encoding.
-          need_resize = target_w is not None or target_h is not None or max_edge is not None
+          need_resize = target_w is not None or target_h is not None or eff_max_edge is not None
           stage_png = raw_out
           if need_resize:
             if not magick:
               raise RuntimeError("ImageMagick is required for resizing")
-            if max_edge is not None:
-              geom = f"{max_edge}x{max_edge}>"
+            if eff_max_edge is not None:
+              geom = f"{eff_max_edge}x{eff_max_edge}>"
             elif target_w is not None and target_h is not None:
               geom = f"{target_w}x{target_h}!"
             elif target_w is not None:
