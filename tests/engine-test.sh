@@ -3835,5 +3835,173 @@ for caddyfile in caddyfiles:
   needed = {"admin off", "auto_https off", "persist_config off", "storage_clean_interval off"}
   check(f"{rel} disables admin, auto HTTPS, config persistence and storage cleaning for read-only root",
         needed.issubset(opts), f"missing {sorted(needed - opts)}")
+
+# Upscale kind, runtime API, server auth/HTTP behavior, and local + tailnet client routing.
+upscale_rt = {
+  "image": "registry.example/test/upscale@sha256:" + "e" * 64,
+  "tier": "third-party", "review": "reviews/upscale.toml", "api": "upscale", "port": 8087,
+  "health": {"probe": ["upscale-server", "--health-check", "http://127.0.0.1:8087/health", "--api-key-file", "/tmp/omarchy-local-api-key"]},
+  "command": ["upscale-server", "--host", "0.0.0.0", "--port", "8087"],
+  "reserved": ["--host", "--port", "UPSCALE_API_KEY"],
+  "gpus": ["amd", "intel"], "run": {"devices": ["render"], "group_add": "keep-groups", "tmpfs": "/tmp"},
+  "inputs": {"model": {"arg": "--models"}, "key": {"file_arg": "--api-key-file"}, "alias": {"arg": "--alias"}},
+}
+upscale_art = {"repo": "test/nomos8k", "revision": "f" * 40, "license": "mit",
+               "files": ["4xNomos8kSC.param", "4xNomos8kSC.bin"], "dest": "nomos8k", "model": "."}
+upscale_rec = {"name": "4xNomos8kSC", "kind": "upscale", "runtime": "upscale",
+               "hardware": [{"gpu": "amd-strix-halo", "measured": "measurements/nomos.toml"}],
+               "artifacts": [upscale_art], "variant": [{"peak_ram_gib": 2, "peak_gpu_gib": 2}]}
+check("upscale runtime and recipe validate",
+      not a.validate_runtime("upscale", upscale_rt)
+      and not a.validate_recipe("nomos8k-sc-4x", upscale_rec, {"upscale": upscale_rt}))
+upscale_best = {"class": [dict(entry, upscalers=["nomos8k-sc-4x"])]}
+check("best.toml accepts upscalers for kind=upscale",
+      not a.validate_best(upscale_best, {"model": recipe, "nomos8k-sc-4x": upscale_rec}))
+cleaned_upscale = a.clean_listing({
+  "schema": a.NETWORK_SCHEMA, "host": "gpu5090", "dns": "gpu5090.ts.net", "ram_total_gib": 128,
+  "models": [{"recipe": "nomos8k-sc-4x", "name": "4xNomos8kSC", "kind": "upscale", "unit": "active"}],
+}, "gpu5090.ts.net")
+check("clean_listing preserves kind=upscale over tailnet",
+      cleaned_upscale["models"][0]["kind"] == "upscale")
+
+# Exercise the real images/upscale/upscale-server against a stub upscaler binary and cmd_upscale.
+import socket as _socket
+upscale_server_bin = Path(os.environ["ENGINE_ROOT"]) / "images" / "upscale" / "upscale-server"
+check("images/upscale/upscale-server exists and is executable", upscale_server_bin.is_file() and os.access(upscale_server_bin, os.X_OK))
+with tempfile.TemporaryDirectory() as udir:
+  ud = Path(udir)
+  models_dir = ud / "models"
+  models_dir.mkdir()
+  (models_dir / "4xNomos8kSC.param").write_text("7767517\n")
+  (models_dir / "4xNomos8kSC.bin").write_bytes(b"\x00\x01\x02")
+  key_file = ud / "key"
+  key_file.write_text("upscale-test-secret-key\n")
+  key_file.chmod(0o600)
+  stub = ud / "stub-upscaler"
+  # Copy input PNG to output path (simulates realesrgan-ncnn-vulkan -i IN -o OUT).
+  stub.write_text(
+    "#!/bin/sh\n"
+    "IN=''; OUT=''\n"
+    "while [ $# -gt 0 ]; do\n"
+    "  case \"$1\" in\n"
+    "    -i) IN=\"$2\"; shift 2 ;;\n"
+    "    -o) OUT=\"$2\"; shift 2 ;;\n"
+    "    *) shift ;;\n"
+    "  esac\n"
+    "done\n"
+    "cp \"$IN\" \"$OUT\"\n"
+  )
+  stub.chmod(0o700)
+  with _socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    uport = sock.getsockname()[1]
+  proc = subprocess.Popen(
+    [sys.executable, str(upscale_server_bin), "--host", "127.0.0.1", "--port", str(uport),
+     "--models", str(models_dir), "--api-key-file", str(key_file),
+     "--alias", "nomos8k-sc-4x", "--tile-size", "64", "--binary", str(stub)],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+  )
+  try:
+    ready = False
+    for _ in range(50):
+      hc = subprocess.run(
+        [sys.executable, str(upscale_server_bin), "--health-check",
+         f"http://127.0.0.1:{uport}/health", "--api-key-file", str(key_file)],
+        capture_output=True,
+      )
+      if hc.returncode == 0:
+        ready = True
+        break
+      time.sleep(0.1)
+    check("upscale-server passes --health-check with key", ready)
+    with patch.object(a, "port_for", return_value=uport):
+      a.post_start_checks("nomos8k-sc-4x", "upscale-test-secret-key", runtime=upscale_rt)
+    check("post_start_checks accepts api=upscale with valid key and upscaler part", True)
+
+    # Minimal valid 1x1 PNG bytes.
+    import struct as _struct, zlib as _zlib
+    def _png_chunk(tag, payload):
+      return _struct.pack(">I", len(payload)) + tag + payload + _struct.pack(">I", _zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    tiny_png = (
+      b"\x89PNG\r\n\x1a\n"
+      + _png_chunk(b"IHDR", _struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+      + _png_chunk(b"IDAT", _zlib.compress(b"\x00\xff\x00\x00"))
+      + _png_chunk(b"IEND", b"")
+    )
+    in_png = ud / "sample.png"
+    out_png = ud / "sample_out.png"
+    in_png.write_bytes(tiny_png)
+
+    # Test resolve_endpoint & HTTP POST /v1/images/upscale against upscale-server.
+    local_igpu_manifest = {"recipe": upscale_rec, "gpu": {"vendor": "amd", "unified": True}}
+    local_dgpu_manifest = {"recipe": upscale_rec, "gpu": {"vendor": "nvidia", "unified": False}}
+    remote_net = {
+      "hosts": {"gpu5090": {"dns": "gpu5090.ts.net"}},
+      "models": {
+        "gpu5090/nomos8k-sc-4x": {
+          "recipe": "nomos8k-sc-4x", "host": "gpu5090", "dns": "gpu5090.ts.net",
+          "kind": "upscale", "paired": True, "unit": "active", "offline": "",
+          "endpoint": f"http://127.0.0.1:{uport}/v1", "ram_total_gib": 128,
+        },
+      },
+    }
+    remote_cfg = {"gpu5090": {"host": "gpu5090", "dns": "gpu5090.ts.net"}}
+    with patch.object(a, "known_models", return_value=["nomos8k-sc-4x"]), \
+         patch.object(a, "load_model", return_value=local_igpu_manifest), \
+         patch.object(a, "unit_active", return_value=True), \
+         patch.object(a, "port_for", return_value=uport), \
+         patch.object(a, "ensure_key", return_value="upscale-test-secret-key"), \
+         patch.object(a, "key_path", return_value=str(key_file)), \
+         patch.object(a, "load_remotes", return_value=remote_cfg), \
+         patch.object(a, "load_network", return_value=remote_net), \
+         patch.object(a, "remote_key_path", return_value=str(key_file)):
+      chosen_auto = a.resolve_endpoint("upscale")
+      check("resolve_endpoint prefers paired remote firepower over local iGPU",
+            chosen_auto["label"] == "gpu5090/nomos8k-sc-4x" and chosen_auto["key_file"] == str(key_file))
+      chosen_local = a.resolve_endpoint("upscale", local_only=True)
+      check("resolve_endpoint --local selects local upscaler",
+            chosen_local["label"] == "nomos8k-sc-4x")
+      chosen_host = a.resolve_endpoint("upscale", host="gpu5090")
+      check("resolve_endpoint --host selects named paired host",
+            chosen_host["label"] == "gpu5090/nomos8k-sc-4x")
+      buf = io.StringIO()
+      with patch.object(sys, "stdout", buf):
+        rc = a.cmd_resolve(["upscale"])
+      resolved_json = json.loads(buf.getvalue())
+      check("cmd_resolve outputs endpoint and key_file without leaking secret key",
+            rc == 0 and resolved_json["label"] == "gpu5090/nomos8k-sc-4x"
+            and resolved_json["key_file"] == str(key_file)
+            and "upscale-test-secret-key" not in buf.getvalue())
+      req = a.urllib.request.Request(
+        f"{resolved_json['endpoint']}/images/upscale?format=png",
+        data=tiny_png,
+        headers={"Content-Type": "image/png", "Authorization": f"Bearer {Path(resolved_json['key_file']).read_text().strip()}"},
+        method="POST",
+      )
+      with a.urllib.request.urlopen(req, timeout=10) as resp:
+        upscaled = resp.read()
+      check("upscale-server POST /v1/images/upscale returns valid PNG with key",
+            resp.status == 200 and upscaled.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    with patch.object(a, "known_models", return_value=["nomos8k-sc-4x"]), \
+         patch.object(a, "load_model", return_value=local_dgpu_manifest), \
+         patch.object(a, "unit_active", return_value=True), \
+         patch.object(a, "port_for", return_value=uport), \
+         patch.object(a, "ensure_key", return_value="upscale-test-secret-key"), \
+         patch.object(a, "key_path", return_value=str(key_file)), \
+         patch.object(a, "load_remotes", return_value=remote_cfg), \
+         patch.object(a, "load_network", return_value=remote_net), \
+         patch.object(a, "remote_key_path", return_value=str(key_file)):
+      chosen_dgpu = a.resolve_endpoint("upscale")
+      check("resolve_endpoint keeps local discrete GPU over remote",
+            chosen_dgpu["label"] == "nomos8k-sc-4x")
+
+    with patch.object(a, "known_models", return_value=[]), \
+         patch.object(a, "load_remotes", return_value={}):
+      raises("resolve_endpoint explains local and tailnet setup when none available",
+             lambda: a.resolve_endpoint("upscale"), "omarchy models use best upscale")
+  finally:
+    proc.terminate()
+    proc.wait(timeout=5)
 PY
 python3 -m unittest discover -s "$ROOT/tests" -p "test_mirror_*.py" -v

@@ -104,12 +104,12 @@ STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora",
 # the same name: the model, and a draft for speculative decoding (text) or the text encoder and
 # VAE a diffusion model needs beside it (image).
 ROLES = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora")
-# What a recipe serves: text (chat completions, for the agents), images, video, music or voice.
-# Agents, overlays, the default model and tailnet sharing only ever see text models.
-KINDS = ("text", "image", "video", "music", "voice")
+# What a recipe serves: text (chat completions, for the agents), images, video, music, voice or upscale.
+# Agents, overlays and the default model only ever see text models.
+KINDS = ("text", "image", "video", "music", "voice", "upscale")
 # Where best.toml lists each kind's recommendations, in order of preference: the agents' text
-# models, and the models that make pictures, clips, music and speech beside them.
-BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice"}
+# models, and the models that make pictures, clips, music, speech and upscales beside them.
+BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice", "upscale": "upscalers"}
 BEST_USES = {**BEST_FIELDS, "voice-brain": "voice_brains"}
 VOICE_LANGUAGE_RE = re.compile(r"[a-z]{2,3}(?:-[A-Z]{2})?")
 # FLEURS parquet configuration, test row count, and LFS SHA-256 at the pinned revision.
@@ -165,8 +165,8 @@ VOICE_FLEURS_TEST = {
 VOICE_FLEURS_REVISION = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
 # How the engine checks a server it just started answers only with the key: an OpenAI-compatible
 # /v1/models that lists the recipe id, stable-diffusion.cpp's model status reporting ready, or
-# acestep.cpp's / sa3-server's / voice-server's list of the models it found.
-APIS = ("openai", "sdcpp", "acestep", "sa3", "voice", "voice-recognition")
+# acestep.cpp's / sa3-server's / voice-server's / upscale-server's list of the models it found.
+APIS = ("openai", "sdcpp", "acestep", "sa3", "voice", "voice-recognition", "upscale")
 GFX_FAMILIES = {"gfx1151": "amd-strix-halo", "gfx1150": "amd-strix-point"}
 # Linux UAPI constants from <drm/amdgpu_drm.h> for DRM_IOCTL_AMDGPU_INFO / AMDGPU_INFO_DEV_INFO.
 # DRM_IOCTL_AMDGPU_INFO = _IOW('d', 0x45, struct drm_amdgpu_info [32 bytes]) per asm-generic/ioctl.h
@@ -3457,6 +3457,7 @@ PROPS_PARTS = {
   "sa3": ("dit", "decoder", "text_encoder", "tokenizer"),
   "voice": ("stt", "tts", "vad", "turn"),
   "voice-recognition": ("stt", "vad", "turn"),
+  "upscale": ("upscaler",),
 }
 STATUS_PATHS = {"sdcpp": "/sdcpp/v1/models/status", **dict.fromkeys(PROPS_PARTS, "/props")}
 
@@ -3497,6 +3498,8 @@ def post_start_checks(rid, key, runtime=None):
     if missing:
       if api in ("voice", "voice-recognition"):
         raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model for voice")
+      if api == "upscale":
+        raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model for upscaling")
       raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model to make music with")
     if api == "voice-recognition":
       if found.get("tts") or parsed.get("tts_languages") != []:
@@ -8144,6 +8147,160 @@ def cmd_dismiss(argv):
   return 0
 
 
+def _remote_kind_candidates(kind, host_filter=None, recipe_filter=None):
+  """Paired, online, active remote models of `kind` from network.json."""
+  remotes = load_remotes()
+  if not remotes:
+    return []
+  network = load_network()
+  if not network.get("models"):
+    try:
+      network = write_network()
+    except Exception:
+      network = {"models": {}}
+  found = []
+  for model in network.get("models", {}).values():
+    if not isinstance(model, dict) or model.get("kind") != kind:
+      continue
+    host = model.get("host", "")
+    rid = model.get("recipe", "")
+    if host_filter and host != host_filter:
+      continue
+    if recipe_filter and rid != recipe_filter:
+      continue
+    remote = remotes.get(host)
+    if not remote or not model.get("paired") or model.get("dns") != remote.get("dns"):
+      continue
+    if not connected(remote, rid):
+      continue
+    if model.get("offline") or model.get("unit") != "active":
+      continue
+    keyless = bool(remote.get("keyless"))
+    kpath = "" if keyless else remote_key_path(host)
+    if not keyless and not (_read(kpath) or ""):
+      continue
+    found.append({
+      "label": f"{host}/{rid}",
+      "kind": kind,
+      "endpoint": model["endpoint"],
+      "key_file": kpath,
+      "keyless": keyless,
+      "remote": True,
+      "ram_total_gib": model.get("ram_total_gib") or 0,
+    })
+  found.sort(key=lambda item: (-item["ram_total_gib"], item["label"]))
+  return found
+
+
+def _local_kind_candidates(kind, recipe_filter=None):
+  """Installed local models of `kind`, returning (active, inactive) lists."""
+  active, inactive = [], []
+  for rid in known_models():
+    manifest = load_model(rid)
+    if not manifest or manifest_kind(manifest) != kind:
+      continue
+    if recipe_filter and rid != recipe_filter:
+      continue
+    gpu = manifest.get("gpu") or {}
+    is_active = unit_active(rid)
+    entry = {
+      "label": rid,
+      "kind": kind,
+      "endpoint": endpoint(rid),
+      "key_file": key_path() if is_active else "",
+      "keyless": False,
+      "remote": False,
+      "discrete": discrete_gpu(gpu),
+    }
+    if is_active:
+      ensure_key()
+      active.append(entry)
+    else:
+      inactive.append(entry)
+  return active, inactive
+
+
+def resolve_endpoint(kind, model=None, host=None, local_only=False):
+  """Choose an active local or paired tailnet endpoint for `kind`.
+
+  When both a local integrated GPU model and a paired remote model are active,
+  prefer the remote machine's firepower unless --local or --model is given.
+  """
+  if kind not in KINDS:
+    raise LocalError(f"Unknown model kind: {kind} (expected one of {', '.join(KINDS)})")
+  if model and host:
+    raise LocalError("Use either --model or --host, not both")
+  if model and local_only and "/" in model:
+    raise LocalError("--local cannot be combined with a remote host/recipe model")
+  if host and local_only:
+    raise LocalError("Use either --host or --local, not both")
+
+  if model:
+    if "/" in model:
+      target_host, target_rid = split_remote_id(model)
+      matches = _remote_kind_candidates(kind, host_filter=target_host, recipe_filter=target_rid)
+      if not matches:
+        raise LocalError(f"{model} is not an active paired {kind} model. Check: omarchy models network")
+      return matches[0]
+    if not ID_RE.match(model):
+      raise LocalError(f"Invalid recipe id: {model}")
+    active, inactive = _local_kind_candidates(kind, recipe_filter=model)
+    if active:
+      return active[0]
+    if inactive:
+      raise LocalError(f"{model} is stopped. Start it with: omarchy models start {model}")
+    raise LocalError(f"{model} is not an installed {kind} model. Set one up with: omarchy models use {model}")
+
+  if host:
+    if not HOST_RE.match(host):
+      raise LocalError(f"Invalid host name: {host}")
+    matches = _remote_kind_candidates(kind, host_filter=host)
+    if not matches:
+      raise LocalError(f"No active paired {kind} model on {host}. Check: omarchy models network")
+    return matches[0]
+
+  local_active, local_inactive = _local_kind_candidates(kind)
+  remote_active = [] if local_only else _remote_kind_candidates(kind)
+
+  if local_active and remote_active:
+    if any(item["discrete"] for item in local_active):
+      return next(item for item in local_active if item["discrete"])
+    return remote_active[0]
+  if local_active:
+    return local_active[0]
+  if remote_active:
+    return remote_active[0]
+  if local_inactive:
+    rid = local_inactive[0]["label"]
+    raise LocalError(f"{kind.capitalize()} model {rid} is stopped. Start it with: omarchy models start {rid}")
+  raise LocalError(
+    f"No {kind} model is running locally or paired on your tailnet. "
+    f"Run: omarchy models use best {kind}  (or: omarchy models pair <host>)"
+  )
+
+
+def cmd_resolve(argv):
+  parser = argparse.ArgumentParser(
+    prog="omarchy-local-ai resolve",
+    description="Resolve an active local or paired tailnet endpoint for a model kind as JSON",
+  )
+  parser.add_argument("kind", choices=KINDS)
+  parser.add_argument("--model", help="Target local <recipe> or paired <host>/<recipe>")
+  parser.add_argument("--host", help="Target an active paired model on <host>")
+  parser.add_argument("--local", action="store_true", help="Use a local model only")
+  args = parser.parse_args(argv)
+  target = resolve_endpoint(args.kind, model=args.model, host=args.host, local_only=args.local)
+  print(json.dumps({
+    "label": target["label"],
+    "kind": target["kind"],
+    "endpoint": target["endpoint"],
+    "key_file": target["key_file"],
+    "keyless": target["keyless"],
+    "remote": target["remote"],
+  }))
+  return 0
+
+
 COMMANDS = {
   "use": cmd_use,
   "list": cmd_list,
@@ -8158,7 +8315,7 @@ COMMANDS = {
   "pair": cmd_pair,
   "forget": cmd_forget,
   "logs": cmd_logs,
-  # Plumbing for the panel, omarchy agent, omarchy update and catalog
+  # Plumbing for the panel, omarchy agent, omarchy media, omarchy update and catalog
   # maintainers; they run but aren't listed.
   "profile": cmd_profile,
   "memory": cmd_memory,
@@ -8168,6 +8325,7 @@ COMMANDS = {
   "lock": cmd_lock,
   "mirror-check": cmd_mirror_check,
   "overlay": cmd_overlay,
+  "resolve": cmd_resolve,
   "link": cmd_link,
   "link-worker": cmd_link_worker,
   "share-proxy": cmd_share_proxy,

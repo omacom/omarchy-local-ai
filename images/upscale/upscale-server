@@ -1,0 +1,457 @@
+#!/usr/bin/python3
+"""Authenticated local image upscaling server for omarchy-local-ai.
+
+Wraps realesrgan-ncnn-vulkan (4xNomos8kSC or any NCNN .param/.bin model in the
+read-only --models directory) behind constant-time Bearer auth from
+UPSCALE_API_KEY or --api-key-file.
+
+Routes:
+  GET  /health             -> {"status": "ok"}
+  GET  /props              -> discovered upscaler model, alias, scale, tile_size
+  GET  /v1/models          -> OpenAI-compatible model listing
+  POST /v1/images/upscale  -> raw image or multipart upload -> PNG/WebP/JPEG
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+
+
+def _run_health_check(argv: list[str]) -> int:
+  """Probe /health using UPSCALE_API_KEY or --api-key-file without leaking it in argv."""
+  import http.client
+  import urllib.parse
+
+  url = "http://127.0.0.1:8087/health"
+  key_file = ""
+  i = 0
+  while i < len(argv):
+    arg = argv[i]
+    if arg == "--api-key-file" and i + 1 < len(argv):
+      key_file = argv[i + 1]
+      i += 2
+    elif not arg.startswith("-"):
+      url = arg
+      i += 1
+    else:
+      return 2
+  try:
+    key = Path(key_file).read_text(encoding="utf-8").strip() if key_file else os.environ.get("UPSCALE_API_KEY", "").strip()
+  except OSError:
+    return 1
+  if not key:
+    return 1
+  parsed = urllib.parse.urlsplit(url)
+  host = parsed.hostname or "127.0.0.1"
+  port = parsed.port or 8087
+  path = parsed.path or "/health"
+  if parsed.query:
+    path = f"{path}?{parsed.query}"
+  conn = http.client.HTTPConnection(host, port, timeout=5)
+  try:
+    conn.request("GET", path, headers={"Authorization": f"Bearer {key}"})
+    resp = conn.getresponse()
+    resp.read()
+    return 0 if resp.status == 200 else 1
+  except OSError:
+    return 1
+  finally:
+    conn.close()
+
+
+if __name__ == "__main__" and len(sys.argv) >= 2 and sys.argv[1] == "--health-check":
+  sys.exit(_run_health_check(sys.argv[2:]))
+
+import argparse
+from email.parser import BytesParser
+from email.policy import default as email_policy
+import hmac
+import http.server
+import json
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+
+MAX_IMAGE_BYTES = 64 << 20
+MAX_INPUT_EDGE = 8192
+MAX_OUTPUT_EDGE = 16384
+HEADER_TIMEOUT_SECONDS = 10
+REQUEST_TIMEOUT_SECONDS = 600
+VALID_SCALES = (2, 3, 4)
+FORMAT_MIME = {
+  "png": "image/png",
+  "webp": "image/webp",
+  "jpg": "image/jpeg",
+  "jpeg": "image/jpeg",
+}
+
+
+def discover_model(models_dir: str) -> tuple[str, str]:
+  """Return (model_dir, model_name) for the first .param/.bin pair in models_dir."""
+  root = Path(models_dir)
+  if not root.is_dir():
+    return "", ""
+  for param in sorted(root.rglob("*.param")):
+    if len(param.relative_to(root).parts) > 3:
+      continue
+    if param.with_suffix(".bin").is_file():
+      return str(param.parent), param.stem
+  return "", ""
+
+
+def sniff_ext(data: bytes) -> str:
+  if data.startswith(b"\x89PNG\r\n\x1a\n"):
+    return "png"
+  if data.startswith(b"\xff\xd8\xff"):
+    return "jpg"
+  if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+    return "webp"
+  return ""
+
+
+def parse_multipart(content_type: str, body: bytes) -> tuple[bytes, dict[str, str]]:
+  """Extract image bytes and text fields from a multipart/form-data payload."""
+  header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+  msg = BytesParser(policy=email_policy).parsebytes(header + body)
+  if not msg.is_multipart():
+    return b"", {}
+  image_bytes = b""
+  fields: dict[str, str] = {}
+  for part in msg.iter_parts():
+    name = part.get_param("name", header="content-disposition")
+    if not name:
+      continue
+    payload = part.get_payload(decode=True) or b""
+    if name in ("image", "file") and not image_bytes:
+      image_bytes = payload
+    else:
+      fields[name] = payload.decode("utf-8", errors="replace").strip()
+  return image_bytes, fields
+
+
+def _int_param(params: dict[str, str], name: str, lo: int, hi: int, default: int | None = None) -> int | None:
+  raw = params.get(name, "")
+  if not raw:
+    return default
+  try:
+    val = int(raw)
+  except ValueError as err:
+    raise ValueError(f"{name} must be an integer") from err
+  if val < lo or val > hi:
+    raise ValueError(f"{name} must be between {lo} and {hi}")
+  return val
+
+
+def _magick_cmd() -> list[str]:
+  if shutil.which("magick"):
+    return ["magick"]
+  if shutil.which("convert"):
+    return ["convert"]
+  return []
+
+
+def _identify_dims(path: str) -> tuple[int, int]:
+  if shutil.which("magick"):
+    cmd = ["magick", "identify", "-ping", "-format", "%w %h\n", "--", path]
+  elif shutil.which("identify"):
+    cmd = ["identify", "-ping", "-format", "%w %h\n", "--", path]
+  else:
+    return 0, 0
+  res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+  if res.returncode != 0:
+    return 0, 0
+  lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+  if len(lines) != 1:
+    return 0, 0
+  parts = lines[0].split()
+  if len(parts) != 2:
+    return 0, 0
+  try:
+    return int(parts[0]), int(parts[1])
+  except ValueError:
+    return 0, 0
+
+
+class UpscaleEngine:
+  def __init__(self, binary: str, model_dir: str, model_name: str, alias: str,
+               default_scale: int, tile_size: int, gpu_id: str | None):
+    self.binary = binary
+    self.model_dir = model_dir
+    self.model_name = model_name
+    self.alias = alias or model_name
+    self.default_scale = default_scale
+    self.tile_size = tile_size
+    self.gpu_id = gpu_id
+    self._lock = threading.Lock()
+
+  def props(self) -> dict:
+    return {
+      "models": {"upscaler": self.model_name} if self.model_name else {},
+      "alias": self.alias,
+      "scale": self.default_scale,
+      "tile_size": self.tile_size,
+    }
+
+  def upscale(self, data: bytes, params: dict[str, str]) -> tuple[bytes, str, int, int, float]:
+    ext = sniff_ext(data)
+    if not ext:
+      raise ValueError("Unsupported image format; expected PNG, JPEG, or WebP")
+    scale = _int_param(params, "scale", 2, 4, self.default_scale)
+    if scale not in VALID_SCALES:
+      raise ValueError(f"scale must be one of {VALID_SCALES}")
+    tile = _int_param(params, "tile", 0, 1024, self.tile_size)
+    if tile not in (0,) and tile < 32:
+      raise ValueError("tile must be 0 (auto) or between 32 and 1024")
+    width = _int_param(params, "width", 1, MAX_OUTPUT_EDGE)
+    height = _int_param(params, "height", 1, MAX_OUTPUT_EDGE)
+    max_edge = _int_param(params, "max_edge", 1, MAX_OUTPUT_EDGE)
+    if max_edge is not None and (width is not None or height is not None):
+      raise ValueError("max_edge cannot be combined with width or height")
+    fmt = (params.get("format") or "png").lower()
+    if fmt not in FORMAT_MIME:
+      raise ValueError("format must be png, webp, or jpg")
+    if fmt == "jpeg":
+      fmt = "jpg"
+    quality = _int_param(params, "quality", 1, 100, 93)
+
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="upscale-", dir="/tmp") as tmpdir:
+      in_path = os.path.join(tmpdir, f"in.{ext}")
+      with open(in_path, "wb") as fp:
+        fp.write(data)
+      in_w, in_h = _identify_dims(in_path)
+      if in_w > MAX_INPUT_EDGE or in_h > MAX_INPUT_EDGE:
+        raise ValueError(f"Input image {in_w}x{in_h} exceeds {MAX_INPUT_EDGE}px limit")
+
+      # realesrgan-ncnn-vulkan decodes PNG/JPG/WebP directly; convert WebP to PNG when ImageMagick is present
+      # to avoid edge-case WebP decoder issues in older ncnn builds.
+      magick = _magick_cmd()
+      upscale_in = in_path
+      if ext == "webp" and magick:
+        upscale_in = os.path.join(tmpdir, "in_conv.png")
+        subprocess.run([*magick, in_path, "-auto-orient", f"PNG24:{upscale_in}"], check=True, capture_output=True, timeout=60)
+
+      raw_out = os.path.join(tmpdir, "out_raw.png")
+      cmd = [
+        self.binary,
+        "-i", upscale_in,
+        "-o", raw_out,
+        "-n", self.model_name,
+        "-m", self.model_dir,
+        "-s", str(scale),
+        "-t", str(tile),
+        "-f", "png",
+      ]
+      if self.gpu_id is not None:
+        cmd += ["-g", self.gpu_id]
+
+      with self._lock:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS)
+      if res.returncode != 0 or not os.path.isfile(raw_out):
+        detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip().splitlines()[-1]
+        raise RuntimeError(f"upscaler failed: {detail[:240]}")
+
+      # Optional linear-RGB Lanczos3 resize & output format encoding.
+      need_resize = width is not None or height is not None or max_edge is not None
+      stage_png = raw_out
+      if need_resize:
+        if not magick:
+          raise RuntimeError("ImageMagick is required for resizing")
+        if max_edge is not None:
+          geom = f"{max_edge}x{max_edge}>"
+        elif width is not None and height is not None:
+          geom = f"{width}x{height}!"
+        elif width is not None:
+          geom = f"{width}x"
+        else:
+          geom = f"x{height}"
+        stage_png = os.path.join(tmpdir, "out_resized.png")
+        subprocess.run(
+          [*magick, raw_out, "-auto-orient", "-colorspace", "RGB", "-filter", "Lanczos",
+           "-resize", geom, "-colorspace", "sRGB", f"PNG24:{stage_png}"],
+          check=True, capture_output=True, timeout=120,
+        )
+
+      final_path = stage_png
+      if fmt == "webp":
+        final_path = os.path.join(tmpdir, "out.webp")
+        if shutil.which("cwebp"):
+          subprocess.run(
+            ["cwebp", "-quiet", "-q", str(quality), "-m", "6", "-sharp_yuv", "-o", final_path, "--", stage_png],
+            check=True, capture_output=True, timeout=120,
+          )
+        elif magick:
+          subprocess.run(
+            [*magick, stage_png, "-define", "webp:method=6", "-define", "webp:use-sharp-yuv=true",
+             "-quality", str(quality), final_path],
+            check=True, capture_output=True, timeout=120,
+          )
+        else:
+          raise RuntimeError("cwebp or ImageMagick is required for WebP output")
+      elif fmt == "jpg":
+        if not magick:
+          raise RuntimeError("ImageMagick is required for JPEG output")
+        final_path = os.path.join(tmpdir, "out.jpg")
+        subprocess.run(
+          [*magick, stage_png, "-quality", str(quality), "-sampling-factor", "4:2:0", "-interlace", "Plane", final_path],
+          check=True, capture_output=True, timeout=120,
+        )
+
+      out_w, out_h = _identify_dims(final_path)
+      out_bytes = Path(final_path).read_bytes()
+      return out_bytes, FORMAT_MIME[fmt], out_w, out_h, time.monotonic() - t0
+
+
+class UpscaleHTTPServer(http.server.ThreadingHTTPServer):
+  daemon_threads = True
+  allow_reuse_address = True
+
+
+def make_handler(engine: UpscaleEngine, api_key: str):
+  expected_auth = f"Bearer {api_key}".encode("utf-8")
+
+  class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = HEADER_TIMEOUT_SECONDS
+
+    def log_message(self, fmt: str, *args) -> None:
+      sys.stderr.write(f"[upscale-server] {self.address_string()} - {fmt % args}\n")
+
+    def _authorized(self) -> bool:
+      provided = self.headers.get("Authorization", "").encode("utf-8")
+      return hmac.compare_digest(provided, expected_auth)
+
+    def _send_json(self, code: int, payload: dict) -> None:
+      body = json.dumps(payload).encode("utf-8")
+      self.send_response(code)
+      self.send_header("Content-Type", "application/json")
+      self.send_header("Content-Length", str(len(body)))
+      self.end_headers()
+      self.wfile.write(body)
+
+    def do_GET(self) -> None:
+      if not self._authorized():
+        self._send_json(401, {"error": "Unauthorized"})
+        return
+      path = urllib.parse.urlsplit(self.path).path
+      if path == "/health":
+        self._send_json(200, {"status": "ok"})
+      elif path == "/props":
+        self._send_json(200, engine.props())
+      elif path == "/v1/models":
+        self._send_json(200, {
+          "object": "list",
+          "data": [{"id": engine.alias, "object": "model"}] if engine.model_name else [],
+        })
+      else:
+        self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+      if not self._authorized():
+        self._send_json(401, {"error": "Unauthorized"})
+        return
+      self.request.settimeout(REQUEST_TIMEOUT_SECONDS)
+      parsed = urllib.parse.urlsplit(self.path)
+      if parsed.path != "/v1/images/upscale":
+        self._send_json(404, {"error": "Not found"})
+        return
+      try:
+        length = int(self.headers.get("Content-Length", "0"))
+      except ValueError:
+        self._send_json(400, {"error": "Invalid Content-Length"})
+        return
+      if length <= 0 or length > MAX_IMAGE_BYTES:
+        self._send_json(413 if length > MAX_IMAGE_BYTES else 400, {"error": f"Body must be 1..{MAX_IMAGE_BYTES} bytes"})
+        return
+      body = self.rfile.read(length)
+      params = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
+      ctype = self.headers.get("Content-Type", "")
+      if ctype.lower().startswith("multipart/form-data"):
+        image_bytes, form_fields = parse_multipart(ctype, body)
+        for k, v in form_fields.items():
+          params.setdefault(k, v)
+      else:
+        image_bytes = body
+
+      try:
+        out_bytes, mime, out_w, out_h, elapsed = engine.upscale(image_bytes, params)
+      except ValueError as err:
+        self._send_json(400, {"error": str(err)})
+        return
+      except Exception as err:
+        self._send_json(500, {"error": str(err)})
+        return
+
+      self.send_response(200)
+      self.send_header("Content-Type", mime)
+      self.send_header("Content-Length", str(len(out_bytes)))
+      self.send_header("X-Upscale-Model", engine.model_name)
+      self.send_header("X-Upscale-Seconds", f"{elapsed:.3f}")
+      if out_w and out_h:
+        self.send_header("X-Upscale-Width", str(out_w))
+        self.send_header("X-Upscale-Height", str(out_h))
+      self.end_headers()
+      self.wfile.write(out_bytes)
+
+  return Handler
+
+
+def main(argv: list[str] | None = None) -> int:
+  parser = argparse.ArgumentParser(prog="upscale-server", description="Authenticated image upscaling server for omarchy-local-ai")
+  parser.add_argument("--host", default="0.0.0.0")
+  parser.add_argument("--port", type=int, default=8087)
+  parser.add_argument("--models", required=True, help="Directory holding the NCNN .param and .bin model files")
+  parser.add_argument("--api-key-file", default="", help="Path to a 0600 file containing the Bearer API key")
+  parser.add_argument("--alias", default="", help="Served model alias (recipe ID)")
+  parser.add_argument("--scale", type=int, default=4, choices=VALID_SCALES)
+  parser.add_argument("--tile-size", type=int, default=0, help="Vulkan tile size (0=auto, 64 for iGPUs, 512 for discrete GPUs)")
+  parser.add_argument("--gpu-id", default=None, help="Optional Vulkan GPU index passed to realesrgan-ncnn-vulkan -g")
+  parser.add_argument("--binary", default=shutil.which("realesrgan-ncnn-vulkan") or "/usr/bin/realesrgan-ncnn-vulkan")
+  args = parser.parse_args(argv)
+
+  if args.api_key_file:
+    api_key = Path(args.api_key_file).read_text(encoding="utf-8").strip()
+  else:
+    api_key = os.environ.get("UPSCALE_API_KEY", "").strip()
+  if not api_key:
+    sys.stderr.write("error: API key required via --api-key-file or UPSCALE_API_KEY\n")
+    return 1
+
+  model_dir, model_name = discover_model(args.models)
+  if not model_name:
+    sys.stderr.write(f"error: no .param/.bin model pair found under {args.models}\n")
+    return 1
+
+  engine = UpscaleEngine(
+    binary=args.binary,
+    model_dir=model_dir,
+    model_name=model_name,
+    alias=args.alias or model_name,
+    default_scale=args.scale,
+    tile_size=args.tile_size,
+    gpu_id=args.gpu_id,
+  )
+  server = UpscaleHTTPServer((args.host, args.port), make_handler(engine, api_key))
+
+  def _stop(_signum, _frame):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+  signal.signal(signal.SIGTERM, _stop)
+  signal.signal(signal.SIGINT, _stop)
+
+  sys.stderr.write(f"[upscale-server] listening on {args.host}:{args.port} model={model_name} tile={args.tile_size}\n")
+  try:
+    server.serve_forever()
+  finally:
+    server.server_close()
+  return 0
+
+
+if __name__ == "__main__":
+  sys.exit(main())
