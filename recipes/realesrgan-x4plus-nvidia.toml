@@ -17,9 +17,10 @@ files = ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
 dest = "realesrgan-x4plus"
 model = "."
 
-# Measured on RTX 5090 Laptop: 5.9 GiB peak GPU memory, 2.53 s per 512->2048 4x upscale.
+# Measured on RTX 5090 Laptop: 5.9 GiB peak GPU memory, 2.53 s per 512->2048 4x upscale;
+# 4 GiB host RAM covers full 16384px RGBA output buffers, /tmp tmpfs, and ImageMagick resize.
 [[variant]]
-peak_ram_gib = 1
+peak_ram_gib = 4
 peak_gpu_gib = 6
 
 [server]
