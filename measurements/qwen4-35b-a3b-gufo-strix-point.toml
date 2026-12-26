@@ -1,0 +1,52 @@
+recipe = "qwen4-35b-a3b-gufo"
+measured_at = "2026-12-23"
+image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:e7156bbbac2f9f068e48b365d46ddc7a8aaa29f4337f0f2d4358290450f36f8f"
+ctx = 262144
+load_seconds = 12.0
+fileset = "af33de7d1f09e422"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-point"
+ram_class = 96
+system = "Framework Laptop 13 (AMD Ryzen AI 300 Series)"
+kernel = "7.3.10-1-omarchy"
+cpu = "AMD Ryzen AI 9 HX 370 w/ Radeon 890M"
+
+[memory]
+observed_at_load_gib = 39.0
+min_available_during_bench_gib = 38.4
+total_gib = 93.6
+
+[short]
+prompt_tokens = 52
+completion_tokens = 137
+ttft_s = 0.21
+prefill_tok_s = 253.6
+decode_tok_s = 42.4
+total_s = 3.41
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 31.82
+prefill_tok_s = 996.8
+decode_tok_s = 39.7
+total_s = 44.7
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 2.23
+prefill_tok_s = 1038.9
+decode_tok_s = 145.8
+total_s = 5.73
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "66d7eb473e4a26ce6331e7cf78a2551b439e341a"

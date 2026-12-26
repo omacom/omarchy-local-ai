@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:f173c5620863101976e130b70425ef21fd6ed200227a2e622170d81a12c67fa5"
+publisher = "Omacom (published by .github/workflows/images.yml as llamacpp-cuda:b13636-306 from images/llamacpp-cuda: ggml-org/llama.cpp at b13636 with no patches)"
+reviewer = "Claude Opus 5.6 for David Heinemeier Hansson"
+date = "2026-12-26"
+version = "llama.cpp 20ec61bb6296e42c27a8fb0e95baf6e7792897f0 (b13636, 268 commits after v1.2.0), CUDA 13.4.3 for the GB10 and N1x"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp-cuda/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/20ec61bb6296e42c27a8fb0e95baf6e7792897f0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT and its LICENSE at 20ec61bb hashes as above. The CUDA 13.4.3 redistributables and notices are covered by llamacpp-cuda-4698db9b2c3e.toml.",
+  "build: images/llamacpp-cuda/Containerfile differs from v1.1.1's, reviewed in the file named above, only in the llama.cpp commit and its build label. Publishing run 51610502760.",
+  "behavior: started with --offline and --no-webui on local files only, and the runtime reserves the download, tool, agent, MCP, RPC and web UI flags.",
+  "acceptance (2026-12-26): pulled by digest and run on a DGX Spark with the engine's arguments, mounts and internal network, with Qwen4 35B-A3B at 256K. /v1/models and /v1/chat/completions answered 401 without a key or with a wrong one and 200 with it. Writes to /usr fail, huggingface.co does not resolve, CapEff is 0, NoNewPrivs is 1, the key is in neither PID 1's arguments nor its environment, and the server exits 0 within a second of SIGTERM.",
+  "output (2026-12-26): Qwen4 and Inkling 2 Mini each got a sum, a sort to JSON, a word problem, a tool call, the colours in an image and a code hidden in a ~32K-token prompt right.",
+]

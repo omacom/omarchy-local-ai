@@ -1,0 +1,13 @@
+image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:011a4f3b88f28fb105e975bcbfccc3d845d7e180f2ede194fd3d235e2e903704"
+publisher = "Omacom (published by .github/workflows/images.yml as gufo:0.44.0-279 from images/gufo: Gufo 0.44.0 runtime closure from gufo-runtime with Caddy 2.11.9 in front)"
+reviewer = "Claude Code for David Heinemeier Hansson"
+date = "2026-12-23"
+version = "Gufo 0.44.0 (6162ae2), runtime closure extracted from ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:c8700c98daa1d75c2b3a719f08ef2a56f827a84e43d633d6c8288b3e6d9ea7d1 onto scratch; Caddy 2.11.9 (linux amd64 release, SHA-512 verified) and static busybox from alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63"
+source = "open (MIT), https://github.com/gufo-org/gufo; Caddy open (Apache-2.0), https://github.com/caddyserver/caddy; image recipe images/gufo in https://github.com/omacom/omarchy-local-ai"
+license_url = "https://raw.githubusercontent.com/gufo-org/gufo/6162ae2b8e6a1368fa421eddf60ecca300c2869d/LICENSE"
+license_sha256 = "dc53ee4f56ce33a1587e64df04b0d9ace8abd3e875e2b00f6f9f292405bf1001"
+checked = [
+  "license: MIT for Gufo's code (the LICENSE at 6162ae2 hashes as above, unchanged since 0.28.1)",
+  "build: built and published as 0.44.0-279 by .github/workflows/images.yml (run 51198948824) from images/gufo",
+  "acceptance (2026-12-24) on a 192 GB Strix Halo through ./omarchy-local-ai use, for DeepSeek V4.1 Flash 1214 with DSpark: read-only root and /models, CapEff 0, NoNewPrivs set, no name resolution from inside, 401 with no key and a wrong one and 200 with the key; read two images in one message in order, and made two parallel tool calls with thinking on",
+]

@@ -12,6 +12,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/qwen4-35b-a3b-basalt-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/qwen4-35b-a3b-basalt-cuda-x86-rtx5090.toml"
+
 # Basalt's own pack of Qwen's BF16 checkpoint: routed experts in NVFP4 for Blackwell's FP4 tensor cores, dense
 # projections in Q6_K, the n-gram table in Q8_0 (read from the file a few rows a token, not held in memory), the
 # vision tower, the MTP head, and RadixArk's DFlash 2 block drafter, which drafts 7 tokens a pass and is the default

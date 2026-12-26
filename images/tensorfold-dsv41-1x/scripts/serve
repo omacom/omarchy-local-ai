@@ -1,0 +1,5 @@
+#!/bin/bash
+# tensorfold-dsv41 with the recipe's engine settings, which the image's kernels were compiled for (engine.env).
+set -euo pipefail
+while IFS= read -r setting; do export "${setting?}"; done < /opt/omarchy/engine.env
+exec tensorfold-dsv41 serve "$@"

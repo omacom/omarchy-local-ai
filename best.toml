@@ -149,7 +149,7 @@ da = ["edda-supertonic-voice-gb10"]
 
 # Two DGX Sparks cabled through their ConnectX-7 ports: the pair's own class, tried before either Spark's own.
 # DeepSeek V4.1 Flash decodes nearly twice as fast as GLM-5.3 Flash, leads it in every coding category and holds 1M
-# tokens. GLM-5.3, which needs 15 GiB less on each Spark and writes code edits a little faster, stays on offer behind it.
+# tokens. GLM-5.3, which needs 15 GiB less on each Spark, stays on offer behind it.
 # Voice takes the single Spark's list.
 [[class]]
 gpu = "nvidia-gb10-pair"
@@ -206,6 +206,13 @@ gpu = "amd-strix-point"
 ram_class = 64
 videos = ["minimax-h3-sdcpp"]
 
+# With 96 GB, Qwen4 on Gufo decodes at 40 to 42 tok/s and reads prompts at 997, against Inkling's 21 and 275. Its
+# prompt cache takes the room a video model would need, so making video means stopping it first.
+[[class]]
+gpu = "amd-strix-point"
+ram_class = 96
+recipes = ["qwen4-35b-a3b-gufo", "inkling-2-mini-llamacpp"]
+
 # On an RX 9060 XT (16 GB VRAM, 16 GB RAM), every model sits in the card's own VRAM through the
 # same Vulkan images as the APUs: Inkling 2 Mini's IQ3_S build at 64K context with a q8_0 KV cache
 # (14.7 GiB peak, 69 tok/s short decode, 60 tok/s at 38.6K tokens), FLUX.2 Klein 4B (7.2 s an
@@ -217,6 +224,14 @@ vram_class = 16
 recipes = ["inkling-2-mini-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
+
+# On an RX 7900 XT (20 GB VRAM, 32 GB RAM, driving the desktop), Inkling 2 Mini's IQ3_S build sits in
+# the card's own VRAM at 160K context with a q8_0 KV cache (16.9 GiB peak, 114 tok/s short decode,
+# 1528 tok/s prefill and 94 tok/s decode at 38.6K tokens). Only text is measured here.
+[[class]]
+gpu = "amd-gfx1100"
+vram_class = 24
+recipes = ["inkling-2-mini-llamacpp"]
 
 # On an Arc B580 (12 GB VRAM), image and music models sit in the card's own VRAM through the same
 # Vulkan images: FLUX.2 Klein 4B (8.4 GiB, 9.2 s an image), Z-Image Turbo (9.9 GiB, 27.5 s) and
@@ -239,6 +254,17 @@ vram_class = 24
 recipes = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
 # Glimmer scored 91.4 on the voice track with a 1.13 s first clause, against Qwen4's 90.5 at 0.35 s and Inkling's 91.7
 # at 1.19 s, and it is the model already running for the agents.
+voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+videos = ["minimax-h3-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# The 32 GB desktop RTX 5090 takes the laptop card's picks, all but Glimmer measured on it as well: Glimmer peaked at
+# 18.0 GiB on the laptop at 262K.
+[[class]]
+gpu = "nvidia-rtx5090"
+vram_class = 32
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
 voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 videos = ["minimax-h3-sdcpp-cuda-x86"]
@@ -330,6 +356,14 @@ voice_brains = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
 # prompt at 106 tok/s (6 min to the first token), too slow to recommend.
 [[class]]
 gpu = "nvidia-rtx5060-ti"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# RTX 4080 SUPER with 32 GB of system RAM. FLUX.2 Klein took 1.91 s per image,
+# Z-Image Turbo with CPU offload 3.18 s, and ACE-Step 17.38 s for a 180 s song.
+[[class]]
+gpu = "nvidia-rtx4080-super"
 vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]

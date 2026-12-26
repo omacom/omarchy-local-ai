@@ -1,0 +1,151 @@
+# DeepSeek-V4.1-Flash-1214 on one DGX Spark: TensorFold's native Zig engine with MiaAI-Lab's One-DGX-Spark patches,
+# for omarchy-local-ai's tensorfold-dsv41-1x runtime.
+#
+# Built on NVIDIA's PyTorch container, which has the nvcc, Triton and PyTorch the recipe pins its kernels to, then
+# unpacked onto debian:trixie-slim with only what the server and /opt/omarchy/prepare need:
+# - tensorfold-dsv41 (the server) and tf-dsv41-engram-pack (prepare), both static but for libc.
+# - libtfgrammar for tool calls and structured output, and the libcublasLt.so.13 and libnccl.so.2 the engine dlopens.
+# - assets/: the recipe's Triton kernels compiled for sm_121, RoPE tables and Engram token map. They depend on the
+#   checkpoint's config and tokenizer (pinned below), the context and engine.env, and on neither weights nor a GPU.
+#   A build of the same pins gives the same bytes.
+# - engine.env: the recipe's own settings for one Spark, written by its scripts/config.sh, less the paths it writes to:
+#   the server runs on a read-only root.
+#
+#   podman build --format docker -t tensorfold-dsv41-1x images/tensorfold-dsv41-1x   (on an aarch64 machine)
+
+ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+# nvcr.io/nvidia/pytorch:26.07-py3 for arm64
+ARG PYTORCH=nvcr.io/nvidia/pytorch@sha256:7531d90bcbe0e43e1f7363029c7e145ce90eebeb494a7b4695fdba0329d7c3c3
+
+FROM ${DEBIAN} AS cuda
+ARG CUBLAS_DEB=libcublas-13-4_13.8.0.4-1_arm64.deb
+ARG CUBLAS_SHA256=f4ae349c93e30bee37e2a667f5c98336ccb3bfae27c90b6a4b1228b5141f44aa
+ARG NCCL_DEB=libnccl2_2.30.7-1+cuda13.3_arm64.deb
+ARG NCCL_SHA256=4b7d0e71ecacbdc9fa7a153dd7b7a03eba65b3a8f5e6b79e199faed4d27af3e1
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    cd /tmp && repo=https://developer.download.nvidia.com/compute/cuda/repos/debian13/sbsa && \
+    curl -fsSL --retry 3 -o cublas.deb "$repo/${CUBLAS_DEB}" && echo "${CUBLAS_SHA256}  cublas.deb" | sha256sum -c - && \
+    curl -fsSL --retry 3 -o nccl.deb "$repo/${NCCL_DEB}" && echo "${NCCL_SHA256}  nccl.deb" | sha256sum -c - && \
+    dpkg-deb -x cublas.deb cublas && dpkg-deb -x nccl.deb nccl && \
+    mkdir -p /opt/cuda/lib /opt/cuda/doc && \
+    cp -a cublas/usr/local/cuda-*/targets/*/lib/libcublasLt.so.13* nccl/usr/lib/*/libnccl.so.2* /opt/cuda/lib/ && \
+    cp cublas/usr/share/doc/libcublas-13-4/copyright /opt/cuda/doc/NVIDIA-CUDA-EULA-cuBLAS.txt && \
+    cp nccl/usr/share/doc/libnccl2/copyright /opt/cuda/doc/NCCL-LICENSE.txt && \
+    rm -rf /tmp/*
+
+FROM ${PYTORCH} AS build
+ARG ZIG_VERSION=0.17.0
+ARG ZIG_SHA256=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
+ARG ZIG_MIRRORS="https://zig.linus.dev/zig"
+RUN ok=0; \
+    for base in ${ZIG_MIRRORS} "https://ziglang.org/download/${ZIG_VERSION}"; do \
+      url="${base%/}/zig-aarch64-linux-${ZIG_VERSION}.tar.xz"; echo "zig: trying ${url}"; \
+      if curl --connect-timeout 20 --max-time 300 --retry 3 --retry-delay 5 -fsSL -o /tmp/zig.tar.xz "${url}" && \
+         echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c -; then ok=1; break; fi; \
+      rm -f /tmp/zig.tar.xz; \
+    done; \
+    [ "$ok" = 1 ] || { echo "zig ${ZIG_VERSION}: no source served the pinned sha256" >&2; exit 1; }; \
+    mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz
+RUN printf '%s\n' '#!/bin/bash' '# fetch <dir> <repo> <commit>: that commit alone' 'set -euo pipefail' \
+      'git init -q "$1"; cd "$1"; git remote add origin "$2"' \
+      'git fetch -q --depth 1 origin "$3"; git checkout -q --detach FETCH_HEAD; test "$(git rev-parse HEAD)" = "$3"' \
+      > /usr/local/bin/fetch && chmod +x /usr/local/bin/fetch
+
+# MiaAI-Lab's one-Spark recipe: the engine patches and settings.
+ARG RECIPE_REPO=https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark.git
+ARG RECIPE_REF=b08c3201e943558f85cfce5b90d933b53051b542
+RUN fetch /recipe "${RECIPE_REPO}" "${RECIPE_REF}"
+
+ARG TF_REPO=https://github.com/ashhart/TensorFold.git
+ARG TF_REF=83b5b7f186570f74066f31454b43f499d54a8628
+ARG XGRAMMAR_COMMIT=97787376faee5ed8466cfad57c99855e4ce2f6aa
+ARG SM=121
+# The GB10's CPU, so the build is the same on any aarch64 machine (zig build defaults to the one it runs on).
+ARG ZIG_CPU=cortex_x925
+# CUDA kernels compiled at a time: 12 fit the 32 GB of the machine that builds it. Use 4 with 16 GB.
+ARG JOBS=12
+RUN fetch /tensorfold "${TF_REPO}" "${TF_REF}" && cd /tensorfold && \
+    for p in /recipe/zig/patches-upstream/*.patch; do git apply --check "$p" && git apply "$p" || { echo "failed: $p" >&2; exit 1; }; done
+RUN cd /tensorfold && nvcc=/usr/local/cuda/bin/nvcc && \
+    $nvcc -fatbin -O3 -std=c++17 -gencode=arch=compute_${SM},code=sm_${SM} -o /tmp/tp_mailbox.fatbin zig/src/fabric/tp/mailbox.cu && \
+    /opt/zig/zig build dsv41-serve -Dnvcc=$nvcc -Ddsv41-nvcc=$nvcc -Dtp-fatbin=/tmp/tp_mailbox.fatbin -Dsm=${SM} \
+      -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS}
+# The asset tools only run in this build, so they're made for any aarch64 machine: it needn't have a Spark's CPU.
+RUN cd /tensorfold && \
+    /opt/zig/zig build dsv41-engram-pack -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
+    /opt/zig/zig build dsv41-assets -Dcpu=baseline -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
+    git clone -q --depth 1 --branch v0.2.8 --recurse-submodules --shallow-submodules https://github.com/mlc-ai/xgrammar /xgrammar && \
+    test "$(git -C /xgrammar rev-parse HEAD)" = "${XGRAMMAR_COMMIT}" && \
+    /opt/zig/zig build grammar -Dxgrammar=/xgrammar -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /grammar -j${JOBS} && \
+    mkdir -p /opt/tensorfold/bin /opt/tensorfold/lib /opt/tensorfold/share/doc/tensorfold && \
+    install -m 0755 /out/bin/tensorfold-dsv41 /out/bin/tf-dsv41-engram-pack /opt/tensorfold/bin/ && \
+    install -m 0755 /grammar/native/lib/libtfgrammar.so /opt/tensorfold/lib/ && \
+    strip --strip-debug /opt/tensorfold/bin/* /opt/tensorfold/lib/libtfgrammar.so && \
+    for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES; do \
+      if [ -e "$f" ]; then cp -a "$f" /opt/tensorfold/share/doc/tensorfold/ || exit 1; fi; done && \
+    cp /recipe/LICENSE /opt/tensorfold/share/doc/tensorfold/LICENSE-recipe && \
+    cp /recipe/NOTICE /opt/tensorfold/share/doc/tensorfold/NOTICE-recipe && \
+    cp /xgrammar/LICENSE /opt/tensorfold/share/doc/tensorfold/LICENSE-xgrammar && \
+    rm -rf /tensorfold /xgrammar /grammar /root/.cache/zig
+
+# The settings the kernels are enumerated under and the server runs with. Without a session store, calibration folder or
+# prepared weight cache, which the read-only root has no place for. With no disk store behind it, the RAM one keeps idle
+# conversations at TensorFold's default of 256 MiB (about 150K tokens) instead of the recipe's 32, so an agent and its
+# subagents don't evict each other.
+ARG CONTEXT=262144
+RUN env -i PATH="$PATH" HOME=/tmp TP=1 CONTEXT=${CONTEXT} POOL_TOKENS=${CONTEXT} VISION=0 DRAFTS=1 SESSION_RAM_MIB=256 MODEL_DIR=/model \
+      CACHE_ROOT=/tmp/cache STATE_DIR=/tmp/state bash -c \
+      'cd /recipe && source ./scripts/config.sh && dsv41_engine_env E && printf "%s\n" "${E[@]}" TF_TP_RANK=0 TF_TP_DEVICE=0' | \
+      grep -vE '^TF_DSV41_(PREPARED|PREPARED_WRITE|CALIB_DIR|SESSION_DISK|SESSION_DISK_GIB|SESSION_DISK_MIN)=' | \
+      sed -e 's#^TF_DSV41_ASSETS=.*#TF_DSV41_ASSETS=/opt/omarchy/assets#' -e 's#^TF_DSV41_ENGRAM_DIR=.*#TF_DSV41_ENGRAM_DIR=/prepared/engram#' \
+      > /tmp/engine.env && \
+    install -D -m 0644 /tmp/engine.env /opt/omarchy/engine.env && \
+    grep -qx "TF_DSV41_CONTEXT=${CONTEXT}" /opt/omarchy/engine.env && grep -qx TF_DSV41_IMAGES=0 /opt/omarchy/engine.env
+
+# What the recipe's scripts/generate_assets.sh makes, with the revisions its config.sh names and the folders it mounts
+# them at (/ref, /tools): the kernels' line tables keep those names and the files' times, hence the touch.
+ARG REF_TF_REV=c4646171139ee8a3c38103eaa1699dad226ec12b
+ARG REF_RECIPE_REPO=https://github.com/jayleaton/deepseek-v41-tensorfold-spark.git
+ARG REF_RECIPE_REV=c2ff5c723979b258dd40dbbc8177d19b2911ee45
+ARG REF_PATCHES_REV=391d677b300d9b53e64f4265a261c0b329ea58e0
+ARG MODEL_URL=https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark/resolve/79cfc0c795b7a4035e0ea4f74bc79d8fd47cb7a0
+RUN fetch /ref "${TF_REPO}" "${REF_TF_REV}" && fetch /ref-patches "${REF_RECIPE_REPO}" "${REF_PATCHES_REV}" && \
+    fetch /ref-tools "${REF_RECIPE_REPO}" "${REF_RECIPE_REV}" && \
+    mv /ref-tools/engine/zig/tools/zig /tools && cd /ref && \
+    for p in 0001-spark-stack-060 0002-deepseek-v41-family 0003-dsv41-literal-added-tokens; do \
+      git apply --whitespace=nowarn "/ref-patches/patches/$p.patch" || exit 1; done && \
+    mkdir -p /model && cd /model && curl -fsSL --retry 3 -O "${MODEL_URL}/config.json" -O "${MODEL_URL}/tokenizer.json" && \
+    echo "b3e174ea97aea467ddd08b78d45babd3c4a7135ac3c51e0b2e7d35a4cad1b4c9  config.json" | sha256sum -c - && \
+    echo "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b  tokenizer.json" | sha256sum -c - && \
+    find /ref /tools -exec touch -h -d @0 {} +
+RUN set -a && . /opt/omarchy/engine.env && set +a && \
+    export HOME=/tmp TRITON_CACHE_DIR=/tmp/triton-cache a=/opt/omarchy/assets t=/tools && mkdir -p $a/aot && \
+    /out/bin/tf-dsv41-token-map --tokenizer /model/tokenizer.json --config /model/config.json --output $a/engram-token-map.bin && \
+    PYTHONPATH=/ref/src python3 $t/dsv41_rope_tables.py --config /model/config.json --rows $((CONTEXT + 2048)) --out $a/rope.bin && \
+    python3 $t/triton_fill.py sigs --py /ref/src --out $a/sigs.json && \
+    /out/bin/tf-dsv41-assets aot-needs $a/sigs.json $a/needs-r0.json && \
+    python3 $t/triton_fill.py compile --py /ref/src --needs $a/needs-r0.json --options $t/dsv41_triton_options.json \
+      --arch ${SM} --have $a/aot --out $a/aot && \
+    test -s $a/aot/aot.json && cp /ref/LICENSE /opt/tensorfold/share/doc/tensorfold/LICENSE-kernels
+
+FROM ${DEBIAN}
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 libgomp1 libibverbs1 && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=cuda /opt/cuda/lib /opt/cuda/lib
+COPY --from=cuda /opt/cuda/doc /opt/tensorfold/share/doc/tensorfold
+COPY --from=build /opt/tensorfold /opt/tensorfold
+COPY --from=build /opt/omarchy /opt/omarchy
+COPY --chmod=755 scripts/prepare scripts/serve /opt/omarchy/
+ARG TF_REF=83b5b7f186570f74066f31454b43f499d54a8628
+ARG RECIPE_REF=b08c3201e943558f85cfce5b90d933b53051b542
+LABEL org.omarchy.tf.ref=${TF_REF} org.omarchy.tf.recipe=${RECIPE_REF} \
+      org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT AND BSD-3-Clause AND LicenseRef-NVIDIA-CUDA-EULA"
+ENV PATH=/opt/tensorfold/bin:/opt/omarchy:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LD_LIBRARY_PATH=/opt/tensorfold/lib:/opt/cuda/lib \
+    HOME=/tmp TENSORFOLD_NO_UPDATE_CHECK=1 HF_HUB_OFFLINE=1
+RUN ! ldd /opt/tensorfold/bin/* /opt/tensorfold/lib/*.so /opt/cuda/lib/*.so.* | grep 'not found' | grep -qv 'libcuda\.so\.1'
+WORKDIR /tmp

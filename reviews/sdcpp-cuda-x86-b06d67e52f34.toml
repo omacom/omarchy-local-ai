@@ -1,0 +1,16 @@
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:b06d67e52f34fd2223e24d7f26e6b35e24ceba0aa10d4c63f4ae4b2fc8bb54c7"
+publisher = "Omacom (images/sdcpp-cuda-x86, GitHub Actions run 51610502760, published as addada67-306)"
+reviewer = "Claude Opus 5.6 for David Heinemeier Hansson"
+date = "2026-12-26"
+version = "stable-diffusion.cpp addada676a2a1f23b49c69ad416185b72b74084d with the SIGINT/SIGTERM patch, CUDA 13.4.3 for 8.6, 8.9 and 12.0 with 12.0 PTX, FFmpeg 6.1.1-3ubuntu5"
+source = "open (MIT), https://github.com/leejet/stable-diffusion.cpp; image recipe images/sdcpp-cuda-x86/Containerfile"
+license_url = "https://raw.githubusercontent.com/leejet/stable-diffusion.cpp/addada676a2a1f23b49c69ad416185b72b74084d/LICENSE"
+license_sha256 = "b53fa08f515cb5a6fff7b9fd8fcd0961a4b80df29d74372d25e1f9171aa042ee"
+checked = [
+  "License: the MIT source license hashes as above inside the image. The image ships dependency notices under /usr/share/licenses/stable-diffusion.cpp, including the NVIDIA CUDA package terms, and the Ubuntu FFmpeg package's copyright under /usr/share/doc/ffmpeg/copyright.",
+  "Build: images/sdcpp-cuda-x86/Containerfile differs from the one last reviewed only in the stable-diffusion.cpp commit.",
+  "Isolation: read-only root and weights, no effective capabilities, no-new-privileges and no outbound HTTPS on the engine's internal Podman network.",
+  "Authentication: /v1/models, the status endpoint and /v1/images/generations returned 401 without the key or with a wrong one and 200 with it, and the key is in neither PID 1's arguments nor its environment.",
+  "Media: on an RTX 5090 Laptop, MiniMax H3 made 864x480 clips with VP9 video and Opus sound: 56 frames in 27 to 31 s, and 124 frames in 70 to 71 s with 22.2 GiB of GPU memory at the peak. FLUX.2 Klein and Z-Image Turbo made 1024x1024 images at the previous image's speed and memory. With the same prompt and seed, MiniMax's frames show the same scene and motion as the previous image's.",
+  "Lifecycle: the server exited 0 within a second of SIGTERM after generation.",
+]

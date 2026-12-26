@@ -1,0 +1,130 @@
+Read prepared weight images past the page cache, on four threads, as the engine's other loaders read theirs. One
+buffered reader gets 1.3 GB/s from a Spark's NVMe on ext4, and direct reads 11. Anything that goes wrong falls back to it.
+
+diff --git i/zig/src/families/deepseek_v41/prepared.zig w/zig/src/families/deepseek_v41/prepared.zig
+index 5c8bea35..f853fc84 100644
+--- i/zig/src/families/deepseek_v41/prepared.zig
++++ w/zig/src/families/deepseek_v41/prepared.zig
+@@ -284,6 +284,8 @@ fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bo
+         }
+         got.deinit(gpa);
+     }
++    var payloads: std.ArrayList(Payload) = .empty;
++    defer payloads.deinit(gpa);
+     var off: u64 = 16;
+     var first_payload: u64 = total;
+     var payload_end: u64 = 0;
+@@ -320,22 +322,107 @@ fn readInto(gpa: Allocator, io: Io, file: Io.File, b: *named.Builder, verify: bo
+         }
+         const data = try gpa.alignedAlloc(u8, .@"16", e.len);
+         errdefer gpa.free(data);
+-        if (try file.readPositionalAll(io, data, e.offset) != data.len) return error.Truncated;
+-        if (verify) {
+-            var sha: [32]u8 = undefined;
+-            std.crypto.hash.sha2.Sha256.hash(data, &sha, .{});
+-            if (!std.mem.eql(u8, &sha, &e.sha256)) return error.DigestMismatch;
+-        }
++        try payloads.append(gpa, .{ .data = data, .offset = e.offset, .sha256 = e.sha256 });
+         var n: named.Named = .{ .name = name, .kind = @fromBackingInt(@intCast(e.kind)), .shape = undefined, .rank = e.rank, .bytes = data };
+         for (&n.shape, e.shape) |*d, s| d.* = @intCast(s);
+         bytes = std.math.add(u64, bytes, e.len) catch return error.BadEntry;
+         try got.append(gpa, n);
+     }
++    try readPayloads(gpa, io, file, payloads.items);
++    if (verify) for (payloads.items) |p| {
++        var sha: [32]u8 = undefined;
++        std.crypto.hash.sha2.Sha256.hash(p.data, &sha, .{});
++        if (!std.mem.eql(u8, &sha, &p.sha256)) return error.DigestMismatch;
++    };
+     try b.out.appendSlice(b.gpa, got.items);
+     got.deinit(gpa);
+     return bytes;
+ }
+ 
++const Payload = struct { data: []u8, offset: u64, sha256: [32]u8 };
++
++/// Every payload's bytes: past the page cache on a few threads, or through it where that isn't possible.
++fn readPayloads(gpa: Allocator, io: Io, file: Io.File, payloads: []const Payload) !void {
++    if (@import("builtin").os.tag == .linux and direct_io.enabled()) {
++        if (readDirect(gpa, file, payloads)) |_| return else |e| {
++            if (!quiet) std.log.warn("dsv41 prepared: direct read failed ({t}); reading through the page cache", .{e});
++        }
++    }
++    for (payloads) |p| if (try file.readPositionalAll(io, p.data, p.offset) != p.data.len) return error.Truncated;
++}
++
++const direct_io = @import("core").direct_io;
++
++const DirectRead = struct {
++    const readers = 4;
++    const Piece = struct { dst: []u8, offset: u64 };
++    path: [:0]const u8,
++    pieces: []const Piece,
++    next: std.atomic.Value(usize) = .init(0),
++    failed: std.atomic.Value(bool) = .init(false),
++
++    fn run(r: *DirectRead) void {
++        r.work() catch r.failed.store(true, .release);
++    }
++
++    fn work(r: *DirectRead) !void {
++        var f = try direct_io.File.open(r.path);
++        defer f.close();
++        const buf = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(direct_io.alignment), direct_io.chunk);
++        defer std.heap.page_allocator.free(buf);
++        while (!r.failed.load(.acquire)) {
++            const i = r.next.fetchAdd(1, .monotonic);
++            if (i >= r.pieces.len) return;
++            const p = r.pieces[i];
++            @memcpy(p.dst, try f.read(buf, p.offset, p.dst.len));
++        }
++    }
++};
++
++/// Payload offsets are page-aligned (readInto checks), so each piece is one aligned read of at most a chunk.
++fn readDirect(gpa: Allocator, file: Io.File, payloads: []const Payload) !void {
++    var pieces: std.ArrayList(DirectRead.Piece) = .empty;
++    defer pieces.deinit(gpa);
++    for (payloads) |p| {
++        var at: usize = 0;
++        while (at < p.data.len) : (at += direct_io.chunk) {
++            const n = @min(direct_io.chunk, p.data.len - at);
++            try pieces.append(gpa, .{ .dst = p.data[at..][0..n], .offset = p.offset + at });
++        }
++    }
++    // The open file itself, not its name, which another start could have replaced.
++    var name: [32]u8 = undefined;
++    var r: DirectRead = .{ .path = try std.fmt.bufPrintSentinel(&name, "/proc/self/fd/{d}", .{file.handle}, 0), .pieces = pieces.items };
++    var threads: [DirectRead.readers - 1]?std.Thread = @splat(null);
++    for (&threads) |*t| t.* = std.Thread.spawn(.{}, DirectRead.run, .{&r}) catch null;
++    r.run();
++    for (threads) |t| if (t) |started| started.join();
++    if (r.failed.load(.acquire)) return error.ReadFailed;
++}
++
++test "payloads read past the page cache are the file's bytes, across chunks and short tails" {
++    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
++    const gpa = std.testing.allocator;
++    const io = std.testing.io;
++    var tmp = std.testing.tmpDir(.{});
++    defer tmp.cleanup();
++    const want = try gpa.alloc(u8, 2 * direct_io.chunk + 5 * page + 77);
++    defer gpa.free(want);
++    for (want, 0..) |*b, i| b.* = @truncate(i *% 2654435761 >> 13);
++    try tmp.dir.writeFile(io, .{ .sub_path = "f", .data = want });
++    const file = try tmp.dir.openFile(io, "f", .{});
++    defer file.close(io);
++    const spans = [_][2]usize{ .{ 0, 1 }, .{ page, 3 * page + 5 }, .{ 5 * page, want.len - 5 * page } };
++    var payloads: [spans.len]Payload = undefined;
++    for (&payloads, spans) |*p, s| p.* = .{ .data = try gpa.alloc(u8, s[1]), .offset = s[0], .sha256 = undefined };
++    defer for (payloads) |p| gpa.free(p.data);
++    try readDirect(gpa, file, &payloads);
++    for (payloads, spans) |p, s| try std.testing.expectEqualSlices(u8, want[s[0]..][0..s[1]], p.data);
++    payloads[0].offset = std.mem.alignForward(u64, want.len, page);
++    try std.testing.expectError(error.ReadFailed, readDirect(gpa, file, &payloads));
++    try std.testing.expectError(error.Truncated, readPayloads(gpa, io, file, &payloads));
++}
++
+ test "a layer's images round-trip through its prepared file, and another key misses" {
+     const gpa = std.testing.allocator;
+     const io = std.testing.io;

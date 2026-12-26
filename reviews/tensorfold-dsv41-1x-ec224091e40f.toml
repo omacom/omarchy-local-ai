@@ -1,0 +1,18 @@
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41-1x@sha256:ec224091e40fe9ae023486f44e70d4e9382e5bbd68fdbebf09d4db9052401d1b"
+publisher = "Omacom (published by .github/workflows/images.yml as tensorfold-dsv41-1x:83b5b7f1-288 from images/tensorfold-dsv41-1x: ashhart/TensorFold with MiaAI-Lab's One-DGX-Spark patches)"
+reviewer = "Claude for David Heinemeier Hansson"
+date = "2026-12-24"
+version = "ashhart/TensorFold 83b5b7f1 with MiaAI-Lab's 102 One-DGX-Spark patches at b08c3201; Triton kernels from TensorFold c4646171 with jayleaton/deepseek-v41-tensorfold-spark's reference patches (391d677b) and tools (c2ff5c72); xgrammar v0.2.8; built with Zig 0.17.0 on nvcr.io/nvidia/pytorch 26.07 and unpacked onto debian:trixie-slim with cuBLASLt 13.8.0.4 and NCCL 2.30.7 (arm64, 1.26 GB)"
+source = "open (Apache-2.0), https://github.com/ashhart/TensorFold and https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark; image recipe images/tensorfold-dsv41-1x in https://github.com/omacom/omarchy-local-ai"
+license_url = "https://raw.githubusercontent.com/ashhart/TensorFold/83b5b7f186570f74066f31454b43f499d54a8628/LICENSE"
+license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+checked = [
+  "license: TensorFold at 83b5b7f1 is Apache-2.0 (its LICENSE hashes as above), as are MiaAI-Lab's recipe, jayleaton's reference tools and xgrammar; libcublasLt.so.13 is under NVIDIA's CUDA EULA and libnccl.so.2 under NVIDIA's NCCL license; the texts are in /opt/tensorfold/share/doc/tensorfold",
+  "build: images/tensorfold-dsv41-1x pins every commit, archive and the checkpoint's config and tokenizer by hash. Its 128 kernels need no GPU to compile and came out byte for byte the same on GitHub's runner (run 51479625416) as on a Spark; against the ones MiaAI-Lab's own scripts made on the Spark they differ only in the line tables' file times. engine.env is what MiaAI-Lab's config.sh writes for one Spark, less its writable paths and with 256 MiB of idle conversations in RAM instead of 32",
+  "prepare: /opt/omarchy/prepare packs Engram's two tables (189 GiB) in a container without network or GPU, and read back 40,004 sampled rows equal to the release's bytes",
+  "acceptance (2026-12-24): on a 128 GB DGX Spark running Omarchy in Tiny (Hyprland alone), read-only root, /models and /prepared, CapEff 0, no-new-privileges and the GPU through CDI; loads in 210 s; outbound connections fail",
+  "acceptance (2026-12-24): rejects requests with no key or a wrong one (401), and keeps the key out of its arguments",
+  "acceptance (2026-12-24): answers with and without reasoning, makes two parallel tool calls and a required one, follows a JSON schema, finds a code in a 131K-token prompt, answers four streams at once, and resumes three interleaved conversations from its cache",
+  "memory (2026-12-24): 113.1 GiB at load and about 114 at its peak; 3.6 GiB stayed available through the benchmark and 3.9 through the 131K-token prompt and four streams, with Omarchy in Tiny; not measured beside the full desktop. The server's own pressure guard warns from 3.5 GiB",
+  "behavior: io_uring is not allowed in the container, so Engram's rows are read by 64 threads; benchmarks match the recipe's own setup with io_uring. A local build of the same Containerfile stopped in 3.8 s",
+]

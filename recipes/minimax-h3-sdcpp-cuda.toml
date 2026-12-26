@@ -3,8 +3,7 @@
 # first/last-frame model and the video decoder as Comfy-Org's INT8 files, which the CUDA build
 # runs on its integer kernels, in 4 steps with MiniMax's own turbo LoRA and P-H3's 4B text
 # encoder. On the N1x the pruned model samples no faster than the whole one, and the Q4 GGUF the
-# Vulkan recipe uses takes half as long again. Its license excludes some territories; it is
-# never recommended, only offered.
+# Vulkan recipe uses takes half as long again. Its license excludes some territories.
 name = "MiniMax H3"
 vendor = "minimax"
 kind = "video"

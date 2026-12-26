@@ -5,6 +5,10 @@ architecture = "moe"
 input = ["text", "image"]
 
 [[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-gb10.toml"
+
+[[hardware]]
 gpu = "nvidia-n1x"
 measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-n1x.toml"
 

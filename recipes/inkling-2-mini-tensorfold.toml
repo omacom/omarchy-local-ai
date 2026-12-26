@@ -57,7 +57,7 @@ temperature = 1.0
 top_p = 1.0
 top_k = 0
 
-# MiaAI-Lab's settings: replies up to 32K tokens; thinking on, as the model reasons even at its lowest effort; up to
+# MiaAI-Lab's settings, but replies up to 64K tokens, so long thinking isn't cut off before the answer; thinking on, as the model reasons even at its lowest effort; up to
 # 50 pictures a request, as every TensorFold recipe here allows; the K/V cache in FP8.
 [server]
-args = ["--max-tokens", "32768", "--thinking", "--vision", "--vision-max-images", "50", "--kv-cache", "fp8"]
+args = ["--max-tokens", "65536", "--thinking", "--vision", "--vision-max-images", "50", "--kv-cache", "fp8"]

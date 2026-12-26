@@ -1,0 +1,51 @@
+name = "DeepSeek V4.1 Flash"
+runtime = "gufo-0.44"
+vendor = "deepseek"
+architecture = "moe"
+experimental = true
+# Screenshots and photos through its vision projector, which loads on first use.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/deepseek-v4.1-flash-gufo-strix-halo.toml"
+
+# Unsloth's UD-IQ2_XXS of the 1214 release, at the revision Gufo's own model lock pins. The last shard is the 126 GiB
+# Q5_K Engram table, whose rows are read from the SSD and take no model memory.
+[[artifacts]]
+repo = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
+revision = "d84dcdef7b153330554f89c54070152486b12b8f"
+license = "mit"
+files = [
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf",
+  "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf"
+
+# Lucebox's DSpark drafter, passed through --dspark-model below: the runtime's `draft` input is DFlash2's.
+[[artifacts]]
+repo = "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF"
+revision = "8b218357ba980f6f20a235683ab4084b402a58a3"
+license = "mit"
+files = ["DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"]
+
+# Every expert resident, so only the 192 GB class fits it: 165.8 GiB at load on a 192 GB ZBook, and the benchmark's
+# 32K-token prompt left 12 GiB free, a 131K-token one 11 GiB, with Omarchy in Tiny.
+[[variant]]
+ctx = 1048576
+peak_ram_gib = 167
+peak_gpu_gib = 166
+
+# DeepSeek's recommended sampling.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+[server]
+args = ["--sessions", "1", "--speculative", "dspark", "--dspark-model", "/models/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf", "--mmproj", "/models/mmproj-BF16.gguf"]

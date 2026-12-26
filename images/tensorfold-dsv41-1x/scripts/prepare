@@ -1,0 +1,17 @@
+#!/bin/bash
+# Engram's tables as the engine reads them: 264-byte rows (a row's values beside its scales) packed from the base
+# release's last two shards into /prepared/engram, about 189 GiB. Everything else the server reads besides the
+# checkpoint is in the image. omarchy-local-ai runs it once per file set and image, without network or GPU: /models
+# holds engram/ (the shards, their index and config), read-only. Safe to re-run: a finished pack is kept.
+set -euo pipefail
+src=/models/engram out=/prepared
+if [[ ! -f $out/engram/.ready ]]; then
+  [[ -f $src/config.json ]] || { echo "prepare: no Engram shards at $src" >&2; exit 1; }
+  echo "prepare: packing Engram's tables (189 GiB, a few minutes)"
+  rm -rf "$out/engram.new" "$out/engram" && mkdir -p "$out/engram.new"
+  tf-dsv41-engram-pack pack "$src" "$out/engram.new" --rank 0 --world 1
+  # A sample of rows, read back through the server's reader, against the release's own bytes.
+  tf-dsv41-engram-pack verify "$src" "$out/engram.new" --samples 20000 --rank 0 --world 1
+  touch "$out/engram.new/.ready" && mv "$out/engram.new" "$out/engram"
+fi
+echo "prepare: Engram ready"

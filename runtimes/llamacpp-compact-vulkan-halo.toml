@@ -1,12 +1,11 @@
-# llama.cpp's llama-server (v1.1.1, official upstream release with Qwen4, Inkling 2 Mini and
-# DFlash2 speculative decoding, no patches), built by Omacom from images/llamacpp on Arch Linux
+# llama.cpp's llama-server (b13636, no patches), built by Omacom from images/llamacpp on Arch Linux
 # with Mesa ANV/RADV. Vulkan on the render node. Upstream's own image is Ubuntu, whose older
 # Mesa runs an Arc B390 at half the speed.
 # llama-server reads the key from tmpfs after the launcher clears both secret variables.
 # /health remains public and --offline prevents model downloads from the container.
-image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:a863f5bd4849cf86ed6d0488970d82ff61e4b40d19c20f5abd2c3cca2db28045"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:0fc971e49acec04b8b180941c8bd4eecea06bdf694754b998226be685242cbe3"
 tier = "third-party"
-review = "reviews/llamacpp-compact-vulkan-a863f5bd4849.toml"
+review = "reviews/llamacpp-0fc971e49ace.toml"
 port = 8080
 command = ["sh", "-c", "set -eu; test -n \"${LLAMA_API_KEY:-}\"; umask 077; printf \"%s\" \"$LLAMA_API_KEY\" > /tmp/llama-api-key; unset LLAMA_API_KEY OMARCHY_LOCAL_KEY; exec llama-server --api-key-file /tmp/llama-api-key \"$@\"", "llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all"]
 # Healthy once the model has loaded: /health answers 503 until then.

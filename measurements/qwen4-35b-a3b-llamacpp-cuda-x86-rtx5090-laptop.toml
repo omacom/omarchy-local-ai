@@ -1,8 +1,8 @@
 recipe = "qwen4-35b-a3b-llamacpp-cuda-x86"
-measured_at = "2026-12-20"
-image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:8fdc0994d1dc2293a3401421947234e65221b5372645d5afeef2c13e542d49df"
 ctx = 131072
-load_seconds = 4.0
+load_seconds = 3.0
 fileset = "76878da2ac8c7e26"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
@@ -17,34 +17,34 @@ cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
 gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 0.6
-min_available_during_bench_gib = 109.4
+observed_at_load_gib = 0.5
+min_available_during_bench_gib = 108.4
 total_gib = 125.2
-peak_gpu_gib = 23.0
+peak_gpu_gib = 22.8
 
 [short]
 prompt_tokens = 52
-completion_tokens = 137
-ttft_s = 0.11
-prefill_tok_s = 493.8
-decode_tok_s = 176.5
-total_s = 0.88
+completion_tokens = 44
+ttft_s = 0.1
+prefill_tok_s = 510.6
+decode_tok_s = 232.5
+total_s = 0.29
 
 [long]
 prompt_tokens = 31716
 completion_tokens = 512
-ttft_s = 10.35
-prefill_tok_s = 3065.0
-decode_tok_s = 165.7
-total_s = 13.43
+ttft_s = 9.39
+prefill_tok_s = 3377.5
+decode_tok_s = 296.4
+total_s = 11.11
 
 [edit]
 prompt_tokens = 2317
 completion_tokens = 512
-ttft_s = 0.84
-prefill_tok_s = 2760.2
-decode_tok_s = 1021.9
-total_s = 1.34
+ttft_s = 0.82
+prefill_tok_s = 2817.5
+decode_tok_s = 1140.1
+total_s = 1.27
 
 [[artifacts]]
 repo = "unsloth/Qwen4-35B-A3B-GGUF"

@@ -1,0 +1,28 @@
+# DeepSeek-V4.1-Flash-1214 on one DGX Spark: TensorFold's native Zig engine (ashhart/TensorFold) with MiaAI-Lab's
+# One-DGX-Spark patches, unpacked onto debian:trixie-slim by images/tensorfold-dsv41-1x. The image carries the
+# recipe's engine settings and the kernels compiled for them, so it serves this checkpoint at a 262,144-token context
+# with four streams, and nothing else.
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41-1x@sha256:ec224091e40fe9ae023486f44e70d4e9382e5bbd68fdbebf09d4db9052401d1b"
+tier = "third-party"
+review = "reviews/tensorfold-dsv41-1x-ec224091e40f.toml"
+port = 8888
+command = ["/opt/omarchy/serve", "--host", "0.0.0.0", "--port", "8888"]
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", tmpfs = "/tmp" }
+gpus = ["nvidia-gb10"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--cors-origin", "--unix-socket", "--config", "--chat-template", "--prompt-cache-disk", "--workspace", "--workspace-state", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--allow-switch", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "HF_HUB_OFFLINE", "HF_TOKEN"]
+
+# Engram's tables packed as the engine reads them (/opt/omarchy/prepare in the image). A decode round reads its rows
+# from them on the SSD.
+[prepare]
+command = ["/opt/omarchy/prepare"]
+gib = 189
+
+[inputs]
+model = { positional = true }
+ctx = { arg = "--context" }
+alias = { arg = "--name" }
+key = { env = "TENSORFOLD_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

@@ -11,6 +11,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "amd-strix-halo"
 measured = "measurements/qwen4-35b-a3b-gufo-strix-halo.toml"
 
+[[hardware]]
+gpu = "amd-strix-point"
+measured = "measurements/qwen4-35b-a3b-gufo-strix-point.toml"
+
 # Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (two shards, including the
 # built-in blk.40 multi-token-prediction head that Gufo converts to Q8_0 at upload)
 # and the BF16 vision projector.
@@ -33,6 +37,16 @@ license = "apache-2.0"
 files = ["Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"]
 draft = "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
 
+# Full 256K window with eight concurrent sessions, so eight agents run together instead of
+# queueing behind two: eight 4K-token prompts at once get 57 tok/s in all instead of 44 on a
+# 192 GB Strix Halo. K/V is mapped as conversations grow, up to 5.3 GiB a session, and the
+# peaks hold all eight at 256K. The RAM prompt cache takes up to 32 GiB of what is left.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 88
+peak_gpu_gib = 82
+args = ["--sessions", "8"]
+
 # Full 256K window with two concurrent sessions (--sessions 2) and demand-mapped K/V.
 # Measured on a 192 GB Strix Halo: 38 GiB at load in 8 s (132.1 GiB min available
 # during tools/bench with a 31.7K prompt). On 128 GB+ machines Gufo sizes its RAM
@@ -41,6 +55,7 @@ draft = "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
 ctx = 262144
 peak_ram_gib = 76
 peak_gpu_gib = 50
+args = ["--sessions", "2"]
 
 # On 64 GB machines cap the RAM prompt cache at 4 GiB so repeated prefixes stay warm
 # while leaving room for both 256K sessions and the desktop.
@@ -48,7 +63,7 @@ peak_gpu_gib = 50
 ctx = 262144
 peak_ram_gib = 52
 peak_gpu_gib = 48
-args = ["--cache-ram-bytes", "4294967296"]
+args = ["--sessions", "2", "--cache-ram-bytes", "4294967296"]
 
 # Qwen4's recommended thinking-mode defaults.
 [sampling]
@@ -59,4 +74,4 @@ top_k = 20
 # DFlash2 decodes a short prompt 19% and a 32K one 12% faster than the built-in MTP head
 # (--speculative mtp) on Gufo 0.43, and edits as fast. Images load their projector through --mmproj.
 [server]
-args = ["--speculative", "dflash2", "--sessions", "2", "--mmproj", "/models/mmproj-BF16.gguf"]
+args = ["--speculative", "dflash2", "--mmproj", "/models/mmproj-BF16.gguf"]

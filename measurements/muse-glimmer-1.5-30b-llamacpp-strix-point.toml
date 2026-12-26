@@ -1,0 +1,48 @@
+recipe = "muse-glimmer-1.5-30b-llamacpp"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:19ed9fe7dbbebab2c6eac3aa05d97fff1d747aa6a903576ef7276a90d7545581"
+ctx = 262144
+load_seconds = 9.0
+fileset = "fc15f99035a8c05c"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-point"
+ram_class = 96
+system = "Framework Laptop 13 (AMD Ryzen AI 300 Series)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen AI 9 HX 370 w/ Radeon 890M"
+
+[memory]
+observed_at_load_gib = 23.4
+min_available_during_bench_gib = 53.9
+total_gib = 93.6
+
+[short]
+prompt_tokens = 180
+completion_tokens = 512
+ttft_s = 1.26
+prefill_tok_s = 142.5
+decode_tok_s = 8.2
+total_s = 63.76
+
+[long]
+prompt_tokens = 30483
+completion_tokens = 512
+ttft_s = 263.61
+prefill_tok_s = 115.6
+decode_tok_s = 9.2
+total_s = 319.07
+
+[edit]
+prompt_tokens = 2258
+completion_tokens = 512
+ttft_s = 17.91
+prefill_tok_s = 126.1
+decode_tok_s = 12.7
+total_s = 58.24
+
+[[artifacts]]
+repo = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+revision = "916bf4e6737f6e99751310a7d4c569f21da516aa"
