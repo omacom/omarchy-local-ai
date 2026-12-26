@@ -37,6 +37,46 @@ The engine reads the catalog beside `agent_local.py`, following the installed en
 3. Run `./tools/bench <id> --output measurements/<id>-<gpu>.toml` and reference the measurement in the recipe.
 4. Submit the recipe, review and measurement together. CI validates the catalog online and runs engine tests. Merging catalog changes grants software publication authority within the engine's security boundary.
 
+## Comparing Qwen4 session counts on Strix Halo
+
+`./tools/bench qwen4-35b-a3b-gufo --clients 16` sends one burst to the running
+recipe. It does not change server flags. Run 1, 2, 8 and 16 clients after warmup,
+repeat in alternating order and keep the JSON from each run. `output_tok_s` is
+all reported output tokens divided by wall time, including queueing and prefill.
+TTFT p95 is nearest rank (the slowest request for these small bursts). This is a
+short prompt concurrency probe, not a long-context or tool-calling benchmark.
+Check request lengths and failures before comparing runs. Keep the ordinary
+`tools/bench --output` measurement separate.
+
+### Multiagent Extended: 16 × 262K, MTP + KV8
+
+[The candidate](../bench/qwen4-35b-a3b-gufo-multiagent.toml) is checkout-only.
+It retains the pinned Unsloth weights and vision projector. `ctx = 266240`
+allows 262144 input tokens (including template) and 4096 reply tokens per slot.
+The benchmark requests up to 512 output tokens, not the entire reserve.
+
+`SOURCE_ONLY=1 tools/build-gufo-kv8 NEW_DIRECTORY` verifies the combined tree of
+[batch-16](https://github.com/gufo-org/gufo/pull/2437) and the separate
+[KV8 patch](https://github.com/NikolayGusev-astra/gufo/commit/060185feeadf0a9b7fa69992d865ba0e2fdcc227).
+On a Linux gfx1151 build host with Gufo's ROCm toolchain, omit `SOURCE_ONLY`
+to attempt the build. KV8 is lossy, compile-time only (C++ and HIP), and was
+[not accepted upstream](https://github.com/gufo-org/gufo/pull/2438). Keep
+snapshots separate. Never substitute stock Gufo. Before catalog testing,
+package and review a dedicated `gufo-batch16-kv8` image, pin its digest and
+register that runtime. Neither the image nor hardware measurements ship here.
+
+Once staged on an isolated test desktop, run `tools/bench <recipe> --clients 16
+--prompts-262k DIR` with distinct local UTF-8 fixtures `0.txt` through `15.txt`.
+Prepare them with the exact tokenizer and chat template. This sends the files to
+the running model. All reported input lengths must be exactly 262144. This
+checks cold requests, not cache survival. Separately replay each conversation
+with a follow-up, verify reuse and evictions in Gufo logs, and check simultaneous
+decode widths. Compare 2/8/16 slots on the same build. Compare FP16 separately
+with matched MTP and weights; do not treat DFlash2 as a KV-only comparison.
+Measure long-range recall, tools, images, desktop responsiveness and memory
+on 128 and 192 GB machines. Stop at memory pressure. Fill in measured peaks and
+hardware entries only after these checks. Leave `best.toml` unchanged.
+
 ## Build a runtime image
 
 A runtime whose image is built here has its Containerfile in `images/<image>/`: `llamacpp`, `llamacpp-inkling2`, `llamacpp-cuda`, `llamacpp-cuda-x86`, `basalt-cuda`, `gufo`, `gufo-ds41`, `sdcpp`, `sdcpp-cuda`, `sdcpp-cuda-x86`, `acestep`, `acestep-cuda`, `acestep-cuda-x86`, `stable-audio-3`, `stable-audio-3-vulkan`, `stable-audio-3-cuda`, `voice-lite`, `voice-danish-cpu`, `voice-cuda`, `voice-rocm`, `tensorfold`, `tensorfold-dsv41`, `tensorfold-dsv41-1x`, `tensorfold-glm53`, `tensorfold-nemotron-bolt`, `llamacpp-hy4`, `inkling2-exl3`, `tensorfold-inkling2`, `tensorfold-inkling2-small` and `basalt-cuda-x86`. The base image and upstream commits are pinned in the Containerfile, but packages come from the distribution at build time, so a rebuild gives a new digest even with nothing changed. To update one, for example to a newer llama.cpp:
