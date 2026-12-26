@@ -178,13 +178,24 @@ def _magick_cmd() -> list[str]:
   return []
 
 
+def _png_dims(path: str) -> tuple[int, int]:
+  try:
+    with open(path, "rb") as fp:
+      hdr = fp.read(24)
+    if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n" and hdr[12:16] == b"IHDR":
+      return int.from_bytes(hdr[16:20], "big"), int.from_bytes(hdr[20:24], "big")
+  except OSError:
+    pass
+  return 0, 0
+
+
 def _identify_dims(path: str) -> tuple[int, int]:
   if shutil.which("magick"):
     cmd = ["magick", "identify", "-ping", "-format", "%w %h\n", "--", path]
   elif shutil.which("identify"):
     cmd = ["identify", "-ping", "-format", "%w %h\n", "--", path]
   else:
-    return 0, 0
+    return _png_dims(path)
   res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
   if res.returncode != 0:
     return 0, 0
@@ -245,139 +256,134 @@ class UpscaleEngine:
       raise ValueError("max_edge cannot be combined with width or height")
     quality = _int_param(params, "quality", 1, 100, 93)
 
-    if not self._inflight.acquire(blocking=False):
-      raise BusyError("Upscaler busy; too many concurrent requests")
-    try:
-      with self._lock:
-        t0 = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="upscale-", dir="/tmp") as tmpdir:
-          in_path = os.path.join(tmpdir, f"in.{ext}")
-          with open(in_path, "wb") as fp:
-            fp.write(data)
-          # Normalize JPEG (EXIF orientation) and WebP (ncnn decoder edge cases) to PNG before measuring
-          # dimensions and upscaling, preserving alpha channels.
-          magick = _magick_cmd()
-          upscale_in = in_path
-          if ext in ("webp", "jpg") and magick:
-            upscale_in = os.path.join(tmpdir, "in_conv.png")
-            subprocess.run([*magick, in_path, "-auto-orient", f"PNG:{upscale_in}"], check=True, capture_output=True, timeout=60)
+    with self._lock:
+      t0 = time.monotonic()
+      with tempfile.TemporaryDirectory(prefix="upscale-", dir="/tmp") as tmpdir:
+        in_path = os.path.join(tmpdir, f"in.{ext}")
+        with open(in_path, "wb") as fp:
+          fp.write(data)
+        # Normalize JPEG (EXIF orientation) and WebP (ncnn decoder edge cases) to PNG before measuring
+        # dimensions and upscaling, preserving alpha channels.
+        magick = _magick_cmd()
+        upscale_in = in_path
+        if ext in ("webp", "jpg") and magick:
+          upscale_in = os.path.join(tmpdir, "in_conv.png")
+          subprocess.run([*magick, in_path, "-auto-orient", f"PNG:{upscale_in}"], check=True, capture_output=True, timeout=60)
 
-          in_w, in_h = _identify_dims(upscale_in)
-          if in_w <= 0 or in_h <= 0:
-            raise ValueError("Could not determine input image dimensions")
-          if in_w > MAX_INPUT_EDGE or in_h > MAX_INPUT_EDGE:
-            raise ValueError(f"Input image {in_w}x{in_h} exceeds {MAX_INPUT_EDGE}px limit")
+        in_w, in_h = _identify_dims(upscale_in)
+        if in_w <= 0 or in_h <= 0:
+          raise ValueError("Could not determine input image dimensions")
+        if in_w > MAX_INPUT_EDGE or in_h > MAX_INPUT_EDGE:
+          raise ValueError(f"Input image {in_w}x{in_h} exceeds {MAX_INPUT_EDGE}px limit")
 
-          # Single-scale checkpoints (e.g. 4xNomos8kSC) must run at their native scale; passing
-          # -s 2 or -s 3 to realesrgan-ncnn-vulkan corrupts output tiles, so we downscale cleanly after.
-          run_scale = scale if self.multi_scale else self.default_scale
-          native_w, native_h = in_w * run_scale, in_h * run_scale
-          if native_w > MAX_OUTPUT_EDGE or native_h > MAX_OUTPUT_EDGE:
-            raise ValueError(f"Upscaled image {native_w}x{native_h} exceeds {MAX_OUTPUT_EDGE}px limit")
+        # Single-scale checkpoints (e.g. 4xNomos8kSC) must run at their native scale; passing
+        # -s 2 or -s 3 to realesrgan-ncnn-vulkan corrupts output tiles, so we downscale cleanly after.
+        run_scale = scale if self.multi_scale else self.default_scale
+        native_w, native_h = in_w * run_scale, in_h * run_scale
+        if native_w > MAX_OUTPUT_EDGE or native_h > MAX_OUTPUT_EDGE:
+          raise ValueError(f"Upscaled image {native_w}x{native_h} exceeds {MAX_OUTPUT_EDGE}px limit")
 
-          target_w, target_h = width, height
-          eff_max_edge = max_edge
-          if target_w is None and target_h is None and scale != run_scale:
-            req_w, req_h = in_w * scale, in_h * scale
-            if eff_max_edge is None:
-              target_w, target_h = req_w, req_h
-            else:
-              eff_max_edge = min(eff_max_edge, max(req_w, req_h))
+        target_w, target_h = width, height
+        eff_max_edge = max_edge
+        if target_w is None and target_h is None and scale != run_scale:
+          req_w, req_h = in_w * scale, in_h * scale
+          if eff_max_edge is None:
+            target_w, target_h = req_w, req_h
+          else:
+            eff_max_edge = min(eff_max_edge, max(req_w, req_h))
 
-          if eff_max_edge is not None:
-            longest = max(native_w, native_h)
-            if longest > eff_max_edge:
-              est_w = max(1, round(native_w * eff_max_edge / longest))
-              est_h = max(1, round(native_h * eff_max_edge / longest))
-            else:
-              est_w, est_h = native_w, native_h
-          elif target_w is not None and target_h is not None:
-            est_w, est_h = target_w, target_h
-          elif target_w is not None:
-            est_w, est_h = target_w, max(1, round(in_h * target_w / in_w))
-          elif target_h is not None:
-            est_w, est_h = max(1, round(in_w * target_h / in_h)), target_h
+        if eff_max_edge is not None:
+          longest = max(native_w, native_h)
+          if longest > eff_max_edge:
+            est_w = max(1, round(native_w * eff_max_edge / longest))
+            est_h = max(1, round(native_h * eff_max_edge / longest))
           else:
             est_w, est_h = native_w, native_h
+        elif target_w is not None and target_h is not None:
+          est_w, est_h = target_w, target_h
+        elif target_w is not None:
+          est_w, est_h = target_w, max(1, round(in_h * target_w / in_w))
+        elif target_h is not None:
+          est_w, est_h = max(1, round(in_w * target_h / in_h)), target_h
+        else:
+          est_w, est_h = native_w, native_h
 
-          if est_w > final_edge_limit or est_h > final_edge_limit:
-            raise ValueError(f"Target output {est_w}x{est_h} exceeds {final_edge_limit}px limit for {fmt}")
+        if est_w > final_edge_limit or est_h > final_edge_limit:
+          raise ValueError(f"Target output {est_w}x{est_h} exceeds {final_edge_limit}px limit for {fmt}")
 
-          # realesrgan-ncnn-vulkan requires the -m path to contain the substring "models".
-          models_link = os.path.join(tmpdir, "models")
-          os.symlink(os.path.abspath(self.model_dir), models_link)
+        # realesrgan-ncnn-vulkan requires the -m path to contain the substring "models".
+        models_link = os.path.join(tmpdir, "models")
+        os.symlink(os.path.abspath(self.model_dir), models_link)
 
-          raw_out = os.path.join(tmpdir, "out_raw.png")
-          cmd = [
-            self.binary,
-            "-i", upscale_in,
-            "-o", raw_out,
-            "-n", self.model_name,
-            "-m", models_link,
-            "-s", str(run_scale),
-            "-t", str(tile),
-            "-f", "png",
-          ]
-          if self.gpu_id is not None:
-            cmd += ["-g", self.gpu_id]
+        raw_out = os.path.join(tmpdir, "out_raw.png")
+        cmd = [
+          self.binary,
+          "-i", upscale_in,
+          "-o", raw_out,
+          "-n", self.model_name,
+          "-m", models_link,
+          "-s", str(run_scale),
+          "-t", str(tile),
+          "-f", "png",
+        ]
+        if self.gpu_id is not None:
+          cmd += ["-g", self.gpu_id]
 
-          res = subprocess.run(cmd, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS)
-          if res.returncode != 0 or not os.path.isfile(raw_out):
-            detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip().splitlines()[-1]
-            raise RuntimeError(f"upscaler failed: {detail[:240]}")
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS)
+        if res.returncode != 0 or not os.path.isfile(raw_out):
+          detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip().splitlines()[-1]
+          raise RuntimeError(f"upscaler failed: {detail[:240]}")
 
-          # Optional linear-RGB Lanczos3 resize & output format encoding.
-          need_resize = target_w is not None or target_h is not None or eff_max_edge is not None
-          stage_png = raw_out
-          if need_resize:
-            if not magick:
-              raise RuntimeError("ImageMagick is required for resizing")
-            if eff_max_edge is not None:
-              geom = f"{eff_max_edge}x{eff_max_edge}>"
-            elif target_w is not None and target_h is not None:
-              geom = f"{target_w}x{target_h}!"
-            elif target_w is not None:
-              geom = f"{target_w}x"
-            else:
-              geom = f"x{target_h}"
-            stage_png = os.path.join(tmpdir, "out_resized.png")
+        # Optional linear-RGB Lanczos3 resize & output format encoding.
+        need_resize = target_w is not None or target_h is not None or eff_max_edge is not None
+        stage_png = raw_out
+        if need_resize:
+          if not magick:
+            raise RuntimeError("ImageMagick is required for resizing")
+          if eff_max_edge is not None:
+            geom = f"{eff_max_edge}x{eff_max_edge}>"
+          elif target_w is not None and target_h is not None:
+            geom = f"{target_w}x{target_h}!"
+          elif target_w is not None:
+            geom = f"{target_w}x"
+          else:
+            geom = f"x{target_h}"
+          stage_png = os.path.join(tmpdir, "out_resized.png")
+          subprocess.run(
+            [*magick, raw_out, "-colorspace", "RGB", "-filter", "Lanczos",
+             "-resize", geom, "-colorspace", "sRGB", f"PNG:{stage_png}"],
+            check=True, capture_output=True, timeout=120,
+          )
+
+        final_path = stage_png
+        if fmt == "webp":
+          final_path = os.path.join(tmpdir, "out.webp")
+          if shutil.which("cwebp"):
             subprocess.run(
-              [*magick, raw_out, "-colorspace", "RGB", "-filter", "Lanczos",
-               "-resize", geom, "-colorspace", "sRGB", f"PNG:{stage_png}"],
+              ["cwebp", "-quiet", "-q", str(quality), "-m", "6", "-sharp_yuv", "-o", final_path, "--", stage_png],
               check=True, capture_output=True, timeout=120,
             )
-
-          final_path = stage_png
-          if fmt == "webp":
-            final_path = os.path.join(tmpdir, "out.webp")
-            if shutil.which("cwebp"):
-              subprocess.run(
-                ["cwebp", "-quiet", "-q", str(quality), "-m", "6", "-sharp_yuv", "-o", final_path, "--", stage_png],
-                check=True, capture_output=True, timeout=120,
-              )
-            elif magick:
-              subprocess.run(
-                [*magick, stage_png, "-define", "webp:method=6", "-define", "webp:use-sharp-yuv=true",
-                 "-quality", str(quality), final_path],
-                check=True, capture_output=True, timeout=120,
-              )
-            else:
-              raise RuntimeError("cwebp or ImageMagick is required for WebP output")
-          elif fmt == "jpg":
-            if not magick:
-              raise RuntimeError("ImageMagick is required for JPEG output")
-            final_path = os.path.join(tmpdir, "out.jpg")
+          elif magick:
             subprocess.run(
-              [*magick, stage_png, "-background", "black", "-alpha", "remove", "-alpha", "off",
-               "-quality", str(quality), "-sampling-factor", "4:2:0", "-interlace", "Plane", final_path],
+              [*magick, stage_png, "-define", "webp:method=6", "-define", "webp:use-sharp-yuv=true",
+               "-quality", str(quality), final_path],
               check=True, capture_output=True, timeout=120,
             )
+          else:
+            raise RuntimeError("cwebp or ImageMagick is required for WebP output")
+        elif fmt == "jpg":
+          if not magick:
+            raise RuntimeError("ImageMagick is required for JPEG output")
+          final_path = os.path.join(tmpdir, "out.jpg")
+          subprocess.run(
+            [*magick, stage_png, "-background", "black", "-alpha", "remove", "-alpha", "off",
+             "-quality", str(quality), "-sampling-factor", "4:2:0", "-interlace", "Plane", final_path],
+            check=True, capture_output=True, timeout=120,
+          )
 
-          out_w, out_h = _identify_dims(final_path)
-          out_bytes = Path(final_path).read_bytes()
-          return out_bytes, FORMAT_MIME[fmt], out_w, out_h, time.monotonic() - t0
-    finally:
-      self._inflight.release()
+        out_w, out_h = _identify_dims(final_path)
+        out_bytes = Path(final_path).read_bytes()
+        return out_bytes, FORMAT_MIME[fmt], out_w, out_h, time.monotonic() - t0
 
 
 class UpscaleHTTPServer(http.server.ThreadingHTTPServer):
@@ -476,30 +482,33 @@ def make_handler(engine: UpscaleEngine, api_key: str):
       if parsed.path != "/v1/images/upscale":
         self._send_json(404, {"error": "Not found"}, close=True)
         return
-      body, status, err_msg = self._read_body()
-      if body is None:
-        self._send_json(status, {"error": err_msg}, close=True)
+      if not engine._inflight.acquire(blocking=False):
+        self._send_json(503, {"error": "Upscaler busy; too many concurrent requests"}, close=True)
         return
-      params = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
-      ctype = self.headers.get("Content-Type", "")
-      if ctype.lower().startswith("multipart/form-data"):
-        image_bytes, form_fields = parse_multipart(ctype, body)
-        for k, v in form_fields.items():
-          params.setdefault(k, v)
-      else:
-        image_bytes = body
-
       try:
-        out_bytes, mime, out_w, out_h, elapsed = engine.upscale(image_bytes, params)
-      except BusyError as err:
-        self._send_json(503, {"error": str(err)})
-        return
-      except ValueError as err:
-        self._send_json(400, {"error": str(err)})
-        return
-      except Exception as err:
-        self._send_json(500, {"error": str(err)})
-        return
+        body, status, err_msg = self._read_body()
+        if body is None:
+          self._send_json(status, {"error": err_msg}, close=True)
+          return
+        params = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.lower().startswith("multipart/form-data"):
+          image_bytes, form_fields = parse_multipart(ctype, body)
+          for k, v in form_fields.items():
+            params.setdefault(k, v)
+        else:
+          image_bytes = body
+
+        try:
+          out_bytes, mime, out_w, out_h, elapsed = engine.upscale(image_bytes, params)
+        except ValueError as err:
+          self._send_json(400, {"error": str(err)})
+          return
+        except Exception as err:
+          self._send_json(500, {"error": str(err)})
+          return
+      finally:
+        engine._inflight.release()
 
       self.send_response(200)
       self.send_header("Content-Type", mime)

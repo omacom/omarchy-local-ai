@@ -8288,16 +8288,14 @@ def resolve_endpoint(kind, model=None, host=None, local_only=False):
     return matches[0]
 
   local_active, local_inactive = _local_kind_candidates(kind)
+  if any(item["discrete"] for item in local_active):
+    return next(item for item in local_active if item["discrete"])
   remote_active = [] if local_only else _remote_kind_candidates(kind)
 
-  if local_active and remote_active:
-    if any(item["discrete"] for item in local_active):
-      return next(item for item in local_active if item["discrete"])
+  if remote_active:
     return remote_active[0]
   if local_active:
     return local_active[0]
-  if remote_active:
-    return remote_active[0]
   if local_inactive:
     rid = local_inactive[0]["label"]
     if local_inactive[0]["starting"]:
