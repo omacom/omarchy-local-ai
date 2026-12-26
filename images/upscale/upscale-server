@@ -94,10 +94,6 @@ FORMAT_MIME = {
 }
 
 
-class BusyError(Exception):
-  pass
-
-
 def discover_model(models_dir: str) -> tuple[str, str, bool]:
   """Return (model_dir, model_name, multi_scale) for the first .param/.bin model in models_dir.
 
@@ -473,6 +469,42 @@ def make_handler(engine: UpscaleEngine, api_key: str):
       else:
         self._send_json(404, {"error": "Not found"})
 
+    def _drain_body(self) -> None:
+      """Discard a bounded request body in 64 KiB chunks so proxies read 503 cleanly without buffering it."""
+      try:
+        self.request.settimeout(5)
+        if "chunked" in str(self.headers.get("Transfer-Encoding") or "").lower():
+          drained = 0
+          while drained <= MAX_IMAGE_BYTES:
+            line = self.rfile.readline(1024)
+            if not line:
+              return
+            size = int(line.split(b";", 1)[0].strip(), 16)
+            if size <= 0:
+              while self.rfile.readline(1024).strip():
+                pass
+              return
+            if drained + size > MAX_IMAGE_BYTES:
+              return
+            rem = size
+            while rem > 0:
+              chunk = self.rfile.read(min(rem, 65536))
+              if not chunk:
+                return
+              rem -= len(chunk)
+              drained += len(chunk)
+            self.rfile.readline(1024)
+        else:
+          rem = int(self.headers.get("Content-Length", "0"))
+          if 0 < rem <= MAX_IMAGE_BYTES:
+            while rem > 0:
+              chunk = self.rfile.read(min(rem, 65536))
+              if not chunk:
+                return
+              rem -= len(chunk)
+      except (OSError, ValueError):
+        pass
+
     def do_POST(self) -> None:
       if not self._authorized():
         self._send_json(401, {"error": "Unauthorized"}, close=True)
@@ -483,6 +515,7 @@ def make_handler(engine: UpscaleEngine, api_key: str):
         self._send_json(404, {"error": "Not found"}, close=True)
         return
       if not engine._inflight.acquire(blocking=False):
+        self._drain_body()
         self._send_json(503, {"error": "Upscaler busy; too many concurrent requests"}, close=True)
         return
       try:
