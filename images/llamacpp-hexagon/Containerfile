@@ -1,0 +1,94 @@
+# llama.cpp's llama-server on the Hexagon NPU of Snapdragon X laptops, as
+# runtimes/llamacpp-hexagon.toml and llamacpp-hexagon-dual.toml run it, published as
+# ghcr.io/omacom/omarchy-local-ai/llamacpp-hexagon. arm64 only.
+# Built from ggml-org/llama.cpp at a pinned commit with patches/ applied,
+# cross-compiled with the Snapdragon toolchain image (Hexagon SDK and an aarch64
+# clang), as upstream's docs/backend/snapdragon builds it. Beside it, Qualcomm's
+# FastRPC user library from source with the two Queue Monitor patches the
+# omarchy fastrpc package carries (fastrpc/). The DSP-side shell is part of the
+# machine's DSP firmware, not of this image: the engine mounts the firmware's
+# DSP folder at /vendor/dsp, where FastRPC looks for it.
+
+ARG TOOLCHAIN=ghcr.io/snapdragon-toolchain/arm64-linux@sha256:1cd251b4a1b1b62bafd52857b948daf3d41064934adbd01ab9fa6f0760d69456
+# Ubuntu 24.04: glibc 2.39, newer than the 2.38 the toolchain's sysroot links against.
+ARG BASE=docker.io/library/ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+FROM --platform=linux/amd64 ${TOOLCHAIN} AS build
+ARG COMMIT=d50776f4637784862e6dc3cffbd3b89f8cf9232c
+ARG JOBS=
+RUN git init /src \
+ && git -C /src remote add origin https://github.com/ggml-org/llama.cpp \
+ && git -C /src fetch --depth 1 origin "$COMMIT" \
+ && git -C /src checkout --quiet FETCH_HEAD
+COPY patches/ /patches/
+RUN for patch in /patches/*.patch; do git -C /src apply "$patch" || exit 1; done
+# The backend loads the HTP library of the chip's NPU generation at run time. Snapdragon X
+# (X1) is v73, the only one the engine offers; another generation adds its htp-v<N> here.
+# The HTP library is built with the Hexagon SDK from the toolchain image and links only the
+# DSP's libc and libgcc, which the firmware's shell provides, as upstream's Snapdragon release does.
+RUN cp /src/docs/backend/snapdragon/CMakeUserPresets.json /src/ \
+ && cd /src \
+ && cmake --preset arm64-linux-snapdragon-release -B /build \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON \
+      -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+ && cmake --build /build -j"${JOBS:-$(nproc)}" --target llama-server htp-v73 \
+ && mkdir -p /out/bin /out/lib \
+ && cp -a /build/bin/llama-server /out/bin/ \
+ && cp -a /build/bin/lib*.so* /build/ggml/src/ggml-hexagon/libggml-htp-v73.so /out/lib/ \
+ && aarch64-linux-gnu-strip --strip-unneeded /out/bin/llama-server $(find /out/lib -name 'lib*.so*' ! -name 'libggml-htp-*' -type f) \
+ && ls -la /out/bin /out/lib
+# The licenses of llama.cpp, ggml and the third-party code built in.
+RUN cd /src \
+ && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
+    | while read -r file; do install -Dm644 "$file" "/licenses/llama.cpp/${file#./}"; done
+
+FROM --platform=linux/arm64 ${BASE} AS fastrpc
+ARG FASTRPC=1.0.10
+ARG FASTRPC_SHA256=57665400288c65ca012c689e7b74e23194919dbd4f703440b493385ad66751fc
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config \
+      libyaml-dev libbsd-dev curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY fastrpc/ /fastrpc-patches/
+RUN curl -fsSL -o /fastrpc.tar.gz "https://github.com/qualcomm/fastrpc/archive/refs/tags/v$FASTRPC.tar.gz" \
+ && echo "$FASTRPC_SHA256  /fastrpc.tar.gz" | sha256sum -c - \
+ && tar -xzf /fastrpc.tar.gz -C / \
+ && cd "/fastrpc-$FASTRPC" \
+ && for patch in /fastrpc-patches/*.patch; do patch -Np1 -i "$patch" || exit 1; done \
+ && autoreconf -fi \
+ && ./configure --prefix=/usr/local --with-config-base-dir=/usr/share/qcom \
+ && make -j"$(nproc)" \
+ && make DESTDIR=/out install \
+ && strip --strip-unneeded /out/usr/local/lib/libcdsprpc.so.*.*.* /out/usr/local/lib/libcdsp_default_listener.so.*.*.* \
+ && install -Dm644 LICENSE.txt /licenses/fastrpc/LICENSE.txt
+
+FROM --platform=linux/arm64 ${BASE}
+# libyaml and libbsd for FastRPC; curl runs the engine's health probe, over plain HTTP on loopback.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libyaml-0-2 libbsd0 curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=fastrpc /out/usr/local/lib/libcdsprpc.so* /out/usr/local/lib/libcdsp_default_listener.so* /usr/local/lib/
+COPY --from=build /out/lib/ /usr/local/lib/
+COPY --from=build /out/bin/ /usr/local/bin/
+COPY --from=build /licenses/ /usr/share/licenses/
+COPY --from=fastrpc /licenses/ /usr/share/licenses/
+RUN ldconfig
+# The CDSP firmware of Snapdragon X laptops (CDSP.HT.2.9, every X1 machine seen so far) runs
+# DSP queues in Queue Monitor mode, which the patched FastRPC drives only when asked
+# (qualcomm/fastrpc#377). The runtime runs only on X1 NPUs; a generation whose firmware
+# doesn't would set its own. OPPOLL=0 waits for the NPU
+# in the kernel instead of polling it from a CPU core.
+# ggml-hexagon dlopens the unversioned libcdsprpc.so, a name ldconfig's cache doesn't hold, and
+# a build-tree library carries no $ORIGIN RUNPATH to find it beside itself.
+ENV LD_LIBRARY_PATH=/usr/local/lib \
+    DSPQUEUE_QUEUE_MONITOR=2 \
+    GGML_HEXAGON_OPPOLL=0
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+# Not the Ubuntu base's version, which the label would otherwise inherit.
+LABEL org.opencontainers.image.version="llama.cpp-d50776f"
+LABEL org.opencontainers.image.description="llama.cpp's llama-server on the Hexagon NPU of Snapdragon X laptops, for omarchy-local-ai"
+# llama.cpp and ggml are MIT, FastRPC BSD-3-Clause; the Ubuntu packages keep their own terms in
+# /usr/share/doc/*/copyright.
+LABEL org.opencontainers.image.licenses="MIT AND BSD-3-Clause"
+EXPOSE 8080
+CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]

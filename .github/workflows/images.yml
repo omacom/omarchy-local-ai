@@ -83,6 +83,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
           df -h /
 
+      # The NPU image is arm64 built on x86: its arm64 stages and its check run under qemu.
+      # qemu-user-binfmt registers the static qemu (it provides qemu-user-static since Ubuntu
+      # 26.04); the builder's containers need it opened at registration, the F flag.
+      - name: Install qemu
+        if: matrix.name == 'llamacpp-hexagon'
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user-binfmt
+          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+
       # A pull request controls the Containerfile, so what it says reaches the shell only through
       # environment variables, and the version only once it is a plain tag.
       - name: Name the image
@@ -144,7 +153,10 @@ jobs:
           context="images/$directory"
           case $NAME in voice-cuda|voice-rocm|voice-danish-cpu) context=images ;; esac
           read -ra cache <<<"$CACHE"
-          docker buildx build --pull --load --provenance=false "${cache[@]}" "${target[@]}" -t "$TAG" -f "images/$directory/Containerfile" \
+          # The NPU image targets arm64 from an x86 runner; its toolchain stage names amd64 itself.
+          platform=()
+          [[ $NAME == llamacpp-hexagon ]] && platform=(--platform linux/arm64)
+          docker buildx build --pull --load --provenance=false "${cache[@]}" "${platform[@]}" "${target[@]}" -t "$TAG" -f "images/$directory/Containerfile" \
             --label org.opencontainers.image.source="$SOURCE" \
             --label org.opencontainers.image.revision="$REVISION" "$context"
 

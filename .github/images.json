@@ -10,6 +10,7 @@
   "llamacpp": {"runners": ["amd64"], "check": "llama-server --version"},
   "llamacpp-cuda": {"runners": ["arm64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "llamacpp-cuda-x86": {"runners": ["amd64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
+  "llamacpp-hexagon": {"runners": ["amd64"], "check": "test \"$(uname -m)\" = aarch64 && llama-server --version && ls /usr/local/lib/libggml-htp-v73.so /usr/local/lib/libcdsprpc.so /usr/local/lib/libcdsprpc.so.1 /usr/local/lib/libcdsp_default_listener.so >/dev/null && ! ldd /usr/local/bin/llama-server /usr/local/lib/libggml-hexagon.so /usr/local/lib/libcdsprpc.so.1 | grep -q 'not found'"},
   "llamacpp-hy4": {"runners": ["arm64"], "check": "command -v llama-server"},
   "llamacpp-inkling2": {"runners": ["amd64"], "check": "llama-server --version"},
   "sdcpp": {"runners": ["amd64"], "check": "command -v sd-server && ffmpeg -version"},
