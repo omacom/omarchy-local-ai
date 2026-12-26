@@ -146,6 +146,12 @@ for name, mutate, fragment in (
   ("command line key without opt-in", lambda r: r["inputs"].update(key={"arg": "--key"}), "key_on_cmdline = true"),
   ("a positional input other than the model", lambda r: r["inputs"].update(alias={"positional": True}), "only the model can be positional"),
   ("command line key without shell", lambda r: (r.update(key_on_cmdline=True), r["inputs"].update(key={"arg": "--key"})), "needs shell"),
+  ("an env that isn't a table", lambda r: r.update(env=["A=1"]), ".env: must be a table"),
+  ("an env setting the engine's key", lambda r: r.update(env={a.KEY_ENV: "x"}), "not an allowed variable name"),
+  ("an env setting an input's variable", lambda r: r.update(env={"API_KEY": "x"}), "not an allowed variable name"),
+  ("an env with a bad name", lambda r: r.update(env={"lower": "x"}), "not an allowed variable name"),
+  ("an env with an empty value", lambda r: r.update(env={"BACKEND_DEVICES": ""}), "must be a non-empty string"),
+  ("an env setting a reserved name", lambda r: r.update(reserved=r.get("reserved", []) + ["HF_TOKEN"], env={"HF_TOKEN": "x"}), "not an allowed variable name"),
 ):
   changed = copy.deepcopy(runtime)
   mutate(changed)
@@ -255,6 +261,9 @@ check("at the same context a smaller machine takes the smaller setup", a.resolve
 check("at the same context a larger machine takes the larger setup", a.resolve_best(catalog, dict(profile, ram_gib=128), dict(gpu, memory_gib=96))[1]["args"] == ["--parallel", "3"])
 _, argv, _, _ = a.server_invocation(runtime, dict(recipe, server={"args": ["--vision"]}), picked, {"model": "w"}, "model")
 check("a variant's args follow the shared server args", argv[-3:] == ["--vision", "--parallel", "1"])
+check("a runtime's fixed env is valid", not a.validate_runtime("server", dict(runtime, env={"BACKEND_DEVICES": "2"})))
+_, _, fixed_env, _ = a.server_invocation(dict(runtime, env={"BACKEND_DEVICES": "2"}), recipe, picked, {"model": "w"}, "model")
+check("a runtime's fixed env reaches the server", fixed_env.get("BACKEND_DEVICES") == "2")
 for reason, bad in (("non-fitting variants", dict(recipe, variant=[dict(variant, peak_gpu_gib=100)])),
                     ("a runtime that doesn't run on this GPU", dict(recipe, runtime="nvidia-only"))):
   catalog.runtimes["nvidia-only"] = dict(runtime, run={"devices": ["cdi-nvidia"]}, gpus=["nvidia"])
@@ -595,6 +604,11 @@ with patch.object(a, "FASTRPC_NODE", str(node)), patch.object(a, "DMA_HEAP_NODE"
           not rejected["dsp_dir"] and "No DSP firmware" in rejected["issue"])
   (conf / "later.yml").write_text(board.replace("ASUS", "Other") + "missing")
   check("a later file for another board leaves the first match intact", detect_npu() == [npu])
+  for soc in ("x1e80100", "x1p64100", "x1p42100"):
+    (dt / "compatible").write_bytes(f"microsoft,denali\0qcom,{soc}\0".encode())
+    first, = detect_npu()
+    check(f"{soc} has the first generation's NPU, with a 3.5 GiB window", (first["family"], first["memory_gib"], first["issue"]) == ("qualcomm-x1", 3.5, ""), first)
+  check("an X2 Elite runtime can't run on it", not a.runtime_supports(dict(runtime, gpus=["qualcomm-x2-elite"], run={"devices": ["fastrpc"]}), first))
   (dt / "compatible").write_bytes(b"qcom,sm8650\0")
   check("an unsupported SoC offers no NPU", detect_npu() == [])
 
@@ -1570,6 +1584,8 @@ env_rt = copy.deepcopy(rt)
 env_rt["inputs"]["model"] = {"env": "MODEL_PATH"}
 env_text = a.render_container("model", changed, env_rt, variant, roles, gpu, "a" * 16)
 check("environment values are quoted and escaped", 'Environment="MODEL_PATH=/models/50%% $$HOME \\"quoted space\\" \\\\tail"' in env_text)
+fixed_text = a.render_container("model", changed, dict(rt, env={"BACKEND_DEVICES": "2"}), variant, roles, gpu, "a" * 16)
+check("a runtime's fixed env becomes an Environment= line of the unit", 'Environment="BACKEND_DEVICES=2"' in fixed_text)
 positional_rt = copy.deepcopy(runtime)
 positional_rt["command"] = ["server", "serve"]
 positional_rt["inputs"]["model"] = {"positional": True}
@@ -2380,6 +2396,7 @@ lighter = dict(manifest["variant"], peak_ram_gib=manifest["variant"]["peak_ram_g
 with patch.object(a, "choose_gpu", return_value=gpu), patch.object(a, "compatibility", return_value=(lighter, "")):
   check("a variant that now asks for less memory is an update",
         a.pending_update(manifest, SimpleNamespace(recipes={"current": recipe}, runtimes={recipe["runtime"]: runtime}), profile)["settings"])
+check("turning health.prompt on is an update", (update_for(recipe, dict(runtime, health=dict(runtime.get("health", {}), prompt=True))) or {}).get("settings") is True)
 check("a recipe the catalog dropped has no update", a.pending_update(manifest, SimpleNamespace(recipes={}, runtimes={}), profile) is None)
 # A variant set up for the room a shared card had is kept: the larger one the catalog picks is no
 # update, until the recipe stops listing the one that was set up.
@@ -2561,6 +2578,45 @@ for response, succeeds in (([(200, b"")], False),
     else:
       raises("first start refuses failed authentication or wrong model ID", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile))
       check("failed first check stops the model and retains its check obligation", ("stop", a.unit_name(rid)) in [call.args for call in systemctl.call_args_list] and a.load_model(rid)["unchecked"])
+with patch.object(a, "unit_active", return_value=False), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), patch.object(a, "manifest_gpu", return_value=dict(npu, issue="The NPU can't be opened")), patch.object(a, "check_headroom") as headroom, patch.object(a, "systemctl") as systemctl:
+  raises("a start reports why the NPU can't run now", lambda: a._start(SimpleNamespace(recipe=rid), cat, profile))
+  check("a start the NPU can't take starts nothing", not headroom.called and not systemctl.called)
+  check("the panel greys out a model the NPU can't take, with the reason",
+        a.start_fit(a.load_model(rid), profile) == (False, "The NPU can't be opened"))
+# health.prompt: a start isn't done until the model answers one short prompt.
+prompt_rt = dict(rt, health=dict(rt["health"], prompt=True))
+prompt_text = a.render_container("model", changed, prompt_rt, variant, roles, gpu, "a" * 16)
+check("a unit with health.prompt fails its start when the prompt check fails, before it shows as started",
+      0 < prompt_text.find(f"\nExecStartPost={a._quote(a.ENGINE)} answer-check model\n") < prompt_text.find("status --write --started"))
+check("a unit without health.prompt sends no prompt", "answer-check" not in a.render_container("model", changed, rt, variant, roles, gpu, "a" * 16))
+check("an older engine's prompt check is pointed at this one", a.UNIT_HOOK_RE.search("ExecStartPost=/old/engine answer-check model")[2] == "answer-check")
+def failing(error):
+  return patch.object(a.urllib.request, "urlopen", side_effect=error)
+def http_500(body):
+  return a.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, body)
+with failing(http_500(io.BytesIO(b'{"error":{"code":500,"message":"Compute error.","type":"server_error"}}'))):
+  raises("a model that loads but can't compute fails its start, with the server's reason", lambda: a.answer_check(rid, "test-key"), "500: Compute error.")
+for error in (a.urllib.error.URLError("refused"), a.http.client.BadStatusLine("")):
+  with failing(error):
+    raises(f"a model that doesn't answer the prompt fails its start ({type(error).__name__})", lambda: a.answer_check(rid, "test-key"), "didn't answer")
+class CutShort:
+  def read(self, *rest): raise a.http.client.IncompleteRead(b"")
+  def close(self): pass
+with failing(http_500(CutShort())):
+  raises("an error answer cut short still fails the start with its status", lambda: a.answer_check(rid, "test-key"), "answered a prompt with 500")
+with failing(a.urllib.error.URLError("refused")), patch.object(a, "systemctl") as systemctl, patch.object(a, "record_error") as recorded:
+  raises("a model that can't answer fails the unit's start step", lambda: a.cmd_answer_check([rid]), "didn't answer")
+  check("and is stopped instead of loaded again and again", systemctl.call_args.args == ("stop", "--no-block", a.unit_name(rid))
+        and recorded.call_args.args == (rid, "Loaded but can't answer: omarchy models logs shows why"))
+with patch.object(a.urllib.request, "urlopen") as opened:
+  opened.return_value.__enter__.return_value.read.return_value = b'{"choices":[]}'
+  a.cmd_answer_check([rid])
+  sent = opened.call_args.args[0]
+  check("the prompt asks for one token with the model's key",
+        json.loads(sent.data)["max_tokens"] == 1 and sent.unredirected_hdrs.get("Authorization") == f"Bearer {a.ensure_key()}")
+check("health.prompt must be a boolean", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": "yes"}))))
+check("health.prompt is only for an OpenAI API", "health.prompt" in " ".join(a.validate_runtime("server", dict(runtime, api="sdcpp", health={"probe": ["true"], "prompt": True}))))
+check("health.prompt = true validates", not a.validate_runtime("server", dict(runtime, health={"probe": ["true"], "prompt": True})))
 check("a pair's memory is both ranks'", a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, 120.0, 29.0) == 181.0 and a.ram_used_gib({"pair": {"peer": "10.99.1.2"}}, 100.0, 10.0, None, 29.0) == 180.0 and a.ram_used_gib({}, 100.0, 10.0, None, None) == 90.0)
 check("a pair's memory is shown against both machines", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 243.6 and a.nodes_ram_gib({}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 121.9)
 check("a pair's memory total is its own peer's, not a later link's", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}, "profile": {"pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.3", "ram_gib": 60.0}}) == 243.6)

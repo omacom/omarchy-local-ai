@@ -202,15 +202,17 @@ MIN_AMD_UNIFIED_CU = 8
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
 VENDORS = ("amd", "intel", "nvidia", "qualcomm")
-# The device tree names the Snapdragon SoC. On Hexagon v81 each CDSP user process
-# has a 32-bit address space, of which 3.7 GiB is available for model buffers.
-QUALCOMM_NPU_FAMILIES = {"qcom,glymur": "qualcomm-x2-elite"}
-QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x2-elite": 3.7}
+# The device tree names the Snapdragon SoC. The X1 Elite and X1 Plus carry the same Hexagon v73,
+# the X2 Elite v81. Each CDSP user process has a 32-bit address space, and this much of it is
+# available for model buffers.
+QUALCOMM_NPU_FAMILIES = {"qcom,x1e80100": "qualcomm-x1", "qcom,x1p64100": "qualcomm-x1", "qcom,x1p42100": "qualcomm-x1",
+                         "qcom,glymur": "qualcomm-x2-elite"}
+QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x1": 3.5, "qualcomm-x2-elite": 3.7}
 FASTRPC_NODE = "/dev/fastrpc-cdsp"
 DMA_HEAP_NODE = "/dev/dma_heap/system"
 # Firmware packages map each device tree model to its DSP folder in conf.d.
 QCOM_CONFIG_DIR = "/usr/share/qcom"
-# HexEngine opens an unsigned CDSP process. FastRPC cannot use the signed shell for it.
+# HexEngine and llama.cpp open an unsigned CDSP process. FastRPC cannot use the signed shell for it.
 FASTRPC_SHELL = "fastrpc_shell_unsigned_3"
 SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/+-]+$")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
@@ -1307,6 +1309,11 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for index, part in enumerate(probe):
       _safe_string(part, f"{where}.health.probe[{index}]", errors)
+  if isinstance(health, dict) and "prompt" in health:
+    if not isinstance(health["prompt"], bool):
+      errors.append(f"{where}.health.prompt: must be true or false")
+    elif health["prompt"] and runtime.get("api", "openai") != "openai":
+      errors.append(f"{where}.health.prompt: only an OpenAI API takes a prompt")
   command = runtime.get("command", [])
   if not isinstance(command, list):
     errors.append(f"{where}.command: must be a list")
@@ -1382,6 +1389,17 @@ def validate_runtime(rid, runtime, root=None):
       errors.append(f"{where}.inputs.key: {target} doesn't name a key")
     if kind == "env" and target == KEY_ENV:
       errors.append(f"{where}.inputs.{name}: {KEY_ENV} belongs to Omarchy")
+  # Fixed environment for the server, such as a backend's device setup; an input's own variable
+  # and the key's stay the engine's.
+  fixed_env = runtime.get("env", {})
+  if not isinstance(fixed_env, dict):
+    errors.append(f"{where}.env: must be a table")
+    fixed_env = {}
+  for name, value in fixed_env.items():
+    if not ENV_RE.match(name) or name == KEY_ENV or ("env", name) in targets or name in reserved:
+      errors.append(f"{where}.env.{name}: not an allowed variable name ({KEY_ENV}, the inputs' variables "
+                    "and reserved names are the engine's)")
+    _safe_string(value, f"{where}.env.{name}", errors)
   api = runtime.get("api", "openai")
   if api not in APIS:
     errors.append(f"{where}.api: must be one of {', '.join(APIS)}")
@@ -3117,7 +3135,7 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   for name, value in recipe.get("sampling", {}).items():
     values[name] = f"{value:g}" if isinstance(value, float) else str(value)
   argv = list(runtime.get("command", []))
-  env = {}
+  env = dict(runtime.get("env", {}))
   skipped = []
   for name in STANDARD_INPUTS:
     value = values.get(name)
@@ -3297,6 +3315,9 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
       f"ExecStartPre={engine} link-worker start {rid}",
       f"ExecStopPost=-{engine} link-worker stop {rid}",
     ]
+  if runtime["health"].get("prompt"):
+    # Every start, a restart by systemd too, fails unless the model answers a prompt.
+    lines.append(f"ExecStartPost={engine} answer-check {rid}")
   lines += [
     # The local models panel watches status.json; every start, stop and crash rewrites it.
     # Each hook says how the transition ended: systemd still reports it as
@@ -3862,6 +3883,30 @@ def post_start_checks(rid, key, runtime=None):
     ids = []
   if rid not in ids:
     raise LocalError(f"Port {port_for(rid)} is serving {', '.join(map(str, ids)) or 'an unknown model'}, not {rid}")
+
+
+def answer_check(rid, key):
+  """Has a model answer one short prompt. Its health route can pass while it can't compute:
+  llama.cpp on the NPU keeps serving after the NPU fails to map a buffer, and answers each prompt
+  with an error."""
+  body = json.dumps({"model": rid, "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1,
+                     "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}).encode()
+  request = urllib.request.Request(f"{endpoint(rid)}/chat/completions", data=body, headers={
+    "Content-Type": "application/json", "User-Agent": "omarchy-agent-local"})
+  request.add_unredirected_header("Authorization", f"Bearer {key}")
+  try:
+    with urllib.request.urlopen(request, timeout=300) as response:
+      response.read(HTTP_MAX_BYTES)
+  except urllib.error.HTTPError as error:
+    try:
+      message = json.loads(error.read(HTTP_MAX_BYTES)).get("error", {}).get("message", "")
+    except (ValueError, AttributeError, OSError, http.client.HTTPException):
+      message = ""
+    raise LocalError(f"The model loaded but answered a prompt with {error.code}{': ' + message if message else ''}",
+                     "Loaded but can't answer: omarchy models logs shows why") from None
+  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as error:
+    raise LocalError(f"The model loaded but didn't answer a prompt: {error}",
+                     "Loaded but can't answer: omarchy models logs shows why") from None
 
 
 def warmup_vocabulary(rid, fileset):
@@ -4674,6 +4719,18 @@ def pair_remove(manifest, local_only=False):
       os.unlink(path)
 
 
+def cmd_answer_check(argv):
+  rid, = argv
+  try:
+    answer_check(rid, ensure_key())
+  except LocalError as error:
+    # Loading it again would fail the same way, so systemd isn't left to retry.
+    record_error(rid, error.short)
+    systemctl("stop", "--no-block", unit_name(rid))
+    raise
+  return 0
+
+
 def cmd_link_worker(argv):
   parser = argparse.ArgumentParser(prog="omarchy models link-worker")
   parser.add_argument("action", choices=("start", "stop"))
@@ -5226,7 +5283,7 @@ class Lock:
 # A model unit's hooks: the command each runs the engine by, then the engine's subcommand. Units
 # an older engine wrote run it through Omarchy's wrapper on the user manager's PATH, which needn't
 # hold Omarchy's bin; others name the path of whichever engine wrote them.
-UNIT_HOOK_RE = re.compile(r'^(Exec(?:StartPre|StartPost|StopPost)=-?)(?:"(?:[^"\\]|\\.)*"|/usr/bin/env \S+|\S+) (link-worker|status) ', re.M)
+UNIT_HOOK_RE = re.compile(r'^(Exec(?:StartPre|StartPost|StopPost)=-?)(?:"(?:[^"\\]|\\.)*"|/usr/bin/env \S+|\S+) (answer-check|link-worker|status) ', re.M)
 # Older engines also ordered model units after graphical-session.target, which forced compositor
 # teardown to wait for container stop/removal on logout and shutdown.
 LEGACY_SESSION_ORDER_RE = re.compile(r'^After=graphical-session\.target\n?', re.M)
@@ -5916,6 +5973,7 @@ def pending_update(manifest, catalog, profile):
                             # What starting it asks of the machine's memory.
                             or variant != manifest["variant"]
                             or runtime.get("warmup") != manifest["runtime"].get("warmup")
+                            or runtime.get("health", {}).get("prompt") != manifest["runtime"].get("health", {}).get("prompt")
                             # What the agent overlays are written from, beside the server's own settings.
                             or recipe.get("reasoning_efforts") != manifest["recipe"].get("reasoning_efforts")
                             or render_container(rid, recipe, dict(runtime, image=manifest["image"]), variant, *setup)
@@ -8754,6 +8812,7 @@ COMMANDS = {
   "resolve": cmd_resolve,
   "link": cmd_link,
   "link-worker": cmd_link_worker,
+  "answer-check": cmd_answer_check,
   "share-proxy": cmd_share_proxy,
 }
 

@@ -1,0 +1,16 @@
+diff --git a/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+index 9775b62..cfc91b1 100644
+--- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -3737,6 +3737,11 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
+     // Update vmem default
+     opt_vmem  = opt_arch >= 75 ? HTP_OP_MAX_VMEM_DEFAULT : 3000 * MiB;
+     opt_dma64 = opt_arch > 79 && (!str_dma64 || atoi(str_dma64) != 0);
++    if (!opt_dma64) {
++        // The 32-bit IOVA window fragments with large buffers: each mapping is aligned to its size rounded up to a power of two
++        opt_mbuf_dyn    = 256 * MiB;
++        opt_mbuf_static = 256 * MiB;
++    }
+ 
+     auto RE_ICASE = std::regex_constants::icase;
+ 
