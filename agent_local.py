@@ -201,7 +201,18 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "nvidia", "qualcomm")
+# The device tree names the Snapdragon SoC. On Hexagon v81 each CDSP user process
+# has a 32-bit address space, of which 3.7 GiB is available for model buffers.
+QUALCOMM_NPU_FAMILIES = {"qcom,glymur": "qualcomm-x2-elite"}
+QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x2-elite": 3.7}
+FASTRPC_NODE = "/dev/fastrpc-cdsp"
+DMA_HEAP_NODE = "/dev/dma_heap/system"
+# Firmware packages map each device tree model to its DSP folder in conf.d.
+QCOM_CONFIG_DIR = "/usr/share/qcom"
+# HexEngine opens an unsigned CDSP process. FastRPC cannot use the signed shell for it.
+FASTRPC_SHELL = "fastrpc_shell_unsigned_3"
+SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/+-]+$")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
@@ -241,13 +252,13 @@ ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 ARG_RE = re.compile(r"^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-# Run options a runtime may ask for, each mapped to exactly one Quadlet line. Read-only root,
+# Run options a runtime may ask for, mapped to fixed Quadlet directives. Read-only root,
 # capabilities and privileges are not options: every container gets the same. The network is
 # the internal one, except for runtimes whose ranks span two machines (network = "fabric"):
 # they share the host's network namespace to reach each other over the ConnectX-7 link, and
 # their API is bound to loopback by the engine.
 RUN_OPTIONS = {
-  "devices": ("render", "kfd", "cdi-nvidia", "infiniband"),
+  "devices": ("render", "kfd", "cdi-nvidia", "infiniband", "fastrpc"),
   "group_add": ("keep-groups",),
   "memlock": ("unlimited",),
   "network": ("fabric",),
@@ -344,7 +355,7 @@ def _read(path, default=""):
   try:
     with open(path) as handle:
       return handle.read().strip()
-  except OSError:
+  except (OSError, UnicodeDecodeError):
     return default
 
 
@@ -588,6 +599,122 @@ def _nvidia_smi(query, device=None):
   return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def _yaml_pair(text):
+  """Read one block YAML key and value, ignoring a trailing comment. FastRPC's machine
+  files use plain or quoted scalars without escapes."""
+  def scalar(text):
+    if text.startswith(("'", '"')):
+      end = text.find(text[0], 1)
+      if end < 0 or "\\" in text[1:end]:
+        return None, ""
+      return text[1:end], text[end + 1:]
+    end = len(text)
+    for mark in (": ", " #"):
+      if mark in text:
+        end = min(end, text.index(mark))
+    if text[:end].endswith(":"):
+      end -= 1
+    return text[:end].strip(), text[end:]
+  key, rest = scalar(text)
+  if key is None or not rest.startswith(":"):
+    return None
+  value = rest[1:].strip()
+  if not value or value.startswith("#"):
+    return key, ""
+  value, rest = scalar(value)
+  if value is None or (rest.strip() and not rest.strip().startswith("#")):
+    return None
+  return key, value
+
+
+def qualcomm_machines(text):
+  """Map device tree models to DSP_LIBRARY_PATH under the top-level machines key.
+  Only the indented block mappings used in FastRPC's conf.d files are supported."""
+  machines, in_machines, machine, machine_indent = {}, False, None, None
+  for line in text.splitlines():
+    body = line.lstrip(" ")
+    if not body or body.startswith("#"):
+      continue
+    if body.startswith("\t"):
+      return {}
+    indent = len(line) - len(body)
+    pair = _yaml_pair(body)
+    if indent == 0:
+      in_machines, machine = pair == ("machines", ""), None
+    elif in_machines and pair:
+      key, value = pair
+      if machine_indent is None or indent <= machine_indent:
+        machine_indent, machine = indent, (key if not value else None)
+      elif machine is not None and key == "DSP_LIBRARY_PATH":
+        machines[machine] = value
+  return machines
+
+
+def qualcomm_dsp_dir(model, config_dir=QCOM_CONFIG_DIR):
+  """Find the DSP folder selected by the last conf.d file naming this model in filename
+  order. The folder will be bind mounted, so resolve symlinks before checking containment."""
+  root = os.path.realpath(config_dir)
+  conf = os.path.join(root, "conf.d")
+  try:
+    names = sorted(os.listdir(conf), reverse=True)
+  except OSError:
+    return None
+  value = None
+  for name in names:
+    if not name.endswith((".yaml", ".yml")):
+      continue
+    value = qualcomm_machines(_read(os.path.join(conf, name))).get(model)
+    # An explicit empty path clears a mapping from an earlier file.
+    if value is not None:
+      break
+  if not value or os.path.isabs(value):
+    return None
+  folder = os.path.realpath(os.path.join(root, value))
+  if (SAFE_PATH_RE.fullmatch(folder) and folder.startswith(root.rstrip("/") + "/")
+      and os.path.isfile(os.path.join(folder, "cdsp", FASTRPC_SHELL))):
+    return folder
+  return None
+
+
+def qualcomm_npus(dt_root="/sys/firmware/devicetree/base", config_dir=QCOM_CONFIG_DIR):
+  """Keep a supported NPU in the profile even when it lacks device access or firmware,
+  so setup and start can report the problem."""
+  compatible = _read(os.path.join(dt_root, "compatible")).split("\0")
+  family = next((QUALCOMM_NPU_FAMILIES[c] for c in compatible if c in QUALCOMM_NPU_FAMILIES), None)
+  if not family:
+    return []
+  model = _read(os.path.join(dt_root, "model")).rstrip("\0")
+  dsp_dir = qualcomm_dsp_dir(model, config_dir)
+  nodes = (FASTRPC_NODE, DMA_HEAP_NODE)
+  missing = [node for node in nodes if not os.path.exists(node)]
+  closed = [node for node in nodes if node not in missing and not os.access(node, os.R_OK)]
+  if missing:
+    issue = (f"Missing {' and '.join(missing)}. Check the FastRPC and DMA heap drivers "
+             "and the DSP firmware if the compute DSP hasn't started.")
+  elif closed:
+    issue = (f"Cannot read {' and '.join(closed)}. Omarchy's NPU udev rule grants access to the user "
+             "logged in at the machine. Check permissions with getfacl.")
+  elif not dsp_dir:
+    issue = (f"No DSP firmware found for {model or 'unknown model'}. Check the machine's firmware "
+             f"package and its FastRPC mapping in {config_dir}/conf.d.")
+  else:
+    issue = ""
+  memory = QUALCOMM_NPU_MEMORY_GIB[family]
+  return [{
+    "vendor": "qualcomm",
+    "family": family,
+    "render_node": "",
+    "vram_gib": 0,
+    "gtt_gib": 0,
+    "unified": True,
+    "memory_gib": memory,
+    "max_memory_gib": memory,
+    "dsp_dir": dsp_dir or "",
+    "issue": issue,
+    "sysfs": "",
+  }]
+
+
 def nvidia_gpus():
   gpus = []
   for line in _nvidia_smi("index,name,memory.total,compute_cap,uuid,driver_version"):
@@ -770,6 +897,8 @@ def machine_profile():
   for gpu in intel_gpus(ram):
     gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram, tiny)
     gpus.append(gpu)
+  if platform == "aarch64-qualcomm":
+    gpus.extend(qualcomm_npus())
   if platform in NVIDIA_UNIFIED_FAMILIES:
     # CUDA runtimes need NVIDIA_DRIVER_FLOOR; a driver that can't be read is left empty and allowed.
     driver = next(iter(_nvidia_smi("driver_version")), "")
@@ -1133,7 +1262,7 @@ def validate_runtime(rid, runtime, root=None):
           errors.append(f"{where}.review: {error}")
   # The GPUs its image works on, each a vendor or a GPU class (or ["cpu"] for CPU-only runtimes),
   # and only what its devices reach: an NVIDIA GPU through CDI, an AMD or Intel one through the
-  # render node, CPU with no GPU devices.
+  # render node, a Qualcomm NPU through FastRPC, CPU with no GPU devices.
   gpus = runtime.get("gpus")
   devices = runtime["run"].get("devices", []) if isinstance(runtime.get("run"), dict) else []
   devices = devices if isinstance(devices, list) else []
@@ -1145,7 +1274,14 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if vendor == "qualcomm":
+        reachable = "fastrpc" in devices and not any(d in devices for d in ("render", "kfd", "cdi-nvidia"))
+      elif vendor == "nvidia":
+        reachable = "cdi-nvidia" in devices and "fastrpc" not in devices
+      else:
+        reachable = ("render" in devices and "cdi-nvidia" not in devices and "fastrpc" not in devices
+                     and (vendor != "intel" or "kfd" not in devices))
+      if not reachable:
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]
@@ -1955,6 +2091,8 @@ def compatibility(catalog, rid, profile, gpu, ctx=None):
       return None, (f"runtime {recipe.get('runtime')} needs NVIDIA driver {runtime.get('nvidia_driver', NVIDIA_DRIVER_FLOOR)} or newer, "
                     f"this machine has {gpu['driver_version']}")
     return None, f"runtime {recipe.get('runtime')} can't run on {gpu['family']}"
+  if gpu.get("issue"):
+    return None, gpu["issue"]
   return pick_variant(recipe, profile, gpu, ctx)
 
 
@@ -2996,6 +3134,13 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   return entrypoint, argv, env, skipped
 
 
+def dsp_volume(gpu):
+  dsp_dir = gpu.get("dsp_dir") or ""
+  if not SAFE_PATH_RE.fullmatch(dsp_dir):
+    raise LocalError("No DSP firmware folder for the NPU on this machine")
+  return f"Volume={dsp_dir}:/vendor/dsp:ro"
+
+
 def device_lines(runtime, gpu):
   lines = []
   for device in runtime.get("run", {}).get("devices", []):
@@ -3008,6 +3153,8 @@ def device_lines(runtime, gpu):
       lines.append(f"AddDevice=nvidia.com/gpu={target}")
     elif device == "infiniband":
       lines.append("AddDevice=/dev/infiniband")
+    elif device == "fastrpc":
+      lines += [f"AddDevice={FASTRPC_NODE}", f"AddDevice={DMA_HEAP_NODE}", dsp_volume(gpu)]
   return lines
 
 
@@ -3575,11 +3722,19 @@ def preflight(runtime, gpu):
   for path in ("/etc/subuid", "/etc/subgid"):
     if not any(line.split(":", 1)[0] == user for line in _read(path).splitlines()):
       raise LocalError(f"{path} has no range for {user}; rootless Podman needs one (sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {user})")
+  if gpu.get("issue"):
+    raise LocalError(gpu["issue"])
+  if "fastrpc" in runtime.get("run", {}).get("devices", []):
+    dsp_dir = gpu.get("dsp_dir") or ""
+    if not os.path.isdir(dsp_dir):
+      raise LocalError(f"The NPU's DSP firmware folder {dsp_dir} is gone. Reinstall the machine's firmware package.")
   for line in device_lines(runtime, gpu):
-    device = line.split("=", 1)[1]
+    device = line.removeprefix("AddDevice=")
     if device == "/dev/infiniband":
       continue
-    if device.startswith("/dev/") and not os.access(device, os.R_OK | os.W_OK):
+    # FastRPC opens both nodes read-only.
+    mode = os.R_OK if device in (FASTRPC_NODE, DMA_HEAP_NODE) else os.R_OK | os.W_OK
+    if device.startswith("/dev/") and not os.access(device, mode):
       raise LocalError(f"{device} isn't accessible to {user}; add the user to its group (ls -l {device}) and log in again")
   if runtime.get("pair"):
     if not os.path.isdir("/dev/infiniband"):
@@ -5122,7 +5277,7 @@ def start_unit(rid):
   return time.time() - started
 
 
-def require_idle_voice_unit(rid):
+def require_idle_unit(rid):
   if unit_props(rid, "ActiveState").get("ActiveState", "") not in ("", "inactive", "failed"):
     raise LocalError(f"{rid} already has a live unit")
 
@@ -5135,7 +5290,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
   was_running = unit_active(rid)
   container_text = render_container(rid, recipe, runtime, manifest["variant"], manifest["roles"], gpu, manifest["fileset"])
   if not replace_running:
-    require_idle_voice_unit(rid)
+    require_idle_unit(rid)
   elif was_running:
     say(f"Restarting {rid} with the new setup (its in-flight requests are interrupted)")
     write_status(catalog, profile, {rid: "deactivating"})
@@ -5147,7 +5302,7 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
     before_ram, before_gpu = check_headroom(manifest["variant"], gpu)
     before_peer = peer_free_gib(manifest)
     if not replace_running:
-      require_idle_voice_unit(rid)
+      require_idle_unit(rid)
     setting_up = True
     write_unit_files(rid, container_text)
     write_pair_setup(manifest)
@@ -5274,9 +5429,9 @@ def cmd_use(argv):
       if args.for_voice:
         if load_model(rid) is not None:
           return _start(argparse.Namespace(recipe=rid, voice_requested_ms=args.voice_requested_ms), catalog, profile)
-        require_idle_voice_unit(rid)
+        require_idle_unit(rid)
         variant, _ = admit_voice_variant(catalog.recipes[rid], variant, profile, gpu, args.ctx)
-        require_idle_voice_unit(rid)
+        require_idle_unit(rid)
         owner = (load_installing(rid) or {}).get("pid")
         if owner != os.getpid() and setup_process(owner):
           raise LocalError(f"{rid} is already being set up")
@@ -5450,7 +5605,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
       check_headroom(variant, gpu)
     except LocalError as error:
       if for_voice:
-        require_idle_voice_unit(rid)
+        require_idle_unit(rid)
       write_unit_files(rid, render_container(rid, recipe, runtime, variant, roles, gpu, fileset))
       write_pair_setup(manifest)
       clear_error(rid)
@@ -5551,6 +5706,8 @@ def start_fit(manifest, profile):
     gpu = manifest_gpu(profile, manifest)
   except LocalError as error:
     return False, error.short
+  if gpu.get("issue"):
+    return False, gpu["issue"]
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > gpu["memory_gib"]:
     return False, gpu_short_error(variant, gpu).short
   try:
@@ -6005,8 +6162,11 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
   memory, the GPU memory mapped from system RAM (GTT) that the driver charges to no cgroup,
   counted once per GPU client however many descriptors, or processes forked after opening the
   GPU, share it, and any discrete NVIDIA VRAM held by those processes (a discrete AMD card's VRAM
-  is charged as drm-memory-vram, which this leaves out like any VRAM). The file cache they read
-  weights through isn't held: the kernel counts it as available, and frees it under pressure."""
+  is charged as drm-memory-vram, which this leaves out like any VRAM), and the buffers they
+  allocated from the system DMA heap, where FastRPC puts an NPU model's weights and caches: pinned
+  pages charged to no cgroup, counted once per buffer however many descriptors share it. The file
+  cache they read weights through isn't held: the kernel counts it as available, and frees it
+  under pressure."""
   base = os.path.join(cgroup_root, cgroup.lstrip("/"))
   held = 0
   for line in _read(os.path.join(base, "memory.stat")).splitlines():
@@ -6018,6 +6178,7 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
     if "cgroup.procs" in files:
       pids += [pid for pid in _read(os.path.join(folder, "cgroup.procs")).split() if pid.isdigit()]
   clients = {}
+  dma_bufs = {}
   for pid in pids:
     try:
       names = os.listdir(os.path.join(proc, pid, "fdinfo"))
@@ -6028,11 +6189,13 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
       for line in _read(os.path.join(proc, pid, "fdinfo", name)).splitlines():
         key, _, value = line.partition(":")
         fields[key] = value.strip()
+      if fields.get("exp_name") == "system" and fields.get("size", "").isdigit():
+        dma_bufs[fields.get("ino") or (pid, name)] = int(fields["size"])
       client = fields.get("drm-client-id")
       gtt = fields.get("drm-memory-gtt", "").split()
       if client and gtt and gtt[0].isdigit():
         clients[(fields.get("drm-pdev", ""), client)] = int(gtt[0]) * (1024 if gtt[1:] == ["KiB"] else 2**20 if gtt[1:] == ["MiB"] else 1)
-  return held + sum(clients.values()) + _nvidia_compute_vram_bytes(pids)
+  return held + sum(clients.values()) + sum(dma_bufs.values()) + _nvidia_compute_vram_bytes(pids)
 
 
 def held_vram_bytes(cgroup, cgroup_root="/sys/fs/cgroup", device=None):
@@ -6389,8 +6552,12 @@ def _start(args, catalog, profile):
   requested_ms = voice_requested_ms if voice_requested_ms is not None else started * 1000
   write_status(catalog, profile, {rid: "activating"})
   evict_idle_weights(keep=[rid])
+  runtime = manifest.get("runtime") or {}
   variant = manifest["variant"]
   try:
+    # Firmware or device access may have changed since setup.
+    if gpu.get("issue"):
+      raise LocalError(gpu["issue"])
     if voice_requested_ms is not None:
       variant, (before_ram, before_gpu) = admit_voice_variant(manifest["recipe"], variant, profile, gpu, variant.get("ctx"))
       check_tiny_only(variant, profile, gpu)
@@ -6401,13 +6568,17 @@ def _start(args, catalog, profile):
       before_ram, before_gpu = check_headroom(variant, gpu)
     if manifest.get("image"):
       ensure_image(manifest["image"])
+    saved_unit = _read(quadlet_path(rid))
+    # A firmware update can move the DSP folder without changing the model's setup.
+    devices = runtime.get("run", {}).get("devices", [])
+    dsp_moved = "fastrpc" in devices and dsp_volume(gpu) not in saved_unit.splitlines()
     voice_setup = "# Running a Voice memory variant\n"
-    if variant != manifest["variant"] or _read(quadlet_path(rid)).startswith(voice_setup):
-      require_idle_voice_unit(rid)
-      container = render_container(rid, manifest["recipe"], manifest["runtime"], variant,
-                                   manifest["roles"], gpu, manifest["fileset"])
+    variant_changed = variant != manifest["variant"]
+    if variant_changed or saved_unit.startswith(voice_setup) or dsp_moved:
+      require_idle_unit(rid)
+      container = render_container(rid, manifest["recipe"], runtime, variant, manifest["roles"], gpu, manifest["fileset"])
       # Keep the live unit's variant for systemd restarts. The next text start restores the saved setup.
-      write_unit_files(rid, (voice_setup if variant != manifest["variant"] else "") + container)
+      write_unit_files(rid, (voice_setup if variant_changed else "") + container)
     write_pair_setup(dict(manifest, variant=variant))
   except LocalError as error:
     record_error(rid, error.short)
@@ -6442,13 +6613,13 @@ def _start(args, catalog, profile):
     # Timed from the same moment the panel's bar starts from, the click.
     write_atomic(load_seconds_path(rid), f"{time.time() - started:.1f}\n")
     # Still shown as starting while it warms up.
-    warm_up(rid, manifest["fileset"], ensure_key(), manifest.get("runtime") or {}, publish=lambda: write_status(catalog, profile))
+    warm_up(rid, manifest["fileset"], ensure_key(), runtime, publish=lambda: write_status(catalog, profile))
   write_status(catalog, profile)
   if result.returncode != 0:
     raise LocalError(f"{rid} didn't start: {result.stderr.strip()}\n{journal_tail(rid)}")
   if manifest.get("unchecked"):
     try:
-      post_start_checks(rid, ensure_key(), manifest.get("runtime"))
+      post_start_checks(rid, ensure_key(), runtime)
     except LocalError as error:
       stop_unit(rid)
       record_error(rid, error.short)
@@ -6861,7 +7032,9 @@ def _remove_files(rid, setup_image=None, *, keep_blobs=None, keep_images=()):
 
 
 def cmd_profile(argv):
-  argparse.ArgumentParser(prog="omarchy models profile").parse_args(argv)
+  parser = argparse.ArgumentParser(prog="omarchy models profile")
+  parser.add_argument("--json", action="store_true", help="print the machine profile as JSON (the default)")
+  parser.parse_args(argv)
   profile = machine_profile()
   print(json.dumps(profile, indent=2))
   return 0

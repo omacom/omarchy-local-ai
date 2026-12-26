@@ -62,7 +62,7 @@ The real records are the examples and source of values:
 | --- | --- |
 | [catalog.toml](../catalog.toml) | The catalog schema, 1. |
 | [recipes/](../recipes/) | Name, runtime, pinned artifacts, measured hardware, context variants, sampling and optional server arguments. `kind` is `text` (the default: chat models for the agents), `image` (image generation, whose variants may omit `ctx`), `video` (clips), `music` (songs; `vocals = false` marks an instrumental-only model), `voice` (speech-to-text, text-to-speech, VAD and turn detection), or `upscale` (image super-resolution, resolved by `omarchy media upscale` via `omarchy-local-ai resolve upscale`), which run like image models. Vendor names the panel logo; architecture is `dense` or `moe`; `input` is `["text"]` (the default) or `["text", "image"]`, which the agent overlays declare so agents can send screenshots. `reasoning_efforts` lists the reasoning efforts a text model's chat template takes (of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), for one that refuses the rest with a 400: pi's overlay then maps each of its thinking levels to the nearest effort listed, the higher of two as near, and offers `xhigh` and `max` only when listed. `experimental = true` keeps a recipe for trying by name: `list` and the panel leave it out until it's set up (`list --experimental` shows it), `use <recipe>` says so, and `best.toml` can't recommend it. It needs the same pinned image, review and measurement as any other. `retired = true` marks a recipe no longer offered, kept so a setup of it keeps working: `list` and the panel leave it out the same way (`list --retired` shows it), and `best.toml` can't recommend it. A recipe is one or the other, not both. |
-| [runtimes/](../runtimes/) | Digest-pinned image, `gpus` (the vendors, `amd`, `intel` or `nvidia`, GPU classes such as `amd-strix-halo`, `nvidia-discrete` for discrete NVIDIA GPUs, or `["cpu"]` for CPU-only runtimes with no GPU devices, each reachable through its devices), optional `compute_caps` (e.g. `["8.6", "8.9", "12.0+"]`, gating CUDA images to the compute capabilities their kernels were built for) (a runtime using `cdi-nvidia` also needs NVIDIA driver 615 or newer, `NVIDIA_DRIVER_FLOOR`, since most CUDA images are built with CUDA 13.4, unless it names an older major version it works on as `nvidia_driver`, e.g. `580`), tier, port, command, standard input mappings, reserved options, nonempty `health.probe` argv and `api` (`openai`, the default, `sdcpp`, `acestep`, `sa3`, `voice`, `voice-recognition` or `upscale`), which selects the post-start check; an `openai` runtime must map `alias`. A single-machine runtime may name a `prepare = { command, gib }`: what its image makes from the file set before the first start, and the disk that takes, mounted read-only at `/prepared` (see Lifecycle). A paired runtime adds `listen` (its bind flags), `@PORT@` in its probe and a `[pair]` table: `nodes = 2`, `master_port`, optional `prepare` and `worker` commands (without one, rank 1 runs the head's own invocation, for servers that compare the ranks' arguments), an optional served `model` under `/prepared`, an optional `state` path where each rank's folder is mounted writable for the server's caches (else read-only at `/prepared`), an optional `keep` list of paths in that folder an update carries over (see Lifecycle), and `env`, `head_env` and `worker_env` (any names but the link's `NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA` and `NCCL_IB_GID_INDEX`, which the engine sets), whose values may hold `@RANK@`, `@WORLD@`, `@MASTER_ADDR@`, `@MASTER_PORT@`, `@CTX@`, `@RDMA_DEVICES@`, `@GID_INDEX@` and `@SOCKET_IFNAME@`. |
+| [runtimes/](../runtimes/) | Digest-pinned image, `gpus` (the vendors, `amd`, `intel`, `nvidia` or `qualcomm`, GPU classes such as `amd-strix-halo`, `nvidia-discrete` for discrete NVIDIA GPUs, or `["cpu"]` for CPU-only runtimes with no GPU devices, each reachable through its devices), optional `compute_caps` (e.g. `["8.6", "8.9", "12.0+"]`, gating CUDA images to the compute capabilities their kernels were built for) (a runtime using `cdi-nvidia` also needs NVIDIA driver 615 or newer, `NVIDIA_DRIVER_FLOOR`, since most CUDA images are built with CUDA 13.4, unless it names an older major version it works on as `nvidia_driver`, e.g. `580`), tier, port, command, standard input mappings, reserved options, nonempty `health.probe` argv and `api` (`openai`, the default, `sdcpp`, `acestep`, `sa3`, `voice`, `voice-recognition` or `upscale`), which selects the post-start check; an `openai` runtime must map `alias`. A single-machine runtime may name a `prepare = { command, gib }`: what its image makes from the file set before the first start, and the disk that takes, mounted read-only at `/prepared` (see Lifecycle). A paired runtime adds `listen` (its bind flags), `@PORT@` in its probe and a `[pair]` table: `nodes = 2`, `master_port`, optional `prepare` and `worker` commands (without one, rank 1 runs the head's own invocation, for servers that compare the ranks' arguments), an optional served `model` under `/prepared`, an optional `state` path where each rank's folder is mounted writable for the server's caches (else read-only at `/prepared`), an optional `keep` list of paths in that folder an update carries over (see Lifecycle), and `env`, `head_env` and `worker_env` (any names but the link's `NCCL_SOCKET_IFNAME`, `NCCL_IB_HCA` and `NCCL_IB_GID_INDEX`, which the engine sets), whose values may hold `@RANK@`, `@WORLD@`, `@MASTER_ADDR@`, `@MASTER_PORT@`, `@CTX@`, `@RDMA_DEVICES@`, `@GID_INDEX@` and `@SOCKET_IFNAME@`. |
 | [reviews/](../reviews/) | Third-party image digest, publisher, reviewer, date, license URL/hash and checked properties. |
 | [measurements/](../measurements/) | Speed and memory per chip, the evidence `best.toml` recommends by, artifact identities, context, memory, load time and short, long and code-edit prompt timings; for an image model, seconds per image at a size and step count instead. |
 | [best.toml](../best.toml) | Unique classes requiring `gpu` (or `"cpu"` for CPU-universal fallbacks) and exactly one of `ram_class` (unified GPUs and CPU) or `vram_class` (discrete GPUs), with ordered lists of models measured on that GPU class. `recipes` holds text models for agents, `voice_brains` holds text models for Voice replies, and `images`, `videos`, `music`, `voice` and `upscalers` hold their respective recipe kinds. A class needs at least one list. A machine with no list at its own class takes it from the nearest smaller class of the same GPU that has one, or from the `cpu` class when `best.toml` lists one for that use. |
@@ -82,7 +82,7 @@ and caches; they follow the same rules and may not repeat a flag the server argu
 
 Runtime inputs specify one mapping per supported standard input (`model`, `draft`, `text_encoder`, `vae`, `ctx`, `alias`, `key`, `temperature`, `top_p`, `top_k`). They take an argument or environment variable, with `file_arg` also available for the key on a single-node runtime. The model can be `{ positional = true }`, placed right after
 the command for servers that take it bare (`serve <dir>`). Run options support a `devices` list (`render`, `kfd`,
-`cdi-nvidia`), scalar `group_add = "keep-groups"`, scalar `memlock = "unlimited"`,
+`cdi-nvidia`, `fastrpc`), scalar `group_add = "keep-groups"`, scalar `memlock = "unlimited"`,
 numeric `shm_size_gib` greater than zero and at most 16, scalar `tmpfs = "/tmp"` for a writable
 tmpfs at `/tmp` under the read-only root, `infiniband` among the
 devices and scalar `network = "fabric"` for paired runtimes. Other run options are
@@ -111,6 +111,30 @@ In Tiny (Hyprland alone), the reserve is 6 GiB for every recipe, and an AMD or I
 The 32 GB RTX Spark class recommends Qwen4 35B-A3B IQ3_XXS first for text and Voice replies, with Inkling 2 Mini IQ3_S at 64K as the alternative. The measured 128K Qwen4 preset leaves 6.39 GiB outside the model on the capped N1x. The Voice first-clause timing in `best.toml` was measured at 32K for Qwen4.
 
 Qwen4 35B-A3B IQ3_S at 64K leaves about 3 GiB for the desktop on a 32 GB RTX Spark N1x. To try this preset, run `omarchy models use qwen4-35b-a3b-iq3s-llamacpp-cuda-arm64`.
+
+On `aarch64-qualcomm`, the device tree compatible string `qcom,glymur` identifies the
+Snapdragon X2 Elite's Hexagon v81 NPU. The engine lists it as a unified GPU
+(`qualcomm-x2-elite`). Each compute DSP process can map 3.7 GiB of model buffers in
+its 32-bit address space, regardless of system RAM. A variant's `peak_gpu_gib`
+measures the space needed in that window. Its `peak_ram_gib` includes the buffers
+and the rest of the model's host memory.
+
+A Qualcomm runtime such as HexEngine requests `devices = ["fastrpc"]`. The engine
+passes `/dev/fastrpc-cdsp` and `/dev/dma_heap/system` and mounts the machine's DSP
+firmware folder read-only at `/vendor/dsp`. The engine orders the `.yaml` and
+`.yml` files in `/usr/share/qcom/conf.d` by name and skips files it cannot decode.
+Under `machines`, the last `DSP_LIBRARY_PATH` for the device tree model wins.
+An empty value clears an earlier mapping. The folder must resolve inside
+`/usr/share/qcom` and contain `cdsp/fastrpc_shell_unsigned_3` because HexEngine
+opens an unsigned CDSP process.
+
+The HexEngine image sets `DSP_LIBRARY_PATH` to
+`/vendor/dsp/cdsp;/vendor/dsp`. FastRPC separates search paths with semicolons.
+If a firmware update moves the host folder, the next `start` updates the Quadlet
+mount and reloads systemd before starting the model.
+
+If the firmware is missing or the user cannot read both devices, `profile` reports
+the NPU with an `issue`. Its models stay unavailable and `use` and `start` report why.
 
 An Intel GPU is integrated graphics on the `xe` kernel driver (Lunar Lake and newer), named by
 `INTEL_FAMILIES` or else `intel-xe-<device id>`, addressing
@@ -322,8 +346,9 @@ commands for paired machines run `omarchy-local-ai` over SSH.
 prints the machine profile. `refresh` rebuilds both caches using the installed
 catalog without changing running models.
 `memory --json` prints what each running model holds now, in GiB, for the panel's memory
-bar while it's open: its unit's anonymous memory and the GTT its processes map, once per GPU
-client, but not the file cache it reads weights through, which the kernel counts as available.
+bar while it's open. It counts the unit's anonymous memory, GTT once per GPU client,
+and pinned system DMA heap buffers once per inode across all processes in the unit.
+The kernel counts the file cache used to read weights as available, so the engine excludes it.
 `observed.ram_used_gib` stays what it took to load.
 
 ## Client integration

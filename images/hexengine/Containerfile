@@ -1,0 +1,55 @@
+# HexEngine on the Snapdragon X2 Elite Hexagon NPU (arm64).
+# Ubuntu 26.04 supplies the GCC_16.0 symbols hexnpu needs in libgcc-s1.
+ARG BASE=docker.io/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+FROM ${BASE} AS fastrpc
+ARG FASTRPC=1.0.10
+ARG FASTRPC_SHA256=57665400288c65ca012c689e7b74e23194919dbd4f703440b493385ad66751fc
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential autoconf automake libtool pkg-config \
+      libyaml-dev libbsd-dev curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /fastrpc.tar.gz "https://github.com/qualcomm/fastrpc/archive/refs/tags/v$FASTRPC.tar.gz" \
+ && echo "$FASTRPC_SHA256  /fastrpc.tar.gz" | sha256sum -c - \
+ && tar -xzf /fastrpc.tar.gz -C / \
+ && cd "/fastrpc-$FASTRPC" \
+ && autoreconf -fi \
+ && ./configure --prefix=/usr/local --with-config-base-dir=/usr/share/qcom \
+ && make -j"$(nproc)" \
+ && make DESTDIR=/install install \
+ && mkdir -p /out/usr/local/lib \
+ && cp -a /install/usr/local/lib/libcdsprpc.so* /install/usr/local/lib/libcdsp_default_listener.so* /out/usr/local/lib/ \
+ && strip --strip-unneeded /out/usr/local/lib/libcdsprpc.so.*.*.* /out/usr/local/lib/libcdsp_default_listener.so.*.*.* \
+ && install -Dm644 LICENSE.txt /out/usr/share/licenses/fastrpc/LICENSE.txt
+
+FROM ${BASE}
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libyaml-0-2 libbsd0 curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=fastrpc /out/ /
+ARG BUILD=0.3.2
+ARG HEXENGINE_SHA256=8e57eb32eadb89a5c5bb78b84a07b2d9ad3cea8c46b384927abfa8b7f7b0aa1f
+RUN mkdir /tmp/hexengine \
+ && cd /tmp/hexengine \
+ && curl -fsSL -o hexengine.tar.gz "https://github.com/abdelkareemkobo/hexengine/releases/download/v${BUILD}/hexengine-linux-aarch64.tar.gz" \
+ && echo "$HEXENGINE_SHA256  hexengine.tar.gz" | sha256sum -c - \
+ && tar -xzf hexengine.tar.gz \
+ && install -m755 bin/hexnpu /usr/local/bin/ \
+ && install -Dm644 -t /usr/local/share/hexengine share/hexengine/libhex2_skel*.so \
+ && install -Dm644 -t /usr/share/licenses/hexengine LICENSE THIRD_PARTY_NOTICES.md \
+ && cd / \
+ && rm -rf /tmp/hexengine \
+ && ldconfig \
+ && ln -s /vendor/dsp/cdsp /usr/lib/dsp
+
+# The host supplies the machine's DSP shell and libraries read-only at /vendor/dsp.
+ENV HEXENGINE_SKEL_DIR=/usr/local/share/hexengine \
+    HEXENGINE_CDSPRPC=/usr/local/lib/libcdsprpc.so.1 \
+    DSP_LIBRARY_PATH="/vendor/dsp/cdsp;/vendor/dsp" \
+    XDG_CACHE_HOME=/tmp/hexengine-cache \
+    HOME=/tmp
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.version="${BUILD}"
+LABEL org.opencontainers.image.licenses="MIT AND BSD-3-Clause"
+EXPOSE 8080
+CMD ["hexnpu", "serve", "--host", "0.0.0.0", "--port", "8080"]

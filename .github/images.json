@@ -6,6 +6,7 @@
   "basalt-cuda-x86": {"runners": ["amd64"], "check": "basalt --version && command -v basalt-serve basalt-ready && /opt/basalt/.venv/bin/python -c 'import numpy, jinja2, regex, yaml, PIL, pypdf, psutil' && ! ldd /opt/basalt/bin/basalt /opt/basalt/bin/basalt-vision | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "gufo": {"runners": ["amd64"], "check": "gufo --version && command -v serve caddy"},
   "gufo-ds41": {"runners": ["amd64"], "check": "gufo --version && gufo diagnose --section extensions --json | grep -q deepseek41 && command -v serve caddy"},
+  "hexengine": {"runners": ["arm64"], "check": "hexnpu help && command -v curl && test -s /usr/local/share/hexengine/libhex2_skel.so && test -s /usr/local/lib/libcdsprpc.so.1 && test \"$(uname -m)\" = aarch64"},
   "inkling2-exl3": {"runners": ["arm64"], "check": "command -v serve && python3 -c 'import exllamav3, fastapi, transformers'"},
   "llamacpp": {"runners": ["amd64"], "check": "llama-server --version"},
   "llamacpp-cuda": {"runners": ["arm64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},

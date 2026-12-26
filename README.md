@@ -50,7 +50,7 @@ A runtime whose image is built here has its Containerfile in `images/<image>/`: 
 
 The `llamacpp`, `llamacpp-inkling2`, `sdcpp`, `acestep` and `stable-audio-3-vulkan` builds also fail if the image lacks Mesa's AMD or Intel driver, and the `sdcpp`, `acestep` and `stable-audio-3-vulkan` ones if the server uses AVX-512, which Intel laptops and older AMD machines don't have.
 
-To build one locally instead: `podman build --format docker -t llamacpp images/llamacpp`. The GB10 and N1x images build on arm64 runners and the others on x86, as in the workflow's table; a new folder needs a line there.
+To build one locally instead: `podman build --format docker -t llamacpp images/llamacpp`. The GB10, N1x and `hexengine` images build on arm64 runners and the others on x86, as in the workflow's table; a new folder needs a line there.
 
 ## Releases and packaging
 

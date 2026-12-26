@@ -532,6 +532,144 @@ check("integrated graphics on xe with no name of its own is named by its device 
 (drm / "devices" / "0000:00:02.0" / "driver").symlink_to(drm / "drivers" / "i915")
 check("integrated graphics on the older i915 driver is no GPU", a.intel_gpus(64, str(drm)) == [])
 
+hexengine = (Path(os.environ["ENGINE_ROOT"]) / "images/hexengine/Containerfile").read_text()
+check("HexEngine separates FastRPC's DSP search paths with a semicolon",
+      any("DSP_LIBRARY_PATH=/vendor/dsp/cdsp;/vendor/dsp" in shlex.split(line)
+          for line in hexengine.replace("\\\n", " ").splitlines() if line.startswith("ENV ")))
+
+# A Snapdragon X2 Elite's SoC identifies the NPU. FastRPC selects the firmware by board model.
+qcom = Path(os.environ["HOME"]) / "qcom"
+dt, conf = qcom / "dt", qcom / "share/conf.d"
+dt.mkdir(parents=True)
+conf.mkdir(parents=True)
+(dt / "compatible").write_bytes(b"asus,zenbook-a16-ux3607oa\0qcom,glymur\0")
+(dt / "model").write_bytes(b"ASUS Zenbook A16 (UX3607OA)\0")
+dsp = conf.parent / "glymur/ASUSTeK/UX3607OA/dsp"
+(dsp / "cdsp").mkdir(parents=True)
+board = 'machines:\n  "ASUS Zenbook A16 (UX3607OA)":\n    CDSP_ARCH: v81\n    DSP_LIBRARY_PATH: '
+(conf / "board.yaml").write_text(board + "glymur/ASUSTeK/UX3607OA/dsp  # firmware\n")
+check("FastRPC reads plain and quoted scalars and only looks under machines",
+      a.qualcomm_machines('# comment\nmachines:\n  "A: B":  # model\n    DSP_LIBRARY_PATH: a/dsp  # path\n'
+                          "  C:\n    OTHER: x\n    DSP_LIBRARY_PATH: 'c/dsp'\n  D: value\n    DSP_LIBRARY_PATH: d/dsp\n"
+                          "other:\n  E:\n    DSP_LIBRARY_PATH: e/dsp\n") == {"A: B": "a/dsp", "C": "c/dsp"})
+check("FastRPC ignores malformed or escaped scalars and tab indentation",
+      a._yaml_pair('key: "bad') is None and a._yaml_pair(r'key: "bad\n"') is None
+      and not a.qualcomm_machines('machines:\n\tA:\n    DSP_LIBRARY_PATH: a/dsp\n'))
+check("the last DSP_LIBRARY_PATH in a machine entry wins even when empty",
+      a.qualcomm_machines("machines:\n  A:\n    DSP_LIBRARY_PATH: old\n    DSP_LIBRARY_PATH: ''\n") == {"A": ""})
+
+def detect_npu():
+  return a.qualcomm_npus(str(dt), str(conf.parent))
+
+node, heap = qcom / "fastrpc-cdsp", qcom / "system"
+node.touch()
+with patch.object(a, "FASTRPC_NODE", str(node)), patch.object(a, "DMA_HEAP_NODE", str(heap)):
+  check("a missing DMA heap is reported by path", str(heap) in detect_npu()[0]["issue"])
+  heap.touch()
+  with patch.object(os, "access", side_effect=lambda path, mode: path != str(node)):
+    issue = detect_npu()[0]["issue"]
+    check("an unreadable CDSP node is distinct from missing firmware", str(node) in issue and "logged in" in issue)
+  check("a firmware folder needs a CDSP shell", "No DSP firmware" in detect_npu()[0]["issue"])
+  signed = dsp / "cdsp/fastrpc_shell_3"
+  signed.touch()
+  rejected, = detect_npu()
+  check("the signed CDSP shell alone cannot run HexEngine", not rejected["dsp_dir"] and "No DSP firmware" in rejected["issue"])
+  signed.rename(dsp / "cdsp/fastrpc_shell_unsigned_3")
+  npu, = detect_npu()
+  check("Glymur has a 3.7 GiB window and accepts its board's unsigned CDSP shell",
+        npu["vendor"] == "qualcomm" and npu["family"] == "qualcomm-x2-elite" and npu["unified"]
+        and npu["memory_gib"] == npu["max_memory_gib"] == 3.7 and npu["dsp_dir"] == str(dsp) and npu["issue"] == "", npu)
+  (conf / "later.yml").write_text(board + "missing", encoding="utf-16")
+  check("an undecodable UTF-16 conf.d file leaves the working board mapping intact", detect_npu() == [npu])
+  (conf / "later.yml").write_text(board + '"glymur/../glymur/ASUSTeK/UX3607OA/dsp"')
+  check("a normalized path within the firmware tree works too", detect_npu() == [npu])
+  outside = qcom / "outside"
+  (outside / "cdsp").mkdir(parents=True)
+  (outside / "cdsp/fastrpc_shell_unsigned_3").touch()
+  (conf.parent / "link").symlink_to(outside)
+  for label, path in (("an empty DSP_LIBRARY_PATH", ""), ("a parent escape", "../outside"),
+                      ("an absolute path", str(dsp)), ("a symlink escape", "link")):
+    (conf / "later.yml").write_text(board + f'"{path}"')
+    rejected = detect_npu()[0]
+    check(f"the last file wins and fails closed on {label}",
+          not rejected["dsp_dir"] and "No DSP firmware" in rejected["issue"])
+  (conf / "later.yml").write_text(board.replace("ASUS", "Other") + "missing")
+  check("a later file for another board leaves the first match intact", detect_npu() == [npu])
+  (dt / "compatible").write_bytes(b"qcom,sm8650\0")
+  check("an unsupported SoC offers no NPU", detect_npu() == [])
+
+with patch.object(a, "platform_name", return_value="aarch64-qualcomm") as platform_name, \
+     patch.object(a, "amd_gpus", side_effect=list), patch.object(a, "intel_gpus", return_value=[]), \
+     patch.object(a, "nvidia_gpus", return_value=[]), patch.object(a, "qualcomm_npus", return_value=[npu]), \
+     patch.object(a, "meminfo", return_value={"MemTotal": 32 * 2**30}), patch("sys.stdout", new_callable=io.StringIO) as out:
+  a.cmd_profile(["--json"])
+  npu_profile = json.loads(out.getvalue())
+  platform_name.return_value = "x86"
+  other_profile = a.machine_profile()
+check("profile --json only reports the NPU on Qualcomm hosts", npu_profile["gpus"] == [npu] and not other_profile["gpus"])
+npu_runtime = dict(runtime, gpus=["qualcomm-x2-elite"], run={"devices": ["fastrpc"]})
+check("a Qualcomm runtime may target the vendor or the X2 Elite",
+      not a.validate_runtime("server", npu_runtime) and not a.validate_runtime("server", dict(npu_runtime, gpus=["qualcomm"])))
+check("the NPU runtime matches only its target", a.runtime_supports(npu_runtime, npu)
+      and not a.runtime_supports(npu_runtime, gpu) and not a.runtime_supports(runtime, npu))
+for devices in ([], ["render"], ["fastrpc", "render"], ["fastrpc", "kfd"], ["fastrpc", "cdi-nvidia"]):
+  check(f"an NPU runtime refuses {devices}", bool(a.validate_runtime("server", dict(npu_runtime, run={"devices": devices}))))
+for vendor, devices in (("amd", ["render"]), ("intel", ["render"]), ("nvidia", ["cdi-nvidia"]), ("cpu", [])):
+  check(f"FastRPC is unavailable to {vendor} runtimes",
+        bool(a.validate_runtime("server", dict(runtime, gpus=[vendor], run={"devices": devices + ["fastrpc"]}))))
+check("FastRPC exposes only the CDSP, system DMA heap and read-only DSP folder",
+      a.device_lines(npu_runtime, npu) == ["AddDevice=/dev/fastrpc-cdsp", "AddDevice=/dev/dma_heap/system",
+                                           f"Volume={dsp}:/vendor/dsp:ro"])
+raises("Quadlet refuses an unsafe DSP folder", lambda: a.device_lines(npu_runtime, dict(npu, dsp_dir="/a b:/etc")))
+subids = f"{os.environ.get('USER') or Path(os.environ['HOME']).name}:100000:65536\n"
+with patch.object(a, "_read", return_value=subids), patch.object(os, "access", return_value=True) as access:
+  a.preflight(npu_runtime, npu)
+  check("FastRPC preflight checks both devices for read access only",
+        [c.args for c in access.call_args_list] == [(a.FASTRPC_NODE, os.R_OK), (a.DMA_HEAP_NODE, os.R_OK)])
+  access.return_value = False
+  raises("preflight rechecks access after detection", lambda: a.preflight(npu_runtime, npu), a.FASTRPC_NODE)
+  raises("preflight rejects removed firmware", lambda: a.preflight(npu_runtime, dict(npu, dsp_dir=str(qcom / "gone"))), "is gone")
+  raises("preflight reports the NPU issue", lambda: a.preflight(npu_runtime, dict(npu, issue="missing shell")), "missing shell")
+
+npu_variant = dict(variant, peak_ram_gib=6, peak_gpu_gib=3.7)
+npu_catalog = SimpleNamespace(recipes={"model": dict(recipe, variant=[npu_variant])}, runtimes={"server": npu_runtime})
+check("the NPU fits at the window limit and cannot exceed it even in Tiny",
+      a.compatibility(npu_catalog, "model", npu_profile, npu) == (npu_variant, "")
+      and not a.fits(dict(npu_variant, peak_gpu_gib=3.8), dict(npu_profile, tiny=True), npu)[0])
+unready = dict(npu, issue="missing shell")
+npu_manifest = {"recipe_id": "model", "variant": npu_variant, "gpu": npu["family"]}
+unready_profile = dict(npu_profile, gpus=[unready])
+check("an unavailable NPU explains why at setup and start",
+      a.compatibility(npu_catalog, "model", npu_profile, unready) == (None, "missing shell")
+      and a.start_fit(npu_manifest, unready_profile) == (False, "missing shell"))
+with patch.object(a, "resolve_model", return_value=npu_manifest), patch.object(a, "unit_active", return_value=False), \
+     patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), patch.object(a, "repair_unit_hooks"), \
+     patch.object(a, "check_headroom") as headroom, patch.object(a, "systemctl") as ctl:
+  raises("a start rechecks the NPU after setup", lambda: a._start(SimpleNamespace(recipe="model"), npu_catalog, unready_profile), "missing shell")
+  check("an NPU issue prevents the memory check and unit start", not headroom.called and not ctl.called)
+
+# A firmware package can move the board's DSP folder after use wrote the Quadlet.
+old_npu = dict(npu, dsp_dir=str(conf.parent / "old"))
+saved_setup = dict(npu_manifest, recipe=npu_catalog.recipes["model"], runtime=npu_runtime, image=npu_runtime["image"],
+                   roles={"model": "model.gguf"}, fileset="a" * 16, profile=dict(npu_profile, gpus=[old_npu]))
+with patch.object(a, "home", return_value=str(qcom)), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), \
+     patch.object(a, "free_memory", return_value=(24, 3.7)), patch.object(a, "reclaim_page_cache"), \
+     patch.object(a, "ensure_image"), patch.object(a, "ensure_key"), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="ActiveState=inactive")) as ctl:
+  a.save_model(saved_setup, started=False)
+  old_unit = a.render_container("model", saved_setup["recipe"], npu_runtime, npu_variant,
+                                saved_setup["roles"], old_npu, saved_setup["fileset"])
+  a.write_atomic(a.quadlet_path("model"), old_unit)
+  check("moving DSP firmware needs no catalog update", a.pending_update(saved_setup, npu_catalog, npu_profile) is None)
+  start_model = SimpleNamespace(recipe="model")
+  check("start replaces the stale DSP mount and reloads systemd before starting",
+        a._start(start_model, npu_catalog, npu_profile) == 0
+        and Path(a.quadlet_path("model")).read_text() == old_unit.replace(old_npu["dsp_dir"], str(dsp))
+        and [c.args[0] for c in ctl.call_args_list if c.args[0] in ("daemon-reload", "start")] == ["daemon-reload", "start"])
+  ctl.reset_mock()
+  check("a matching DSP mount needs no further reload",
+        a._start(start_model, npu_catalog, npu_profile) == 0 and not any(c.args[0] == "daemon-reload" for c in ctl.call_args_list))
+
 # Weak display-only AMD iGPUs (< 8 CUs, e.g. Radeon 610M / gfx1036) are excluded, while
 # compute-capable APUs and discrete AMD cards remain.
 kfd = Path(os.environ["HOME"]) / "amd-kfd"
@@ -2451,6 +2589,13 @@ with tempfile.TemporaryDirectory() as fake:
     for fd, text in fds.items():
       Path(fake, "proc", pid, "fdinfo", fd).write_text(text)
   held = a.held_bytes("/app.slice/m.service", str(Path(fake, "cg")), str(Path(fake, "proc")))
+  # FastRPC buffers can be shared across processes and duplicated within one.
+  for pid, fd, ino, size, exporter in (("10", "6", 81, 2**30, "system"), ("11", "6", 81, 2**30, "system"),
+                                       ("11", "7", 81, 2**30, "system"), ("11", "8", 82, 2**29, "system"),
+                                       ("11", "9", 83, 2**30, "amdgpu"), ("11", "10", 84, "bad", "system")):
+    Path(fake, "proc", pid, "fdinfo", fd).write_text(f"ino:\t{ino}\nsize:\t{size}\nexp_name:\t{exporter}\n")
+  with_dma = a.held_bytes("/app.slice/m.service", str(Path(fake, "cg")), str(Path(fake, "proc")))
+check("only system DMA heap buffers count, once per inode across all processes", with_dma == held + 2**30 + 2**29, with_dma)
 check("a model holds its anonymous memory and its GTT once per GPU client, across its processes, not its file cache", held == 3 * 2**30, str(held))
 
 a.clear_installing("timed")
