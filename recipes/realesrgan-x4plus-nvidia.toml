@@ -3,7 +3,7 @@
 name = "Real-ESRGAN x4plus"
 kind = "upscale"
 runtime = "upscale-nvidia"
-download_gib = 0.06
+download_gib = 0.03
 
 [[hardware]]
 gpu = "nvidia-rtx5090-laptop"
