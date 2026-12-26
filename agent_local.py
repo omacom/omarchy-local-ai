@@ -7430,11 +7430,14 @@ def clean_listing(listing, dns):
     languages = model.get("voice_languages")
     languages = list(dict.fromkeys(code for code in languages[:64]
                                    if isinstance(code, str) and VOICE_LANGUAGE_RE.fullmatch(code))) if isinstance(languages, list) else []
+    raw_kind = model.get("kind")
+    if raw_kind is not None and raw_kind not in KINDS:
+      continue
     models.append({
       "recipe": model["recipe"],
       "name": _clean(model.get("name") or model["recipe"]),
       "vendor": model.get("vendor") if ID_RE.match(str(model.get("vendor", ""))) else "",
-      "kind": model.get("kind") if model.get("kind") in KINDS else "text",
+      "kind": raw_kind if raw_kind in KINDS else "text",
       **({"voice_languages": languages} if model.get("kind") == "voice" and languages else {}),
       "edit": model.get("edit") is True,
       **({"vocals": model["vocals"] is not False} if model.get("kind") == "music" and "vocals" in model else {}),
@@ -8147,17 +8150,22 @@ def cmd_dismiss(argv):
   return 0
 
 
+RESOLVE_NETWORK_TTL_MS = 15_000
+
+
 def _remote_kind_candidates(kind, host_filter=None, recipe_filter=None):
   """Paired, online, active remote models of `kind` from network.json."""
   remotes = load_remotes()
   if not remotes:
     return []
   network = load_network()
-  if not network.get("models"):
+  now_ms = int(time.time() * 1000)
+  updated_ms = int(network.get("updated_ms") or 0)
+  if not network.get("models") or (now_ms - updated_ms) > RESOLVE_NETWORK_TTL_MS:
     try:
       network = write_network()
     except Exception:
-      network = {"models": {}}
+      pass
   found = []
   for model in network.get("models", {}).values():
     if not isinstance(model, dict) or model.get("kind") != kind:
@@ -8193,31 +8201,35 @@ def _remote_kind_candidates(kind, host_filter=None, recipe_filter=None):
 
 
 def _local_kind_candidates(kind, recipe_filter=None):
-  """Installed local models of `kind`, returning (active, inactive) lists."""
-  active, inactive = [], []
+  """Installed local models of `kind`, returning (ready, inactive) lists."""
+  ready, inactive = [], []
+  kpath = key_path()
+  has_key = bool(_read(kpath))
   for rid in known_models():
     manifest = load_model(rid)
     if not manifest or manifest_kind(manifest) != kind:
       continue
     if recipe_filter and rid != recipe_filter:
       continue
-    gpu = manifest.get("gpu") or {}
-    is_active = unit_active(rid)
+    state = unit_props(rid, "ActiveState").get("ActiveState", "inactive") or "inactive"
+    removing = bool(_read(removing_path(rid)))
+    is_warming = state == "active" and warming(rid)
+    is_ready = state == "active" and not removing and not is_warming and has_key
     entry = {
       "label": rid,
       "kind": kind,
       "endpoint": endpoint(rid),
-      "key_file": key_path() if is_active else "",
+      "key_file": kpath if is_ready else "",
       "keyless": False,
       "remote": False,
-      "discrete": discrete_gpu(gpu),
+      "discrete": manifest_discrete_gpu(manifest),
+      "starting": not removing and (state in ("activating", "reloading") or is_warming),
     }
-    if is_active:
-      ensure_key()
-      active.append(entry)
-    else:
+    if is_ready:
+      ready.append(entry)
+    elif not removing:
       inactive.append(entry)
-  return active, inactive
+  return ready, inactive
 
 
 def resolve_endpoint(kind, model=None, host=None, local_only=False):
@@ -8238,16 +8250,30 @@ def resolve_endpoint(kind, model=None, host=None, local_only=False):
   if model:
     if "/" in model:
       target_host, target_rid = split_remote_id(model)
-      matches = _remote_kind_candidates(kind, host_filter=target_host, recipe_filter=target_rid)
-      if not matches:
-        raise LocalError(f"{model} is not an active paired {kind} model. Check: omarchy models network")
-      return matches[0]
+      record = resolve_remote(model, running_only=True)
+      if record.get("kind") != kind:
+        raise LocalError(f"{model} is a {record.get('kind', 'text')} model, not {kind}")
+      remote = load_remotes().get(target_host) or {}
+      keyless = bool(remote.get("keyless"))
+      kpath = "" if keyless else remote_key_path(target_host)
+      if not keyless and not (_read(kpath) or ""):
+        raise LocalError(f"No API key saved for {target_host}. Re-pair with: omarchy models pair {target_host}")
+      return {
+        "label": f"{target_host}/{target_rid}",
+        "kind": kind,
+        "endpoint": record["endpoint"],
+        "key_file": kpath,
+        "keyless": keyless,
+        "remote": True,
+      }
     if not ID_RE.match(model):
       raise LocalError(f"Invalid recipe id: {model}")
     active, inactive = _local_kind_candidates(kind, recipe_filter=model)
     if active:
       return active[0]
     if inactive:
+      if inactive[0]["starting"]:
+        raise LocalError(f"{model} is still starting. Try again in a moment.")
       raise LocalError(f"{model} is stopped. Start it with: omarchy models start {model}")
     raise LocalError(f"{model} is not an installed {kind} model. Set one up with: omarchy models use {model}")
 
@@ -8272,6 +8298,8 @@ def resolve_endpoint(kind, model=None, host=None, local_only=False):
     return remote_active[0]
   if local_inactive:
     rid = local_inactive[0]["label"]
+    if local_inactive[0]["starting"]:
+      raise LocalError(f"{kind.capitalize()} model {rid} is still starting. Try again in a moment.")
     raise LocalError(f"{kind.capitalize()} model {rid} is stopped. Start it with: omarchy models start {rid}")
   raise LocalError(
     f"No {kind} model is running locally or paired on your tailnet. "

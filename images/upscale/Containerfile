@@ -15,7 +15,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 ARG COMMIT=37026f49824c5cf84062e7c6a5dd71445dcf610f
-RUN git clone https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan.git /src \
+RUN git config --global url."https://github.com/".insteadOf "git@github.com:" \
+ && git clone https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan.git /src \
  && git -C /src checkout --quiet "$COMMIT" \
  && git -C /src submodule update --quiet --init --recursive
 

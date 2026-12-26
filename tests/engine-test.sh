@@ -3859,10 +3859,13 @@ check("best.toml accepts upscalers for kind=upscale",
       not a.validate_best(upscale_best, {"model": recipe, "nomos8k-sc-4x": upscale_rec}))
 cleaned_upscale = a.clean_listing({
   "schema": a.NETWORK_SCHEMA, "host": "gpu5090", "dns": "gpu5090.ts.net", "ram_total_gib": 128,
-  "models": [{"recipe": "nomos8k-sc-4x", "name": "4xNomos8kSC", "kind": "upscale", "unit": "active"}],
+  "models": [
+    {"recipe": "nomos8k-sc-4x", "name": "4xNomos8kSC", "kind": "upscale", "unit": "active"},
+    {"recipe": "future-model", "name": "Future", "kind": "future-kind", "unit": "active"},
+  ],
 }, "gpu5090.ts.net")
-check("clean_listing preserves kind=upscale over tailnet",
-      cleaned_upscale["models"][0]["kind"] == "upscale")
+check("clean_listing preserves kind=upscale and drops unknown future kinds",
+      len(cleaned_upscale["models"]) == 1 and cleaned_upscale["models"][0]["kind"] == "upscale")
 
 # Exercise the real images/upscale/upscale-server against a stub upscaler binary and cmd_upscale.
 import socket as _socket
@@ -3933,9 +3936,18 @@ with tempfile.TemporaryDirectory() as udir:
     in_png.write_bytes(tiny_png)
 
     # Test resolve_endpoint & HTTP POST /v1/images/upscale against upscale-server.
-    local_igpu_manifest = {"recipe": upscale_rec, "gpu": {"vendor": "amd", "unified": True}}
-    local_dgpu_manifest = {"recipe": upscale_rec, "gpu": {"vendor": "nvidia", "unified": False}}
+    # Persisted manifests store manifest["gpu"] as a family string matching profile.gpus[].family.
+    local_igpu_manifest = {
+      "recipe": upscale_rec, "gpu": "amd-strix-point",
+      "profile": {"gpus": [{"family": "amd-strix-point", "vendor": "amd", "unified": True}]},
+    }
+    local_dgpu_manifest = {
+      "recipe": upscale_rec, "gpu": "nvidia-blackwell",
+      "profile": {"gpus": [{"family": "nvidia-blackwell", "vendor": "nvidia", "unified": False}]},
+    }
+    fresh_ms = int(time.time() * 1000)
     remote_net = {
+      "updated_ms": fresh_ms,
       "hosts": {"gpu5090": {"dns": "gpu5090.ts.net"}},
       "models": {
         "gpu5090/nomos8k-sc-4x": {
@@ -3946,9 +3958,11 @@ with tempfile.TemporaryDirectory() as udir:
       },
     }
     remote_cfg = {"gpu5090": {"host": "gpu5090", "dns": "gpu5090.ts.net"}}
+    active_props = {"ActiveState": "active"}
     with patch.object(a, "known_models", return_value=["nomos8k-sc-4x"]), \
          patch.object(a, "load_model", return_value=local_igpu_manifest), \
-         patch.object(a, "unit_active", return_value=True), \
+         patch.object(a, "unit_props", return_value=active_props), \
+         patch.object(a, "warming", return_value=False), \
          patch.object(a, "port_for", return_value=uport), \
          patch.object(a, "ensure_key", return_value="upscale-test-secret-key"), \
          patch.object(a, "key_path", return_value=str(key_file)), \
@@ -3983,9 +3997,65 @@ with tempfile.TemporaryDirectory() as udir:
       check("upscale-server POST /v1/images/upscale returns valid PNG with key",
             resp.status == 200 and upscaled.startswith(b"\x89PNG\r\n\x1a\n"))
 
+      # Oversized native output (5000px * 4 = 20000px > 16384px) is rejected with 400 before upscaling.
+      oversized_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", _struct.pack(">IIBBBBB", 5000, 1, 8, 2, 0, 0, 0))
+        + _png_chunk(b"IDAT", _zlib.compress(b"\x00" + b"\x00" * 15000))
+        + _png_chunk(b"IEND", b"")
+      )
+      bad_req = a.urllib.request.Request(
+        f"{resolved_json['endpoint']}/images/upscale?format=png&scale=4",
+        data=oversized_png,
+        headers={"Content-Type": "image/png", "Authorization": f"Bearer {Path(resolved_json['key_file']).read_text().strip()}"},
+        method="POST",
+      )
+      try:
+        a.urllib.request.urlopen(bad_req, timeout=10)
+        check("upscale-server rejects oversized upscaled dimensions before inference", False)
+      except a.urllib.error.HTTPError as err:
+        check("upscale-server rejects oversized upscaled dimensions before inference", err.code == 400)
+
+      # 4096px * 4 = 16384px exceeds cwebp's 16383px limit and is rejected with 400 before inference.
+      webp_edge_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", _struct.pack(">IIBBBBB", 4096, 1, 8, 2, 0, 0, 0))
+        + _png_chunk(b"IDAT", _zlib.compress(b"\x00" + b"\x00" * 12288))
+        + _png_chunk(b"IEND", b"")
+      )
+      bad_webp_req = a.urllib.request.Request(
+        f"{resolved_json['endpoint']}/images/upscale?format=webp&scale=4",
+        data=webp_edge_png,
+        headers={"Content-Type": "image/png", "Authorization": f"Bearer {Path(resolved_json['key_file']).read_text().strip()}"},
+        method="POST",
+      )
+      try:
+        a.urllib.request.urlopen(bad_webp_req, timeout=10)
+        check("upscale-server rejects 16384px WebP output before inference", False)
+      except a.urllib.error.HTTPError as err:
+        check("upscale-server rejects 16384px WebP output before inference", err.code == 400)
+
+      # Chunked Transfer-Encoding (used by tailnet share-proxy) is accepted cleanly.
+      conn = a.http.client.HTTPConnection("127.0.0.1", uport, timeout=10)
+      try:
+        conn.putrequest("POST", "/v1/images/upscale?format=png")
+        conn.putheader("Authorization", f"Bearer {Path(resolved_json['key_file']).read_text().strip()}")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.putheader("Content-Type", "image/png")
+        conn.endheaders()
+        conn.send(f"{len(tiny_png):x}\r\n".encode() + tiny_png + b"\r\n0\r\n\r\n")
+        cresp = conn.getresponse()
+        cbody = cresp.read()
+        check("upscale-server accepts chunked Transfer-Encoding uploads",
+              cresp.status == 200 and cbody.startswith(b"\x89PNG\r\n\x1a\n"))
+      finally:
+        conn.close()
+
+    # Local discrete GPU wins when ready, but an activating or warming local discrete GPU falls back to active remote.
     with patch.object(a, "known_models", return_value=["nomos8k-sc-4x"]), \
          patch.object(a, "load_model", return_value=local_dgpu_manifest), \
-         patch.object(a, "unit_active", return_value=True), \
+         patch.object(a, "unit_props", return_value=active_props), \
+         patch.object(a, "warming", return_value=False), \
          patch.object(a, "port_for", return_value=uport), \
          patch.object(a, "ensure_key", return_value="upscale-test-secret-key"), \
          patch.object(a, "key_path", return_value=str(key_file)), \
@@ -3995,6 +4065,30 @@ with tempfile.TemporaryDirectory() as udir:
       chosen_dgpu = a.resolve_endpoint("upscale")
       check("resolve_endpoint keeps local discrete GPU over remote",
             chosen_dgpu["label"] == "nomos8k-sc-4x")
+
+    with patch.object(a, "known_models", return_value=["nomos8k-sc-4x"]), \
+         patch.object(a, "load_model", return_value=local_dgpu_manifest), \
+         patch.object(a, "unit_props", return_value={"ActiveState": "activating"}), \
+         patch.object(a, "warming", return_value=False), \
+         patch.object(a, "load_remotes", return_value=remote_cfg), \
+         patch.object(a, "load_network", return_value=remote_net), \
+         patch.object(a, "remote_key_path", return_value=str(key_file)):
+      chosen_while_starting = a.resolve_endpoint("upscale")
+      check("resolve_endpoint skips activating local model in favor of ready remote",
+            chosen_while_starting["label"] == "gpu5090/nomos8k-sc-4x")
+      raises("resolve_endpoint --local reports activating model as starting",
+             lambda: a.resolve_endpoint("upscale", local_only=True), "still starting")
+
+    # Stale network.json triggers write_network refresh so stopped/newly-started remotes update cleanly.
+    stale_net = dict(remote_net, updated_ms=0)
+    with patch.object(a, "known_models", return_value=[]), \
+         patch.object(a, "load_remotes", return_value=remote_cfg), \
+         patch.object(a, "load_network", return_value=stale_net), \
+         patch.object(a, "write_network", return_value=remote_net) as refreshed, \
+         patch.object(a, "remote_key_path", return_value=str(key_file)):
+      chosen_refreshed = a.resolve_endpoint("upscale")
+      check("resolve_endpoint refreshes stale network.json before selecting remote",
+            refreshed.called and chosen_refreshed["label"] == "gpu5090/nomos8k-sc-4x")
 
     with patch.object(a, "known_models", return_value=[]), \
          patch.object(a, "load_remotes", return_value={}):
