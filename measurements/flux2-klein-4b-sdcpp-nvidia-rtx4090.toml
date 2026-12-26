@@ -1,0 +1,42 @@
+recipe = "flux2-klein-4b-sdcpp-nvidia"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:79c03c12f2a7cc813cf99073d6391e6f661d1400a7170b361b231996aec5e09e"
+load_seconds = 0.5
+fileset = "004c5cd45fc1b6f0"
+method = "tools/bench's requests against the same container options under Docker: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept; GPU memory from nvidia-smi"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "ASUS System Product Name"
+kernel = "7.0.0-48-generic"
+cpu = "Intel(R) Core(TM) i9-14900K"
+gpu_driver = "620.70.06"
+
+[memory]
+observed_at_load_gib = 0.1
+min_available_during_bench_gib = 29.5
+total_gib = 61.9
+peak_gpu_gib = 8.4
+
+[generation]
+width = 1024
+height = 1024
+steps = 4
+images = 3
+first_image_s = 17.08
+seconds_per_image = 1.69
+
+[[artifacts]]
+repo = "leejet/FLUX.2-klein-4B-GGUF"
+revision = "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-GGUF"
+revision = "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
+
+[[artifacts]]
+repo = "Comfy-Org/flux2-klein-4B"
+revision = "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"

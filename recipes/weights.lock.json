@@ -3512,6 +3512,19 @@
         "size": 7470294
       }
     ],
+    "edgetools/realesrgan@b8b8b5de432a09da4ef74279243dcdd66c82d484": [
+      {
+        "path": "realesrgan-x4plus.bin",
+        "sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf",
+        "size": 33424520
+      },
+      {
+        "git_oid": "d14d62ebb815bdd522ed112e67695b3377f86ca0",
+        "path": "realesrgan-x4plus.param",
+        "sha256": "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86",
+        "size": 116029
+      }
+    ],
     "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF@f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b": [
       {
         "path": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",

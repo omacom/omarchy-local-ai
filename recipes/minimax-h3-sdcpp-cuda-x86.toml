@@ -13,6 +13,10 @@ download_gib = 22.64
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/minimax-h3-sdcpp-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/minimax-h3-sdcpp-cuda-x86-rtx5090.toml"
+
 [[artifacts]]
 repo = "leejet/MiniMax-H3-GGUF"
 revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"

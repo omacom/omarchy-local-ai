@@ -64,15 +64,18 @@ ARG XGRAMMAR_COMMIT=97787376faee5ed8466cfad57c99855e4ce2f6aa
 ARG SM=121
 # The GB10's CPU, so the build is the same on any aarch64 machine (zig build defaults to the one it runs on).
 ARG ZIG_CPU=cortex_x925
-# CUDA kernels compiled at a time, by the memory of the machine building.
-ARG JOBS=4
+# CUDA kernels compiled at a time: 12 fit the 32 GB of the machine that builds it. Use 4 with 16 GB.
+ARG JOBS=12
 RUN fetch /tensorfold "${TF_REPO}" "${TF_REF}" && cd /tensorfold && \
     for p in /recipe/zig/patches-upstream/*.patch; do git apply --check "$p" && git apply "$p" || { echo "failed: $p" >&2; exit 1; }; done
 RUN cd /tensorfold && nvcc=/usr/local/cuda/bin/nvcc && \
     $nvcc -fatbin -O3 -std=c++17 -gencode=arch=compute_${SM},code=sm_${SM} -o /tmp/tp_mailbox.fatbin zig/src/fabric/tp/mailbox.cu && \
     /opt/zig/zig build dsv41-serve -Dnvcc=$nvcc -Ddsv41-nvcc=$nvcc -Dtp-fatbin=/tmp/tp_mailbox.fatbin -Dsm=${SM} \
-      -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
-    /opt/zig/zig build dsv41-assets dsv41-engram-pack -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
+      -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS}
+# The asset tools only run in this build, so they're made for any aarch64 machine: it needn't have a Spark's CPU.
+RUN cd /tensorfold && \
+    /opt/zig/zig build dsv41-engram-pack -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
+    /opt/zig/zig build dsv41-assets -Dcpu=baseline -Doptimize=ReleaseFast --prefix /out -j${JOBS} && \
     git clone -q --depth 1 --branch v0.2.8 --recurse-submodules --shallow-submodules https://github.com/mlc-ai/xgrammar /xgrammar && \
     test "$(git -C /xgrammar rev-parse HEAD)" = "${XGRAMMAR_COMMIT}" && \
     /opt/zig/zig build grammar -Dxgrammar=/xgrammar -Dcpu=${ZIG_CPU} -Doptimize=ReleaseFast --prefix /grammar -j${JOBS} && \

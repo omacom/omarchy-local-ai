@@ -1,8 +1,8 @@
 recipe = "deepseek-v4.1-flash-tensorfold-pair"
-measured_at = "2026-12-20"
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:f63bc8c0655c83862eb2fc89969da78e53c6e218582e46373658b8e03f238c30"
+measured_at = "2026-12-24"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:66e95bc995a4a2a00e40e0c32cca3e3a245b1f97e209b620b13442ee6abc4a6f"
 ctx = 1048576
-load_seconds = 94.1
+load_seconds = 84.0
 fileset = "914c71ef1765c36d"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
@@ -16,33 +16,33 @@ cpu = "Cortex-X925 + Cortex-A725"
 gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 221.3
-min_available_during_bench_gib = 6.4
+observed_at_load_gib = 218.1
+min_available_during_bench_gib = 6.7
 total_gib = 121.9
 
 [short]
 prompt_tokens = 32
 completion_tokens = 67
-ttft_s = 0.14
-prefill_tok_s = 232.8
-decode_tok_s = 100.9
-total_s = 0.79
+ttft_s = 0.22
+prefill_tok_s = 144.8
+decode_tok_s = 98.5
+total_s = 0.89
 
 [long]
 prompt_tokens = 32823
 completion_tokens = 512
-ttft_s = 20.21
-prefill_tok_s = 1624.4
-decode_tok_s = 45.2
-total_s = 31.52
+ttft_s = 13.86
+prefill_tok_s = 2367.8
+decode_tok_s = 62.6
+total_s = 22.03
 
 [edit]
 prompt_tokens = 2247
 completion_tokens = 512
-ttft_s = 1.6
-prefill_tok_s = 1407.0
-decode_tok_s = 109.6
-total_s = 6.26
+ttft_s = 1.33
+prefill_tok_s = 1691.2
+decode_tok_s = 220.5
+total_s = 3.65
 
 [[artifacts]]
 repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw"

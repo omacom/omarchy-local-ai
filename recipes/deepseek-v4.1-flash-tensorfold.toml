@@ -42,5 +42,6 @@ top_p = 0.95
 top_k = 20
 
 # The image's kernels are compiled for four streams, which share one pool of the window's positions.
+# At high effort a reply can spend more than 32K tokens thinking, so a smaller cap cuts it off before it answers.
 [server]
-args = ["--parallel", "4", "--max-tokens", "32768", "--thinking", "--reasoning-effort", "high"]
+args = ["--parallel", "4", "--max-tokens", "65536", "--thinking", "--reasoning-effort", "high"]

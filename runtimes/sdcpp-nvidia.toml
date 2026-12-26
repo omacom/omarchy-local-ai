@@ -1,0 +1,31 @@
+# stable-diffusion.cpp's sd-server on NVIDIA's Vulkan driver, for discrete cards older than
+# the CUDA images' kernels (sdcpp-cuda-x86 starts at Ampere). The same images/sdcpp image as
+# the sdcpp runtime: the driver and its Vulkan ICD arrive through CDI.
+# The engine mounts a private key file for sd-server.
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:72b21f2937f258be354a18fbed61bdcd5b77f3a319a0798730ba646af56a7c19"
+tier = "third-party"
+review = "reviews/sdcpp-72b21f2937f2.toml"
+api = "sdcpp"
+port = 1234
+# Where the CPU can address all of VRAM (resizable BAR), ggml keeps the weights in that mapping, and FLUX.2 Klein
+# took 9.6 s an image from it on an RTX 4090 against 1.7 s without.
+command = ["env", "GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1", "sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]
+# A configured model loads when its first request needs it.
+health = { probe = ["/bin/sh", "-c", "{ printf 'Authorization: Bearer '; cat /tmp/omarchy-local-api-key; } | curl -fsS -H @- http://127.0.0.1:1234/sdcpp/v1/models/status | grep -Eq '\"state\": *\"(ready|configured)\"'"] }
+# It writes scratch files only under /tmp.
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
+# Pascal (6.x), Volta (7.0) and Turing (7.5). Ampere and newer run the faster CUDA build.
+gpus = ["nvidia-discrete"]
+arch = "x86_64"
+compute_caps = ["6.0", "6.1", "6.2", "7.0", "7.5"]
+# It has no CUDA kernels to need a newer driver, and 580 is the last branch for Pascal and Volta.
+nvidia_driver = 580
+reserved = ["--listen-ip", "--listen-port", "--api-key", "--api-key-file", "SD_API_KEY"]
+
+[inputs]
+model = { arg = "--diffusion-model" }
+text_encoder = { arg = "--llm" }
+vae = { arg = "--vae" }
+audio_vae = { arg = "--audio-vae" }
+lora = { arg = "--lora-model-dir" }
+key = { file_arg = "--api-key-file" }

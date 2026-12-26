@@ -17,12 +17,20 @@ gpu = "nvidia-rtx-a4000"
 measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx-a4000.toml"
 
 [[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx5090.toml"
+
+[[hardware]]
 gpu = "nvidia-rtx5060-ti"
 measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx5060-ti.toml"
 
 [[hardware]]
 gpu = "nvidia-rtx4090"
 measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/z-image-turbo-sdcpp-cuda-x86-rtx4080-super.toml"
 
 # Hugging Face redirects Comfy-Org/z_image_turbo here.
 [[artifacts]]

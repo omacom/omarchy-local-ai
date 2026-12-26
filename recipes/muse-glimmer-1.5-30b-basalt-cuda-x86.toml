@@ -10,6 +10,11 @@ reasoning_efforts = ["low", "medium", "high", "xhigh"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/muse-glimmer-1.5-30b-basalt-cuda-x86-rtx5090-laptop.toml"
 
+# Not yet measured on the desktop card: this is the 24 GB laptop card's record, whose speeds the 32 GB one should beat.
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/muse-glimmer-1.5-30b-basalt-cuda-x86-rtx5090-laptop.toml"
+
 # Basalt's own pack of Meta's NVFP4 release (18 GiB), the bytes unchanged: the weights for Blackwell's FP4 tensor cores,
 # the vision tower and the DFlash 2 drafter, which drafts 16 tokens a pass.
 [[artifacts]]

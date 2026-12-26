@@ -34,6 +34,12 @@ ctx = 262144
 peak_ram_gib = 26
 peak_gpu_gib = 25
 
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 4
+peak_gpu_gib = 25
+
 # For 32 GB: measured on a 32 GB XPS 16 (Arc B390) running the Omarchy desktop with a 31.7K-token
 # prompt and a 2048x1536 image (3,108 tokens, 22 s): 21.6 GiB at load in 16 s (5.5 GiB min
 # available during bench) with q8_0 KV cache and embedded MTP at 131K context, within a 32 GB
@@ -42,6 +48,13 @@ peak_gpu_gib = 25
 [[variant]]
 ctx = 131072
 peak_ram_gib = 22
+peak_gpu_gib = 22
+args = ["--cache-ram", "0", "--ctx-checkpoints", "8"]
+
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
 peak_gpu_gib = 22
 args = ["--cache-ram", "0", "--ctx-checkpoints", "8"]
 

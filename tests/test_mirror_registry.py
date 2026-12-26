@@ -286,7 +286,7 @@ class TestMirrorRegistry(unittest.TestCase):
       with patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}),            patch.object(a, "systemctl") as stop_ctl:
         a.stop_unit(rid)
         self.assertEqual([call.args for call in stop_ctl.call_args_list], [("stop", a.unit_name(rid)), ("reset-failed", a.unit_name(rid))])
-    with patch.object(a, "resolve_model", return_value=manifest),          patch.object(a, "unit_active", return_value=False),          patch.object(a, "repair_unit_hooks"),          patch.object(a, "choose_gpu", return_value=0),          patch.object(a, "write_status"),          patch.object(a, "evict_idle_weights"),          patch.object(a, "check_tiny_only"), patch.object(a, "check_headroom", return_value=(16, 16)),          patch.object(a, "ensure_image", side_effect=fake_ensure_image),          patch.object(a, "systemctl") as start_ctl:
+    with patch.object(a, "resolve_model", return_value=manifest),          patch.object(a, "unit_active", return_value=False),          patch.object(a, "repair_unit_hooks"),          patch.object(a, "choose_gpu", return_value={}),          patch.object(a, "write_status"),          patch.object(a, "evict_idle_weights"),          patch.object(a, "check_tiny_only"), patch.object(a, "check_headroom", return_value=(16, 16)),          patch.object(a, "ensure_image", side_effect=fake_ensure_image),          patch.object(a, "systemctl") as start_ctl:
       args = type("Args", (), {"recipe": rid, "make_room": False})()
       rc = a._start(args, None, {})
     self.assertEqual(rc, 1)

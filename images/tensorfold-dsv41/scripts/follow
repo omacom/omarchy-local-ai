@@ -1,0 +1,5 @@
+#!/bin/bash
+# Rank 1: tf-dsv41 with rank 0's engine settings.
+set -euo pipefail
+while IFS= read -r setting; do export "${setting?}"; done < /opt/omarchy/engine.env
+exec tf-dsv41 follow /models/model /opt/omarchy/assets

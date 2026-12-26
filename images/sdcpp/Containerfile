@@ -1,5 +1,5 @@
-# stable-diffusion.cpp's sd-server, built with Vulkan for AMD and Intel GPUs, as
-# omarchy-local-ai runs it. Built from leejet/stable-diffusion.cpp at a pinned
+# stable-diffusion.cpp's sd-server, built with Vulkan for AMD, Intel and NVIDIA GPUs,
+# as omarchy-local-ai runs it. Built from leejet/stable-diffusion.cpp at a pinned
 # commit with the patch in patches/, open as an upstream pull request: a clean
 # stop on SIGTERM. The API key (--api-key-file) is upstream's own. Everything is
 # from Arch Linux's packages at the pinned base.
@@ -7,7 +7,7 @@
 ARG BASE=docker.io/library/archlinux@sha256:fcee73ea1b96e236248f53a213f71276cc9072d9025b58bce9915e32f19963ae
 
 FROM ${BASE} AS build
-RUN pacman -Syu --noconfirm --needed base-devel cmake git vulkan-headers vulkan-icd-loader vulkan-radeon vulkan-intel shaderc spirv-headers curl busybox
+RUN pacman -Syu --noconfirm --needed base-devel cmake git vulkan-headers vulkan-icd-loader vulkan-radeon vulkan-intel shaderc spirv-headers curl busybox ffmpeg libx11 libxext libglvnd
 ARG COMMIT=addada676a2a1f23b49c69ad416185b72b74084d
 RUN git clone https://github.com/leejet/stable-diffusion.cpp /src \
  && git -C /src checkout --quiet "$COMMIT" \
@@ -26,7 +26,11 @@ RUN mkdir -p /licenses \
       -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
     | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
 # Stage a minimal runtime rootfs with only Mesa's RADV/ANV drivers, the Vulkan loader,
-# curl, static busybox (sh/ls/grep for health probes and CI), and their exact shared libs.
+# curl, static busybox (sh/ls/grep for health probes and CI), FFmpeg, which encodes a video's
+# VP9 and Opus or H.264 and AAC, and their exact shared libs.
+# NVIDIA's Vulkan driver arrives through CDI, but links libX11, libXext and glibc's old
+# libdl, libpthread and librt from the image, and opens libEGL as it starts (ldd doesn't
+# show that one). Without any of them the loader skips the GPU and sd-server runs on the CPU.
 RUN set -euo pipefail \
  && mkdir -p /rootfs/usr/bin /rootfs/usr/lib /rootfs/etc /rootfs/tmp \
              /rootfs/usr/share/vulkan/icd.d /rootfs/usr/share/vulkan/implicit_layer.d \
@@ -42,9 +46,10 @@ RUN set -euo pipefail \
  && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
  && install -Dm755 /usr/bin/busybox /rootfs/usr/bin/busybox \
  && for cmd in sh ls grep env; do ln -s busybox "/rootfs/usr/bin/$cmd"; done \
- && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && install -Dm755 /usr/bin/curl /usr/bin/ffmpeg -t /rootfs/usr/bin \
  && cp -a /usr/lib/libvulkan.so.1* /rootfs/usr/lib/ \
  && cp -a /usr/lib/libvulkan_radeon.so /usr/lib/libvulkan_intel.so /rootfs/usr/lib/ \
+ && cp -a /usr/lib/libX11.so.6* /usr/lib/libXext.so.6* /usr/lib/libEGL.so.1* /usr/lib/libdl.so.2 /usr/lib/libpthread.so.0 /usr/lib/librt.so.1 /rootfs/usr/lib/ \
  && install -Dm644 /usr/share/vulkan/icd.d/radeon_icd.json /rootfs/usr/share/vulkan/icd.d/radeon_icd.json \
  && install -Dm644 /usr/share/vulkan/icd.d/intel_icd.json /rootfs/usr/share/vulkan/icd.d/intel_icd.json \
  && cp -a /usr/share/drirc.d/* /rootfs/usr/share/drirc.d/ \
@@ -53,7 +58,7 @@ RUN set -euo pipefail \
       install -Dm644 /usr/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json \
         /rootfs/usr/share/vulkan/implicit_layer.d/VkLayer_MESA_device_select.json; \
     fi \
- && ldd /build/bin/sd-server /usr/bin/curl /usr/lib/libgomp.so.1 /usr/lib/libvulkan.so.1 /usr/lib/libvulkan_radeon.so /usr/lib/libvulkan_intel.so /usr/lib/libVkLayer_MESA_device_select.so 2>/dev/null \
+ && ldd /build/bin/sd-server /usr/bin/curl /usr/bin/ffmpeg /usr/lib/libgomp.so.1 /usr/lib/libvulkan.so.1 /usr/lib/libvulkan_radeon.so /usr/lib/libvulkan_intel.so /usr/lib/libVkLayer_MESA_device_select.so /usr/lib/libX11.so.6 /usr/lib/libXext.so.6 /usr/lib/libEGL.so.1 2>/dev/null \
     | awk '/=> \// { print $3 } /^\t\// { print $1 }' | sort -u \
     | while read -r lib; do \
         real=$(readlink -f "$lib"); \
@@ -62,9 +67,7 @@ RUN set -euo pipefail \
         [ "$base" = "$rbase" ] || [ -L "/rootfs/usr/lib/$base" ] || ln -s "$rbase" "/rootfs/usr/lib/$base"; \
       done \
  && cp -a /usr/lib/libgomp.so.1* /rootfs/usr/lib/ \
- && for pkg in vulkan-radeon vulkan-intel vulkan-icd-loader vulkan-mesa-implicit-layers curl busybox; do \
-      [ -d "/usr/share/licenses/$pkg" ] && cp -a "/usr/share/licenses/$pkg" /rootfs/usr/share/licenses/ || true; \
-    done \
+ && cp -a /usr/share/licenses/. /rootfs/usr/share/licenses/ \
  && ldconfig -r /rootfs \
  && find /rootfs -exec touch -h -d @0 {} +
 
@@ -76,6 +79,6 @@ COPY patches/ /usr/share/doc/stable-diffusion.cpp/patches/
 ENV PATH=/usr/bin:/bin
 LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
 LABEL org.opencontainers.image.description="stable-diffusion.cpp's sd-server, built with Vulkan for omarchy-local-ai"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="MIT AND GPL-3.0-only"
 EXPOSE 1234
 CMD ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]

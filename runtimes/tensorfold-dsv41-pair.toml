@@ -1,24 +1,19 @@
-# DeepSeek-V4.1-Flash across two DGX Sparks: TensorFold's native Zig engine from BertholomusAI's fork (branch
-# deepseek-v41-zig) with MiaAI-Lab's recipe patches and BertholomusAI's kernel kit, unpacked onto debian:trixie-slim
-# by images/tensorfold-dsv41. Rank 0 is tensorfold-native serve, the API, on this machine; rank 1 is
-# tf-dsv41-lanes on the paired machine. They rendezvous over the ConnectX-7 cable (TCP on master_port) and exchange a
-# decode round's activations over RoCE on both rails. Settings are MiaAI-Lab's start.sh defaults but for
-# the engine's reserve.
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:f63bc8c0655c83862eb2fc89969da78e53c6e218582e46373658b8e03f238c30"
+# DeepSeek-V4.1-Flash-1214 across two DGX Sparks: TensorFold's native Zig engine with MiaAI-Lab's 2x-DGX-Sparks patches
+# (v1.6.1), unpacked onto debian:trixie-slim by images/tensorfold-dsv41. Rank 0 is tensorfold-dsv41 serve, the API, on
+# this machine, beside the recipe's image encoder; rank 1 is tf-dsv41 follow on the paired machine. They rendezvous over
+# the ConnectX-7 cable (TCP on master_port), where each proves the start's key to the other, and exchange a decode
+# round's activations over RoCE on both rails. Settings are the recipe's own (engine.env in the image).
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:66e95bc995a4a2a00e40e0c32cca3e3a245b1f97e209b620b13442ee6abc4a6f"
 tier = "third-party"
-review = "reviews/tensorfold-dsv41-f63bc8c0655c.toml"
+review = "reviews/tensorfold-dsv41-66e95bc995a4.toml"
 port = 8888
-# After every start the pair ran prompts at a quarter of their speed (400-900 tok/s against ~1,950) until
-# it had met most of its experts, which took minutes of real use. One prompt of 20,000 pieces of its own
-# vocabulary drawn at random (about 80K tokens, a minute) does that before the model is reported running.
-warmup = { prompts = 1, pieces = 20000 }
-command = ["tensorfold-native", "serve", "--backend", "cuda", "--no-update-check"]
+command = ["/opt/omarchy/serve"]
 listen = { host = "--host", port = "--port" }
 health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:@PORT@/health"] }
 run = { devices = ["cdi-nvidia", "infiniband"], memlock = "unlimited", network = "fabric", shm_size_gib = 16 }
 # Two DGX Sparks cabled together.
 gpus = ["nvidia-gb10-pair"]
-reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--vision-urls", "--chat-template", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "TENSORFOLD_MEMORY_RESERVE_GIB", "HF_HUB_OFFLINE", "HF_TOKEN"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--allowed-origin", "--cors-origin", "--unix-socket", "--config", "--chat-template", "--prompt-cache-disk", "--workspace", "--workspace-state", "--learn", "--learn-dir", "--learn-conversations", "--recall", "--recall-dir", "--record", "--dashboard", "--metrics-open", "--speed-up", "--allow-switch", "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK", "HF_HUB_OFFLINE", "HF_TOKEN"]
 
 [inputs]
 model = { positional = true }
@@ -32,42 +27,26 @@ top_k = { arg = "--top-k" }
 [pair]
 nodes = 2
 master_port = 29620
-# Each rank's inputs, from the checkpoint alone: the kit with this checkpoint's RoPE tables, Engram's token map and
-# the rank's weight file (/opt/omarchy/prepare in the image).
+# The variable that names the file with the key both ranks prove, new at every start.
+secret = "TF_RANK_SECRET_FILE"
+# Each rank's share of Engram's tables, packed as the engine reads them (/opt/omarchy/prepare in the image).
 prepare = ["/opt/omarchy/prepare", "@RANK@", "@WORLD@"]
-# What prepare writes on each Spark: the rank's weight file (99 GiB) and the kit and token map.
-prepared_gib = 100
-# Rank 0 serves the checkpoint linked beside MiaAI-Lab's chat template (the release ships its chat format as Python),
-# a folder prepare makes.
-model = "/prepared/model"
-# Rank 1. Its pool is rank 0's context; its streams are the recipe's --parallel.
-worker = ["tf-dsv41-lanes", "/models/model", "/prepared/rank-cache", "@RANK@", "@WORLD@", "@MASTER_ADDR@", "@MASTER_PORT@", "/prepared/kit",
-          "--engram", "/models/engram", "--token-map", "/prepared/dsv41_token_map.json", "--pool", "@CTX@", "--streams", "4",
-          "--drafts", "1", "--graphs", "1", "--graph-cap", "128", "--side", "1", "--prefetch", "1", "--aio", "1", "--rdma", "@RDMA_DEVICES@"]
+prepared_gib = 196
+# What an update keeps of them: the tables, which prepare checks again, and the weights and checkpoint checksums, which
+# the engine finds by their content.
+keep = ["engram", "weights", ".cache/tensorfold/file-digests"]
+# Each rank's folder is writable while serving, for the weights as the engine lays them out in memory (about 100 GiB).
+# The first start writes them and later ones read them, which is most of a start's time.
+state = "/state"
+# Rank 1, with the image's own settings.
+worker = ["/opt/omarchy/follow"]
 
 [pair.env]
-# What the engine leaves free once loaded, on top of what the desktop already holds: its default 12.2 leaves a desktop
-# head 95.8 GiB, short of the 98.8 GiB of weights.
-TENSORFOLD_MEMORY_RESERVE_GIB = "5"
-TF_DS_REPLAY_FLOOR = "1"
-TF_DS_STREAMS = "4"
-TF_RDMA_IDLE_S = "2"
-TF_RDMA_NAP_US = "500"
-TF_RDMA_GID_INDEX = "@GID_INDEX@"
-TF_DS_PREFILL_INTERLEAVE_MS = "250"
-
-[pair.head_env]
-TF_TP_WORLD = "@WORLD@"
+HOME = "/state"
+TF_DSV41_ENGRAM_DIR = "/state/engram"
+TF_DSV41_PREPARED = "/state/weights"
+TF_DSV41_PREPARED_WRITE = "1"
+TF_TP_RANK = "@RANK@"
 TF_TP_MASTER = "@MASTER_ADDR@"
 TF_TP_PORT = "@MASTER_PORT@"
-TF_RDMA_DEVICES = "@RDMA_DEVICES@"
-TF_DS_RANK_CACHE = "/prepared/rank-cache"
-TF_DS_KIT = "/prepared/kit"
-TENSORFOLD_CUDA_KERNELS = "/prepared/kit/aot"
-TF_DS_ENGRAM = "/models/engram"
-TF_DS_TOKEN_MAP = "/prepared/dsv41_token_map.json"
-TF_DS_GRAPHS = "1"
-TF_DS_GRAPH_CAP = "128"
-TF_DS_HC_SIDE = "1"
-TF_DS_L2_PREFETCH = "1"
-TF_DS_ENGRAM_AIO = "1"
+TF_TP_ROCE_HCA = "@RDMA_DEVICES@"

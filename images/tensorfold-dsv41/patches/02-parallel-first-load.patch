@@ -1,0 +1,353 @@
+Do a first start's work on several cores. It checksums the 198 GiB checkpoint, then builds each layer's weights as the
+engine lays them out and writes them for the next start, all on one core. The checksums now take eight, and the layers
+are written four at a time before the loader starts, which then reads them back as on any later start. Weights under
+another key, from an engine that laid them out differently, are removed: nothing would read those 100 GiB again.
+
+diff --git c/zig/src/families/deepseek_v41/cuda_model.zig i/zig/src/families/deepseek_v41/cuda_model.zig
+index 67c0399d..cfb1b013 100644
+--- c/zig/src/families/deepseek_v41/cuda_model.zig
++++ i/zig/src/families/deepseek_v41/cuda_model.zig
+@@ -272,6 +272,7 @@ pub const Model = struct {
+         var t_upload: i96 = 0;
+         const t_load = std.Io.Clock.awake.now(io).toNanoseconds();
+         const readers = try @import("core").checkpoint_read_ahead.optInReaders();
++        if (cache) |c| @import("first_load.zig").images(gpa, io, &m.pack, m.pl.layers, m.cfg.o_groups, m.tcfg.rank, world, c);
+         for (m.pl.layers, 0..) |*l, i| {
+             var reading: @import("core").checkpoint_read_ahead.Scope = .{};
+             defer reading.deinit();
+diff --git c/zig/src/families/deepseek_v41/first_load.zig i/zig/src/families/deepseek_v41/first_load.zig
+new file mode 100644
+index 00000000..b7518b47
+--- /dev/null
++++ i/zig/src/families/deepseek_v41/first_load.zig
+@@ -0,0 +1,81 @@
++//! The first start's work on several cores: checkpoint checksums and layer images, written for the loader to read back.
++const std = @import("std");
++const quiet = @import("builtin").is_test;
++const digests = @import("core").digest_cache;
++const named = @import("named.zig");
++const plan = @import("plan.zig");
++const prepared = @import("prepared.zig");
++const Pack = @import("pack.zig").Pack;
++const Io = std.Io;
++const Allocator = std.mem.Allocator;
++
++/// Runs `work` on `n` threads, this one included.
++fn parallel(comptime n: usize, comptime work: anytype, args: anytype) void {
++    var threads: [n - 1]?std.Thread = @splat(null);
++    for (&threads) |*t| t.* = std.Thread.spawn(.{}, work, args) catch null;
++    @call(.auto, work, args);
++    for (threads) |t| if (t) |started| started.join();
++}
++
++/// Puts every shard's checksum in `cache`, which the caller then reads one by one. A shard that fails is left to it.
++pub fn checksums(io: Io, p: *const Pack, cache: digests.Cache) void {
++    if (cache.root == null) return;
++    const work = struct {
++        fn run(i: Io, pack: *const Pack, c: digests.Cache, next: *std.atomic.Value(usize)) void {
++            while (true) {
++                const n = next.fetchAdd(1, .monotonic);
++                if (n >= pack.files.items.len) return;
++                var buf: [std.fs.max_path_bytes]u8 = undefined;
++                const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ pack.dir, pack.files.items[n] }) catch continue;
++                _ = c.get(std.heap.page_allocator, i, path, false, prepared.ShardReader{ .io = i }) catch continue;
++            }
++        }
++    }.run;
++    var next: std.atomic.Value(usize) = .init(0);
++    parallel(8, work, .{ io, p, cache, &next });
++}
++
++/// Writes the layer images `cache` lacks, four layers in memory at a time. One that fails is left to the loader.
++pub fn images(gpa: Allocator, io: Io, p: *const Pack, layers: []const plan.LayerPlan, o_groups: u32, rank: u32, world: u32, cache: prepared.Cache) void {
++    if (!cache.write) return;
++    const work = struct {
++        fn run(g: Allocator, i: Io, pack: *const Pack, ls: []const plan.LayerPlan, o: u32, r: u32, w: u32, shared: prepared.Cache, next: *std.atomic.Value(usize)) void {
++            var c = shared; // counts for itself
++            while (true) {
++                const n = next.fetchAdd(1, .monotonic);
++                if (n >= ls.len) return;
++                write(g, i, pack, &ls[n], n, o, r, w, &c) catch |e| if (!quiet) std.log.warn("dsv41 prepared: L{d} not written ahead ({t})", .{ n, e });
++            }
++        }
++    }.run;
++    var next: std.atomic.Value(usize) = .init(0);
++    parallel(4, work, .{ gpa, io, p, layers, o_groups, rank, world, cache, &next });
++}
++
++fn write(gpa: Allocator, io: Io, p: *const Pack, layer: *const plan.LayerPlan, n: usize, o_groups: u32, rank: u32, world: u32, cache: *prepared.Cache) !void {
++    var tag_buf: [16]u8 = undefined;
++    const tag = try std.fmt.bufPrint(&tag_buf, "L{d}", .{n});
++    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
++    const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}.bin", .{ cache.root, tag });
++    if (Io.Dir.cwd().access(io, path, .{})) |_| return else |_| {}
++    var b: named.Builder = .{ .gpa = gpa, .io = io, .pack = p };
++    defer b.deinit();
++    try b.layer(layer, o_groups, rank, world);
++    try cache.put(&b, tag);
++}
++
++/// Removes images under other keys in `dir`, which an engine that lays weights out differently left: 100 GiB nothing
++/// reads again. Each rank has a `dir` of its own here.
++pub fn dropOthers(io: Io, dir: []const u8, own_root: []const u8) !void {
++    const own = std.fs.path.basename(std.fs.path.dirname(own_root) orelse return);
++    var parent = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
++    defer parent.close(io);
++    var it = parent.iterate();
++    while (try it.next(io)) |e| {
++        if (@import("prepared_only.zig").validHex(e.name) and !std.mem.eql(u8, e.name, own)) try parent.deleteTree(io, e.name);
++    }
++}
++
++test {
++    _ = @import("first_load_test.zig");
++}
+diff --git c/zig/src/families/deepseek_v41/first_load_test.zig i/zig/src/families/deepseek_v41/first_load_test.zig
+new file mode 100644
+index 00000000..33748731
+--- /dev/null
++++ i/zig/src/families/deepseek_v41/first_load_test.zig
+@@ -0,0 +1,183 @@
++const std = @import("std");
++const core = @import("core");
++const ex = core.exl3_layout;
++const first = @import("first_load.zig");
++const named = @import("named.zig");
++const pk = @import("pack.zig");
++const plans = @import("plan.zig");
++const prepared = @import("prepared.zig");
++const t = std.testing;
++const a = t.allocator;
++const io = t.io;
++const count = 11;
++
++/// Eleven layers of one expert each, whose bytes differ, in one pack.
++const Fixture = struct {
++    tmp: t.TmpDir,
++    root: [:0]u8,
++    pack: pk.Pack,
++    names: [count][1][]const u8 = undefined,
++    text: [count][8]u8 = undefined,
++    parts: [1]ex.Part,
++    words: [1]u16 = .{112},
++    offsets: [1]u64 = .{0},
++    layers: [count]plans.LayerPlan = undefined,
++    cache: prepared.Cache,
++
++    fn init(f: *Fixture) !void {
++        f.tmp = t.tmpDir(.{});
++        errdefer f.tmp.cleanup();
++        var arena = std.heap.ArenaAllocator.init(a);
++        defer arena.deinit();
++        const b = arena.allocator();
++        var specs: [4 * count]pk.Spec = undefined;
++        for (0..count) |i| {
++            const fill: u8 = @intCast(17 * i + 3);
++            specs[4 * i] = .{ .name = try std.fmt.allocPrint(b, "p{d}.trellis", .{i}), .dtype = "I16", .shape = &.{ 8, 8, 112 }, .fill = fill };
++            specs[4 * i + 1] = .{ .name = try std.fmt.allocPrint(b, "p{d}.suh", .{i}), .dtype = "F16", .shape = &.{128}, .fill = fill + 1 };
++            specs[4 * i + 2] = .{ .name = try std.fmt.allocPrint(b, "p{d}.svh", .{i}), .dtype = "F16", .shape = &.{128}, .fill = fill + 2 };
++            specs[4 * i + 3] = .{ .name = try std.fmt.allocPrint(b, "p{d}.mul1", .{i}), .dtype = "I32", .shape = &.{} };
++        }
++        const data = try pk.image(b, &specs);
++        try f.tmp.dir.createDir(io, "pack", .default_dir);
++        try f.tmp.dir.writeFile(io, .{ .sub_path = "pack/model.safetensors", .data = data });
++        const dir = try f.tmp.dir.realPathFileAlloc(io, "pack", b);
++        f.root = try f.tmp.dir.realPathFileAlloc(io, ".", a);
++        errdefer a.free(f.root);
++        f.pack = try pk.Pack.open(a, io, dir);
++        errdefer f.pack.deinit();
++        f.parts = .{try (try ex.Group.fromShape(&.{ 8, 8, 112 })).part(.whole, 0, 1)};
++        f.words = .{112};
++        f.offsets = .{0};
++        for (0..count) |i| {
++            f.names[i] = .{try std.fmt.bufPrint(&f.text[i], "p{d}", .{i})};
++            const x: plans.ExpertsPlan = .{ .proj = .w1, .form = .{ .exl3 = .{ .parts = &f.parts, .prefixes = &f.names[i], .layout = .{ .kind = .stack, .k_tiles = 8, .n_tiles = 8, .words = &f.words, .offsets = &f.offsets, .elements = 7168 } } } };
++            f.layers[i] = .{ .index = @intCast(i), .prefix = "layers", .mode = .full, .groups = &.{}, .natives = &.{}, .experts = @splat(x), .gate_up_mismatch = 0 };
++        }
++        f.cache = try prepared.Cache.open(a, io, f.root, @splat(9), .{ .rank = 0, .world = 1, .o_groups = 8, .blocks = &.{}, .dspark = false }, true, true);
++    }
++
++    fn deinit(f: *Fixture) void {
++        f.cache.deinit();
++        f.pack.deinit();
++        a.free(f.root);
++        f.tmp.cleanup();
++    }
++
++    fn builder(f: *Fixture) named.Builder {
++        return .{ .gpa = a, .io = io, .pack = &f.pack };
++    }
++
++    fn images(f: *Fixture) void {
++        first.images(a, io, &f.pack, &f.layers, 8, 0, 1, f.cache);
++    }
++
++    /// The loader's own read of layer `i`.
++    fn read(f: *Fixture, i: usize, got: *named.Builder) !bool {
++        var want = f.builder();
++        defer want.deinit();
++        try want.layer(&f.layers[i], 8, 0, 1);
++        var tag: [8]u8 = undefined;
++        return f.cache.get(got, try std.fmt.bufPrint(&tag, "L{d}", .{i}), want.out.items);
++    }
++
++    fn expectLayer(f: *Fixture, i: usize, got: *const named.Builder) !void {
++        var want = f.builder();
++        defer want.deinit();
++        try want.layer(&f.layers[i], 8, 0, 1);
++        try t.expectEqual(want.out.items.len, got.out.items.len);
++        for (want.out.items, got.out.items) |x, y| {
++            try t.expectEqualStrings(x.name, y.name);
++            try t.expectEqualSlices(usize, &x.shape, &y.shape);
++            try t.expectEqualSlices(u8, x.bytes, y.bytes);
++        }
++    }
++};
++
++test "every layer is written as the loader builds it, less the ones there and the ones that fail" {
++    var f: Fixture = undefined;
++    try f.init();
++    defer f.deinit();
++    var third = f.builder();
++    defer third.deinit();
++    try third.layer(&f.layers[3], 8, 0, 1);
++    try f.cache.put(&third, "L3");
++    const path = try std.fs.path.join(a, &.{ f.cache.root, "L3.bin" });
++    defer a.free(path);
++    const before = try std.Io.Dir.cwd().statFile(io, path, .{});
++    const name = f.names[6];
++    f.names[6] = .{"absent"};
++    f.images();
++    f.names[6] = name;
++    for (0..count) |i| {
++        var got = f.builder();
++        defer got.deinit();
++        try t.expectEqual(i != 6, try f.read(i, &got));
++        if (i != 6) try f.expectLayer(i, &got);
++    }
++    try t.expectEqual(before.inode, (try std.Io.Dir.cwd().statFile(io, path, .{})).inode);
++}
++
++test "a cache that isn't written stays empty" {
++    var f: Fixture = undefined;
++    try f.init();
++    defer f.deinit();
++    f.cache.write = false;
++    f.images();
++    var got = f.builder();
++    defer got.deinit();
++    try t.expect(!try f.read(0, &got));
++}
++
++test "checksums read on several threads are every shard's own" {
++    var tmp = t.tmpDir(.{});
++    defer tmp.cleanup();
++    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
++    defer a.free(root);
++    const store = try std.fs.path.join(a, &.{ root, "digests" });
++    defer a.free(store);
++    var p = pk.Pack.init(a);
++    defer p.deinit();
++    p.dir = root;
++    var want: [19][32]u8 = undefined;
++    // empty, short of a page, an exact chunk and past one
++    const sizes = [_]usize{ 0, 1, 4095, 4096, core.direct_io.chunk, core.direct_io.chunk + 4097 };
++    for (&want, 0..) |*w, i| {
++        const data = try a.alloc(u8, sizes[i % sizes.len]);
++        defer a.free(data);
++        for (data, 0..) |*x, j| x.* = @truncate(j *% 2654435761 >> 11 ^ i);
++        std.crypto.hash.sha2.Sha256.hash(data, w, .{});
++        const name = try std.fmt.allocPrint(p.arena.allocator(), "s{d}", .{i});
++        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = data });
++        try p.files.append(p.arena.allocator(), name);
++    }
++    const cache: core.digest_cache.Cache = .{ .root = store };
++    first.checksums(io, &p, cache);
++    const Never = struct {
++        pub fn read(_: @This(), _: std.Io.File, _: u64) !core.digest_cache.Value {
++            return error.ReadAgain;
++        }
++    };
++    for (p.files.items, want) |name, w| {
++        const path = try std.fs.path.join(a, &.{ root, name });
++        defer a.free(path);
++        const got = try cache.get(a, io, path, false, Never{});
++        try t.expect(got.hit);
++        try t.expectEqualSlices(u8, &w, &got.value.sha256);
++    }
++}
++
++test "images under other keys are removed" {
++    var tmp = t.tmpDir(.{});
++    defer tmp.cleanup();
++    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
++    defer a.free(root);
++    const own: [64]u8 = @splat('a');
++    const older: [64]u8 = @splat('b');
++    for ([_][]const u8{ &own, &older, "checkpoint" }) |d| try tmp.dir.createDirPath(io, d);
++    const mine = try std.fs.path.join(a, &.{ root, &own, "rank0" });
++    defer a.free(mine);
++    try first.dropOthers(io, root, mine);
++    for ([_][]const u8{ &own, "checkpoint" }) |d| try tmp.dir.access(io, d, .{});
++    try t.expectError(error.FileNotFound, tmp.dir.access(io, &older, .{}));
++}
+diff --git c/zig/src/families/deepseek_v41/prepared.zig i/zig/src/families/deepseek_v41/prepared.zig
+index f853fc84..5706ede4 100644
+--- c/zig/src/families/deepseek_v41/prepared.zig
++++ i/zig/src/families/deepseek_v41/prepared.zig
+@@ -4,6 +4,7 @@ const quiet = @import("builtin").is_test; // a test's stderr is the build runner
+ const named = @import("named.zig");
+ const pack_mod = @import("pack.zig");
+ const digests = @import("core").digest_cache;
++const first_load = @import("first_load.zig");
+ const Io = std.Io;
+ const Allocator = std.mem.Allocator;
+ 
+@@ -73,6 +74,9 @@ pub const Cache = struct {
+         const dir = (try @import("sys").environment.path("TF_DSV41_PREPARED", @import("sys").environment.Process.get(.{}, "TF_DSV41_PREPARED"))) orelse return null;
+         var c = try open(gpa, io, dir, try packDigest(io, p), key, try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_WRITE", false), try @import("sys").environment.read(bool, "TF_DSV41_PREPARED_VERIFY", false));
+         errdefer c.deinit();
++        if (c.write) first_load.dropOthers(io, dir, c.root) catch |err| {
++            if (!quiet) std.log.warn("dsv41 prepared: older images not removed ({t})", .{err});
++        };
+         @import("prepared_only.zig").write(&c, p, key) catch |err| {
+             if (!quiet) std.log.warn("dsv41 prepared: manifest publication failed ({t}); checkpoint loading continues", .{err});
+         };
+@@ -173,6 +177,7 @@ pub fn packDigest(io: Io, p: *const pack_mod.Pack) ![32]u8 {
+     const a = p.arena.child_allocator;
+     const root = try digests.environmentRoot(a);
+     defer if (root) |r| a.free(r);
++    first_load.checksums(io, p, .{ .root = root });
+     return packDigestWithCache(io, p, .{ .root = root }, ShardReader{ .io = io });
+ }
+ 
+@@ -199,7 +204,7 @@ fn packDigestWithCache(io: Io, p: *const pack_mod.Pack, cache: digests.Cache, re
+     return h.finalResult();
+ }
+ 
+-const ShardReader = struct {
++pub const ShardReader = struct {
+     io: Io,
+ 
+     pub fn read(r: @This(), file: Io.File, size: u64) !digests.Value {
+@@ -654,6 +659,7 @@ test "prepared digest: v3 identity moves the folder and images keep their versio
+ 
+ test {
+     _ = @import("prepared_only_test.zig");
++    _ = first_load;
+ }
+ 
+ test "prepared key: the image bias gets its own folder; a text-only key keeps its name" {
+diff --git c/zig/src/families/deepseek_v41/prepared_only.zig i/zig/src/families/deepseek_v41/prepared_only.zig
+index 720dbc5b..50dc5795 100644
+--- c/zig/src/families/deepseek_v41/prepared_only.zig
++++ i/zig/src/families/deepseek_v41/prepared_only.zig
+@@ -30,7 +30,7 @@ pub fn entryFailure(tag: []const u8) error{PreparedEntryVerificationFailed} {
+     return error.PreparedEntryVerificationFailed;
+ }
+ 
+-fn validHex(hex: []const u8) bool {
++pub fn validHex(hex: []const u8) bool {
+     if (hex.len != 64) return false;
+     for (hex) |c| if (!std.ascii.isHex(c)) return false;
+     return true;

@@ -351,6 +351,36 @@ def nvidia_process_mib(container):
   return sum(int(used) for pid, used in rows if pid.strip() in pids and used.strip().isdigit())
 
 
+def _bench_png(size):
+  import struct, zlib
+  def chunk(tag, payload):
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+  row = b"\x00" + bytes(((x * 3) & 255, (x * 5) & 255, (x * 7) & 255)[i] for x in range(size) for i in range(3))
+  return (
+    b"\x89PNG\r\n\x1a\n"
+    + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(row * size, 1))
+    + chunk(b"IEND", b"")
+  )
+
+
+def bench_upscale(rid, key, size=512, runs=3):
+  url = f"{endpoint(rid)}/images/upscale?format=png"
+  payload = _bench_png(size)
+  headers = {"Authorization": f"Bearer {key}", "Content-Type": "image/png"}
+  times = []
+  for attempt in range(runs + 1):
+    t0 = time.monotonic()
+    req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=600) as resp:
+      body = resp.read()
+    if not body.startswith(b"\x89PNG\r\n\x1a\n"):
+      raise LocalError("Upscale benchmark did not receive a PNG response")
+    if attempt > 0:
+      times.append(time.monotonic() - t0)
+  return {"size": size, "seconds": round(sorted(times)[len(times) // 2], 2)}
+
+
 def cmd_bench(argv):
   parser = argparse.ArgumentParser(prog="tools/bench")
   parser.add_argument("recipe", nargs="?", help="the running model (default: the last one started)")
@@ -365,6 +395,7 @@ def cmd_bench(argv):
   kind = manifest_kind(active)
   image = kind == "image"
   voice = kind == "voice"
+  upscale = kind == "upscale"
   recognition_only = voice and active.get("runtime", {}).get("api") == "voice-recognition"
   if recognition_only and not args.voice_fleurs:
     parser.error("a recognition-only voice benchmark needs --voice-fleurs")
@@ -378,7 +409,7 @@ def cmd_bench(argv):
     if not replies or any(not clause.strip() for reply in replies for clause in reply):
       parser.error("the voice reply file needs nonempty replies and clauses")
   corpus = os.path.join(ROOT, "bench", "context.txt")
-  if not (image or voice) and not os.path.isfile(corpus):
+  if not (image or voice or upscale) and not os.path.isfile(corpus):
     raise LocalError("The checkout has no bench/context.txt prompt corpus")
   with open(key_path()) as handle:
     key = handle.read().strip()
@@ -388,7 +419,7 @@ def cmd_bench(argv):
   # A unified NVIDIA GPU has no memory counter of its own, but its driver counts by process. Counting runs podman
   # twice a second, which on a Spark with little memory left halves how fast a model reads a prompt, so it's only done
   # where the record keeps the number.
-  count_held = gpu["vendor"] == "nvidia" and (image or voice or not gpu.get("unified"))
+  count_held = gpu["vendor"] == "nvidia" and (image or voice or upscale or not gpu.get("unified"))
   held = [0]
   stop = threading.Event()
 
@@ -408,6 +439,9 @@ def cmd_bench(argv):
       # Not under "image", which names the runtime image the record was measured with.
       timings = {"generation": bench_image(rid, key, active)}
       method = f"tools/bench: 1 warmup, then {BENCH_IMAGES} {BENCH_IMAGE_SIZE}x{BENCH_IMAGE_SIZE} images through /v1/images/generations at the recipe's default steps, the median kept"
+    elif upscale:
+      timings = {"upscale": bench_upscale(rid, key)}
+      method = "tools/bench: 1 warmup, then 3 512x512 images through /v1/images/upscale, the median kept"
     elif voice:
       speech_samples = []
       voice_timings = {"language": args.language, "speech_available": not recognition_only}
@@ -480,7 +514,7 @@ def cmd_bench(argv):
       "total_gib": round(gib(mem.get("MemTotal", 0)), 1),
       # What the GPU held at its busiest: the load's share plus what generating took on top, or
       # where the driver counts by process, the most the server's processes held.
-      **({"peak_gpu_gib": round(max(held) / 1024, 1) if any(held) else round(observed["gpu_used_gib"] + low_gpu[0] - min(low_gpu), 1)} if (image or voice or not gpu.get("unified")) and (any(held) or observed.get("gpu_used_gib") is not None) else {}),
+      **({"peak_gpu_gib": round(max(held) / 1024, 1) if any(held) else round(observed["gpu_used_gib"] + low_gpu[0] - min(low_gpu), 1)} if (image or voice or upscale or not gpu.get("unified")) and (any(held) or observed.get("gpu_used_gib") is not None) else {}),
     },
     "load_seconds": observed.get("load_seconds"),
     # A Hugging Face revision fixes every file's bytes, and the file set hashes the ones used.

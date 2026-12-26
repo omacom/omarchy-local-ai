@@ -1,0 +1,51 @@
+recipe = "qwen4-35b-a3b-basalt-cuda-x86"
+measured_at = "2026-12-11"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+ctx = 262144
+load_seconds = 23.0
+fileset = "b35d4d80e81cc01f"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090"
+ram_class = 64
+vram_class = 32
+system = "QEMU Standard PC (Q35 + ICH9, 2009)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9950X3D 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 29.4
+min_available_during_bench_gib = 3.4
+total_gib = 43.0
+peak_gpu_gib = 23.4
+
+[short]
+prompt_tokens = 52
+completion_tokens = 272
+ttft_s = 0.12
+prefill_tok_s = 444.7
+decode_tok_s = 265.8
+total_s = 1.14
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 31.11
+prefill_tok_s = 1019.5
+decode_tok_s = 289.7
+total_s = 32.87
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 3.54
+prefill_tok_s = 654.3
+decode_tok_s = 1202.5
+total_s = 3.97
+
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"

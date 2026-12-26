@@ -1,12 +1,11 @@
-# llama.cpp's llama-server (v1.1.1, official upstream release with Qwen4, Inkling 2 Mini and
-# DFlash2 speculative decoding, no patches), built by Omacom from images/llamacpp-cuda with
+# llama.cpp's llama-server (b13636, no patches), built by Omacom from images/llamacpp-cuda with
 # CUDA 13.4.3 for NVIDIA's unified-memory ARM machines (GB10, N1x; sm_121a).
 # The key comes from a mounted secret file and covers every route but /health, which says only whether
 # the model has loaded. --offline keeps the server from fetching anything of its own accord.
 # The driver's libcuda arrives through CDI; the image carries only cudart and cuBLAS.
-image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:f173c5620863101976e130b70425ef21fd6ed200227a2e622170d81a12c67fa5"
 tier = "third-party"
-review = "reviews/llamacpp-cuda-4698db9b2c3e.toml"
+review = "reviews/llamacpp-cuda-f173c5620863.toml"
 port = 8080
 command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all"]
 # Healthy once the model has loaded: /health answers 503 until then.

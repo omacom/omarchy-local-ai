@@ -10,6 +10,10 @@ input = ["text", "image"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/inkling-2-mini-basalt-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/inkling-2-mini-basalt-cuda-x86-rtx5090.toml"
+
 # Basalt's own pack of Thinking Machines' release: the routed experts in the release's own NVFP4 (layers 0 to 19) and
 # MXFP8 (20 to 23) bits for Blackwell's block-scaled tensor cores, the dense projections in Q8_0, the vision encoder,
 # and the DSpark block drafter, which drafts up to seven tokens a pass.

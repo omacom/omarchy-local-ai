@@ -1,17 +1,17 @@
 # stable-diffusion.cpp's sd-server, for image models, built by Omacom from images/sdcpp (first published from omacom/sdcpp-image) from
-# leejet/stable-diffusion.cpp with two patches open upstream: the key from SD_API_KEY (or
-# --api-key-file), and a clean stop on SIGINT and SIGTERM. Vulkan on the render node only, no ROCm.
+# leejet/stable-diffusion.cpp with one patch open upstream: a clean stop on SIGINT and SIGTERM.
+# Vulkan on the render node only, no ROCm. FFmpeg encodes a video's sound.
 # It lists itself as sd-cpp-local rather than the recipe, so the engine checks it is ready by its
 # model status (api = "sdcpp") instead of /v1/models. Generation defaults (steps, CFG scale) are
 # the model's, set in each recipe's server args.
-image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:0d99e014ba5eb237bbdd44835e0f518cb5c405ee959b020c70671ea909b7aa24"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:72b21f2937f258be354a18fbed61bdcd5b77f3a319a0798730ba646af56a7c19"
 tier = "third-party"
-review = "reviews/sdcpp-0d99e014ba5e.toml"
+review = "reviews/sdcpp-72b21f2937f2.toml"
 api = "sdcpp"
 port = 1234
 command = ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]
-# Healthy once the model has loaded: its status, asked with the key, says ready.
-health = { probe = ["/bin/sh", "-c", "curl -fsS -H \"Authorization: Bearer $OMARCHY_LOCAL_KEY\" http://127.0.0.1:1234/sdcpp/v1/models/status | grep -q '\"state\": *\"ready\"'"] }
+# A configured model loads when its first request needs it.
+health = { probe = ["/bin/sh", "-c", "{ printf 'Authorization: Bearer '; cat /tmp/omarchy-local-api-key; } | curl -fsS -H @- http://127.0.0.1:1234/sdcpp/v1/models/status | grep -Eq '\"state\": *\"(ready|configured)\"'"] }
 # It writes scratch files only under /tmp.
 run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
 # Its image carries Mesa's RADV and ANV, so it runs on AMD and Intel GPUs.
@@ -24,4 +24,4 @@ text_encoder = { arg = "--llm" }
 vae = { arg = "--vae" }
 audio_vae = { arg = "--audio-vae" }
 lora = { arg = "--lora-model-dir" }
-key = { env = "SD_API_KEY" }
+key = { file_arg = "--api-key-file" }

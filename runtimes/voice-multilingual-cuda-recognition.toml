@@ -7,6 +7,8 @@ command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
 health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 gpus = ["nvidia-rtx4090", "nvidia-gb10"]
+# Its PyTorch is built with CUDA 13.0, which the 580 driver runs.
+nvidia_driver = 580
 reserved = ["--host", "--port", "VOICE_API_KEY"]
 
 [inputs]

@@ -10,6 +10,10 @@ reasoning_efforts = ["low", "medium", "high", "xhigh"]
 gpu = "amd-strix-halo"
 measured = "measurements/muse-glimmer-1.5-30b-llamacpp-strix-halo.toml"
 
+[[hardware]]
+gpu = "amd-strix-point"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-strix-point.toml"
+
 # Meta's quantization-aware INT4 build: the trained 4-bit codes kept losslessly in Q4_K (14.6 GiB),
 # its DFlash 2 drafter (1.8 GiB) and vision projector (1.5 GiB).
 [[artifacts]]
@@ -32,11 +36,25 @@ peak_ram_gib = 30
 peak_gpu_gib = 28
 args = ["--ubatch-size", "1024", "--image-max-tokens", "4096"]
 
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 4
+peak_gpu_gib = 28
+args = ["--ubatch-size", "1024", "--image-max-tokens", "4096"]
+
 # For 32 GB. GPU and container memory together peaked at 21.8 GiB on Strix Halo, over a conversation that grew and was
 # edited, a 2048x1536 picture and a 115,000-token prompt. Pictures of up to 4096 tokens took 2 GiB more.
 [[variant]]
 ctx = 131072
 peak_ram_gib = 23
+peak_gpu_gib = 21.5
+args = ["--ubatch-size", "512", "--batch-size", "512", "--image-max-tokens", "2048", "--cache-ram", "0", "--ctx-checkpoints", "8"]
+
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
 peak_gpu_gib = 21.5
 args = ["--ubatch-size", "512", "--batch-size", "512", "--image-max-tokens", "2048", "--cache-ram", "0", "--ctx-checkpoints", "8"]
 
