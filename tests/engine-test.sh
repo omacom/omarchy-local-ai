@@ -4342,6 +4342,48 @@ if (workflows / "images.py").is_file():
   check("a multi-arch image builds per architecture and is joined, on a fork's own machines", [job["arch"] for job in jobs] == ["", "amd64", "arm64"]
         and joined == [{"name": "voice-lite"}] and all("untrusted" in job["runner"] for job in jobs), repr(jobs))
 
+# Decision models (kind = "decision"): listed under decisions in best.toml, picked from the cpu class on
+# every machine, and never an agent's model.
+decision_rec = dict(recipe, kind="decision", runtime="cpu", hardware=[{"gpu": "cpu", "measured": "measurements/model.toml"}],
+                    variant=[{"ctx": 8192, "peak_ram_gib": 2, "peak_gpu_gib": 0}])
+check("a decision recipe validates", not a.validate_recipe("router", decision_rec, {"cpu": cpu_rt}))
+cpu_class = {"gpu": "cpu", "ram_class": 32}
+check("best.toml lists decision models apart from text ones",
+      not a.validate_best({"class": [dict(cpu_class, decisions=["router"])]}, {"router": decision_rec})
+      and any("not text" in e for e in a.validate_best({"class": [dict(cpu_class, recipes=["router"])]}, {"router": decision_rec}))
+      and any("not decision" in e for e in a.validate_best({"class": [dict(entry, decisions=["model"])]}, {"model": recipe})))
+raises("a decision model named for an agent is refused",
+       lambda: a.local_target({"recipe_id": "router", "recipe": decision_rec}), "not the decision model router")
+
+# A runtime with an image per architecture ([arch.<machine>]): every one is validated wherever the
+# catalog is read, and the catalog holds the one this machine runs.
+for machine in ("x86_64", "aarch64"):
+  with patch.object(a.platform, "machine", return_value=machine):
+    shipped = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+    check(f"the shipped catalog validates on {machine}", not shipped.errors())
+    for label, on in (("without a GPU", cpu_only_profile), ("with a GPU", profile)):
+      pick, pick_variant, _, device = a.resolve_best(shipped, on, field="decisions")
+      check(f"{machine} {label} gets the CPU decision model",
+            pick == "ghost-decision-0.8b" and device["family"] == "cpu")
+    llamacpp_cpu = shipped.runtimes["llamacpp-cpu"]
+    unit = a.render_container(pick, shipped.recipes[pick], llamacpp_cpu, pick_variant, {"model": "model.gguf"}, device, "a" * 16)
+    check(f"the decision model's unit on {machine} runs that architecture's image without a GPU",
+          f"Image={llamacpp_cpu['arch'][machine]['image']}" in unit and "AddDevice=" not in unit and '"--gpu-layers" "0"' in unit)
+    with patch.object(a, "load_catalog", return_value=shipped), patch.object(a, "machine_profile", return_value=cpu_only_profile):
+      raises(f"use best decision honors --ctx on {machine} and rejects an unmeasured context",
+             lambda: a.cmd_use(["best", "decision", "--ctx", "4096"]), "No measured variant with ctx 4096")
+with patch.object(a.platform, "machine", return_value="riscv64"):
+  check("a runtime with an image per architecture runs only on those", not a.runtime_supports(llamacpp_cpu, device))
+x86, arm = (llamacpp_cpu["arch"][machine] for machine in ("x86_64", "aarch64"))
+for name, arch, fragment in (
+  ("no architecture", {}, "at least one architecture"),
+  ("an unknown architecture", {"riscv64": x86}, "must be x86_64 or aarch64"),
+  ("an image without its review", {"x86_64": {"image": x86["image"]}}, "must pin an image and its review"),
+  ("a review of the other architecture's image", {"x86_64": dict(x86, image=arm["image"])}, "different image digest (x86_64)"),
+):
+  check(f"a runtime rejects {name}",
+        any(fragment in e for e in a.validate_runtime("llamacpp-cpu", dict(llamacpp_cpu, arch=arch), os.environ["ENGINE_ROOT"])))
+
 # Every image that puts Caddy in front of a server runs under a read-only root without TLS:
 # its Caddyfile must turn off admin, auto HTTPS, config persistence and storage cleaning, or
 # Caddy's startup TLS cleaner tries to create $XDG_DATA_HOME/caddy/{instance.uuid,locks}.

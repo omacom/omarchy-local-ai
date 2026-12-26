@@ -5,9 +5,10 @@
 # Kept by hand, and what the agents panel puts forward: any recipe whose runtime runs on a machine
 # and that fits it can be added from Local AI, but only these are recommended. A recipe may be listed
 # only for GPUs it has a measurement record for.
-# `recipes` are text models: the agents' default and `use best text`. `images`, `videos`, `music`
-# and `voice` list the models for pictures, clips, songs and speech. `voice_brains` lists text
-# recipes for Voice replies in preference order, with its own `use best voice-brain` command.
+# `recipes` are text models: the agents' default and `use best text`. `images`, `videos`, `music`,
+# `voice` and `decisions` list the models for pictures, clips, songs, speech and classification.
+# `voice_brains` lists text recipes for Voice replies in preference order, with its own
+# `use best voice-brain` command.
 # `voice` keys are speech languages. Each language inherits its own list from smaller classes,
 # then falls back to the CPU class for that language. `use best voice` defaults to English.
 # The maintainer heard the 13 wave 1 spoken defaults on 2026-12-15 and selected Danish
@@ -373,6 +374,7 @@ music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 [[class]]
 gpu = "cpu"
 ram_class = 32
+decisions = ["ghost-decision-0.8b"]
 [class.voice]
 ar = ["whisper-small-ar-cpu-voice"]
 bg = ["parakeet-bg-cpu-voice"]

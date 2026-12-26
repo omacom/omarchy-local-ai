@@ -3525,6 +3525,13 @@
         "size": 116029
       }
     ],
+    "ferdous/ghost-decision-0.8b-GGUF@538d9c86bae4a89ed9b413226da9ce9cedd714b6": [
+      {
+        "path": "ghost-decision-0.8b-Q8_0.gguf",
+        "sha256": "33a2fb4ff2a17481240b97522c7e00dfc5f199da46827b277ef1ecf77f5d1fe3",
+        "size": 811845120
+      }
+    ],
     "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF@f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b": [
       {
         "path": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",

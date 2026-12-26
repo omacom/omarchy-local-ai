@@ -114,12 +114,13 @@ STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora",
 # the same name: the model, and a draft for speculative decoding (text) or the text encoder and
 # VAE a diffusion model needs beside it (image).
 ROLES = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora")
-# What a recipe serves: text (chat completions, for the agents), images, video, music, voice or upscale.
+# What a recipe serves: text (chat completions, for the agents), images, video, music, voice,
+# upscale or decisions (classification and routing for the apps, through llama-server's /v1/systemone).
 # Agents, overlays and the default model only ever see text models.
-KINDS = ("text", "image", "video", "music", "voice", "upscale")
+KINDS = ("text", "image", "video", "music", "voice", "upscale", "decision")
 # Where best.toml lists each kind's recommendations, in order of preference: the agents' text
-# models, and the models that make pictures, clips, music, speech and upscales beside them.
-BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice", "upscale": "upscalers"}
+# models, and the models that make pictures, clips, music, speech, upscales and decisions beside them.
+BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice", "upscale": "upscalers", "decision": "decisions"}
 BEST_USES = {**BEST_FIELDS, "voice-brain": "voice_brains"}
 VOICE_LANGUAGE_RE = re.compile(r"[a-z]{2,3}(?:-[A-Z]{2})?")
 # FLEURS parquet configuration, test row count, and LFS SHA-256 at the pinned revision.
@@ -219,6 +220,13 @@ def gpu_class(family):
 
 def runtime_is_cpu(runtime):
   return "cpu" in (runtime or {}).get("gpus", [])
+
+
+def host_runtime(runtime):
+  """The runtime with this machine's image and review, where [arch.<machine>] tables pin one each."""
+  arch = runtime.get("arch")
+  pinned = arch.get(platform.machine()) if isinstance(arch, dict) else None
+  return {**runtime, **pinned} if isinstance(pinned, dict) else runtime
 
 
 def cpu_device(profile):
@@ -1108,6 +1116,17 @@ def validate_runtime(rid, runtime, root=None):
   where = f"runtimes/{rid}"
   if not ID_RE.match(rid):
     errors.append(f"{where}: id must match {ID_RE.pattern}")
+  arch = runtime.get("arch")
+  if isinstance(arch, dict):
+    # Each architecture's image is held to the rules of a runtime pinned to that architecture.
+    if not arch:
+      errors.append(f"{where}.arch: must pin at least one architecture")
+    for machine, pinned in arch.items():
+      if not isinstance(pinned, dict) or set(pinned) != {"image", "review"}:
+        errors.append(f"{where}.arch.{machine}: must pin an image and its review")
+        continue
+      errors += [f"{error} ({machine})" for error in validate_runtime(rid, {**runtime, **pinned, "arch": machine}, root)]
+    return errors
   image = runtime.get("image", "")
   if not isinstance(image, str) or not IMAGE_RE.match(image):
     errors.append(f"{where}: image must be <registry>/<path>@sha256:<64 hex>")
@@ -1159,7 +1178,7 @@ def validate_runtime(rid, runtime, root=None):
       errors.append(f"{where}.nvidia_driver: must be a driver's major version, such as 580")
     elif "cdi-nvidia" not in devices:
       errors.append(f"{where}.nvidia_driver: only applies to NVIDIA runtimes using cdi-nvidia")
-  if "arch" in runtime and runtime["arch"] not in ("x86_64", "aarch64"):
+  if "arch" in runtime and arch not in ("x86_64", "aarch64"):
     errors.append(f"{where}.arch: must be x86_64 or aarch64")
   port = runtime.get("port")
   if not isinstance(port, int) or not 1 <= port <= 65535:
@@ -1770,7 +1789,7 @@ class Catalog:
     self.root = root
     with open(os.path.join(root, "catalog.toml"), "rb") as handle:
       self.meta = tomllib.load(handle)
-    self.runtimes = _load_toml_dir(root, "runtimes")
+    self.runtimes = {rid: host_runtime(runtime) for rid, runtime in _load_toml_dir(root, "runtimes").items()}
     self.recipes = _load_toml_dir(root, "recipes")
     with open(os.path.join(root, "best.toml"), "rb") as handle:
       self.best = tomllib.load(handle)
@@ -1859,7 +1878,8 @@ def runtime_supports(runtime, gpu):
   `nvidia-discrete` for discrete NVIDIA GPUs, is in `gpus`, its compute capability
   matches `compute_caps` when the runtime restricts CUDA targets, and a CUDA runtime's
   driver is new enough. An architecture-specific image also has to match the host."""
-  if "arch" in runtime and runtime["arch"] != platform.machine():
+  arch = runtime.get("arch", platform.machine())
+  if platform.machine() not in (arch if isinstance(arch, dict) else (arch,)):
     return False
   if bool(runtime.get("pair")) != (gpu.get("nodes", 1) == 2):
     return False
@@ -5223,7 +5243,7 @@ def cmd_use(argv):
   if args.kind is not None and args.target != "best":
     raise LocalError(f"A kind goes with best: omarchy models use best {args.kind}")
   if args.target == "best":
-    best_ctx = args.ctx if args.kind in ("text", "voice-brain") else None
+    best_ctx = args.ctx if args.kind in ("text", "voice-brain", "decision") else None
     rid, variant, skipped, gpu = resolve_best(
       catalog, profile, gpu, best_ctx, field=BEST_USES[args.kind], language=args.language or "en")
     for skipped_id, reason in skipped:
@@ -7267,14 +7287,16 @@ def cmd_mirror_check(argv):
         continue
       with open(os.path.join(rt_dir, fname), "rb") as handle:
         rt = tomllib.load(handle)
-      image = rt.get("image", "")
-      if not image.startswith(IMAGE_MIRROR_PREFIX) or "@" not in image:
-        continue
-      name, _, digest = image.rpartition("@")
-      _, _, repo = name.partition("/")
-      if (repo, digest) not in seen:
-        seen.add((repo, digest))
-        refs.append((repo, digest))
+      arch = rt.get("arch")
+      for pinned in arch.values() if isinstance(arch, dict) else [rt]:
+        image = pinned.get("image", "")
+        if not image.startswith(IMAGE_MIRROR_PREFIX) or "@" not in image:
+          continue
+        name, _, digest = image.rpartition("@")
+        _, _, repo = name.partition("/")
+        if (repo, digest) not in seen:
+          seen.add((repo, digest))
+          refs.append((repo, digest))
     for host in hosts:
       base = host.rstrip("/")
       st, _, _ = _mirror_get(f"{base}/v2/", max_bytes=2)
@@ -8198,8 +8220,8 @@ def overlay_target(rid=None):
   on a paired machine of the tailnet."""
   if rid and "/" in rid:
     model = resolve_remote(rid)
-    if model.get("kind", "text") != "text":
-      raise LocalError(f"{rid} is an image model; agents run on text models")
+    if recipe_kind(model) != "text":
+      raise LocalError(f"Agents run on text models, not the {recipe_kind(model)} model {rid}")
     return remote_target(model)
   return local_target(resolve_model(rid, running_only=True))
 
@@ -8225,7 +8247,7 @@ def remote_target(model):
 def local_target(manifest):
   rid = manifest["recipe_id"]
   if manifest_kind(manifest) != "text":
-    raise LocalError(f"{rid} is an image model; agents run on text models")
+    raise LocalError(f"Agents run on text models, not the {manifest_kind(manifest)} model {rid}")
   return {
     "provider": OVERLAY_PROVIDER,
     "provider_name": "Omarchy local model",
