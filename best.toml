@@ -43,7 +43,7 @@ videos = ["minimax-h3-sdcpp"]
 voice = { da = ["edda-supertonic-voice"] }
 
 # The N1x and the GB10 share these lists (GPU_CLASSES): only memory sets them apart.
-# 128 GB inherits images, videos and music from 64 GB.
+# 128 GB inherits images, videos and music from 64 GB, and every class its upscaler from 32 GB.
 # On the DGX Spark's coding evals Muse Glimmer 1.5 scored 88.1 at 7.9 minutes a build, with none out of time. Mistral 5 Nano
 # scored 88.1 at 20.4 minutes, with two out of time, and leads on apps and games: it is the slower, bigger choice. Flash
 # Next scored 82.9 at 19.4, with six, and is no longer recommended. Qwen4 and Inkling stay on offer, as at 64 GB.
@@ -64,6 +64,7 @@ recipes = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llam
 voice_brains = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
 images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
 music = ["ace-step-1.5-turbo-acestep-cuda"]
+upscalers = ["realesrgan-x4plus-nvidia"]
 # The multilingual Voice runtimes fit within 7 GiB RAM and 4 GiB GPU memory.
 [class.voice]
 ar = ["whisper-turbo-ar-cuda-voice"]

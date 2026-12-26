@@ -9,6 +9,14 @@ download_gib = 0.03
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/realesrgan-x4plus-nvidia-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/realesrgan-x4plus-nvidia-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/realesrgan-x4plus-nvidia-n1x.toml"
+
 [[artifacts]]
 repo = "edgetools/realesrgan"
 revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"
@@ -17,11 +25,11 @@ files = ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
 dest = "realesrgan-x4plus"
 model = "."
 
-# Measured on RTX 5090 Laptop: 5.9 GiB peak GPU memory, 2.53 s per 512->2048 4x upscale;
-# 4 GiB host RAM covers full 16384px RGBA output buffers, /tmp tmpfs, and ImageMagick resize.
+# With 256-pixel tiles it peaks at 1.9 GiB of GPU memory. 512 takes 6.0, is no faster and looks the
+# same. 6 GiB of RAM leaves room for the largest result, 16384 pixels on a side, and its resizing.
 [[variant]]
-peak_ram_gib = 4
-peak_gpu_gib = 6
+peak_ram_gib = 6
+peak_gpu_gib = 2
 
 [server]
-args = ["--scale", "4", "--tile-size", "512"]
+args = ["--scale", "4", "--tile-size", "256"]

@@ -13,4 +13,5 @@ checked = [
   "acceptance (2026-12-26): pulled anonymously from GHCR on RTX 5090 Laptop under --read-only --tmpfs /tmp --network none --device nvidia.com/gpu=all; Vulkan enumerates RTX 5090 Laptop GPU as device 0 and serves authenticated /health, /props, and /v1/images/upscale",
   "AMD (2026-12-26): on Strix Halo through the engine, with Mesa 25.2.8 (RADV), upscaled 512x512, 1920x1080 and 2560x1440 pictures; 512x512 and 1920x1080 results with 256 and 512 pixel tiles matched at 52 dB PSNR or better",
   "Intel (2026-12-26): on Arc B390 through the engine, with Mesa 25.2.8 (ANV), upscaled 512x512 and 1920x1080 pictures; the 512x512 result matched Strix Halo's at 52 dB PSNR",
+  "NVIDIA ARM (2026-12-26): on a DGX Spark and a 64 GB N1x through CDI (driver 620.85.02), upscaled 512x512 and 1920x1080 pictures; the 512x512 results matched Strix Halo's at 52 dB PSNR",
 ]

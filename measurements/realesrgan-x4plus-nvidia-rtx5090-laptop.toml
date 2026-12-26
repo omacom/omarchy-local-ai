@@ -1,9 +1,9 @@
 recipe = "realesrgan-x4plus-nvidia"
 measured_at = "2026-12-26"
 image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
-load_seconds = 1.0
+load_seconds = 0.3
 fileset = "3e6139fa67cfb7dc"
-method = "tools/bench: 1 warmup, then 3 512x512 images through /v1/images/upscale, the median kept"
+method = "the upscale image with this recipe's arguments, run beside the engine: 1 warmup, then tools/bench's 512x512 picture 3 times through /v1/images/upscale, the median kept"
 
 [machine]
 platform = "x86"
@@ -16,14 +16,13 @@ cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
 gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 0.1
-min_available_during_bench_gib = 110.1
+min_available_during_bench_gib = 107.6
 total_gib = 125.2
-peak_gpu_gib = 5.9
+peak_gpu_gib = 1.8
 
 [upscale]
 size = 512
-seconds = 2.53
+seconds = 3.08
 
 [[artifacts]]
 repo = "edgetools/realesrgan"
