@@ -354,10 +354,13 @@ voice_brains = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
 
 # On an RTX A4000 (16 GB VRAM, Ampere, desktop on the iGPU leaving ~15.7 GiB free), FLUX.2 Klein 4B
 # (10.6 GiB, 5.3 s an image), Z-Image Turbo fully on the card (13.2 GiB, 7.5 s an image) and
-# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. No text model is measured here yet.
+# ACE-Step 1.5 Turbo (6.9 GiB, a 180 s song in 29 s) via CUDA. Inkling 2 Mini with four layers' experts in RAM
+# holds 64K in 12.1 GiB, which leaves room for a desktop on the card: 66 tok/s decode, and a 38.6K prompt read at
+# 700 tok/s (55 s to the first token).
 [[class]]
 gpu = "nvidia-rtx-a4000"
 vram_class = 16
+recipes = ["inkling-2-mini-llamacpp-cuda-offload"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
