@@ -1,0 +1,56 @@
+name = "Qwen4 35B-A3B Cyber"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the BF16 vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx-a4000"
+measured = "measurements/qwen4-35b-a3b-cyber-llamacpp-cuda-x86-rtx-a4000.toml"
+
+# sergiogmn's Qwen4-35B-A3B-Cyber: Qwen4-35B-A3B with a rank-2 refusal-axis edit on 84 of its
+# 1,466 BF16 tensors (layers 8:36) for authorized security research; it intentionally reduces
+# refusals on technical security prompts and adds no guardrails back, so do not deploy it
+# unfiltered to untrusted users. The GSQ-RCO IQ3_XXS build from ISTA-DASLab keeps dense weights
+# in Q8_0/BF16 and the routed experts in a ~3.25 bpw mix (15.5 GB file 1, ~14.03 GiB on GPU
+# when fully resident). File 2 is the shared Q8_0 n-gram (Per-Layer Embedding) table, read
+# lazily from disk with --lazy-mode on. The BF16 vision projector is the base model's, unchanged.
+[[artifacts]]
+repo = "sergiogmn/Qwen4-35B-A3B-Cyber-GGUF"
+revision = "eeb1d06e86b4bbbbd9bef6eae76f38b1829cadd2"
+license = "apache-2.0"
+files = [
+  "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+  "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+  "mmproj-Qwen4-35B-A3B-BF16.gguf",
+]
+model = "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+
+# Measured on an RTX A4000 16 GB driving the desktop: loaded in 3 s, 12.3 GiB of GPU memory at
+# peak during tools/bench at 64K context, 11.3 GiB of system RAM in use. The recipe puts 16
+# expert layers on the CPU so the main weights, vision tower on CPU, KV cache and MTP draft
+# context fit beside the desktop; fully GPU-resident, the 861 MiB vision projector ran out of
+# memory on a 16 GB card.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 16
+peak_gpu_gib = 12.5
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# CPU expert offload for 16 GB cards, with Flash Attention, q8_0 KV cache, lazily read n-gram
+# (Engram) table, the BF16 vision projector on the CPU and the model's own MTP head plus
+# ngram-mod speculative decoding.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--batch-size", "512", "--ubatch-size", "512", "--fit", "off", "--cache-ram", "0",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-BF16.gguf", "--n-cpu-moe", "16", "--no-op-offload",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64"]
