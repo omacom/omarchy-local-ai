@@ -2622,10 +2622,15 @@ other = os.urandom(8 * step)
 other_record = {**cut_record, "path": "other.gguf", "dest": "other.gguf", "sha256": hashlib.sha256(other).hexdigest()}
 cut_part.write_bytes(whole[:5 * step])
 Path(a.partial_path(other_record)).write_bytes(other[:5 * step])
+class ImmediateRetry(threading.Event):
+  def wait(self, timeout=None):
+    return self.is_set()
 def origin_offline(request, timeout=None):
   if request.host != "mirror.example":
     raise a.urllib.error.URLError("offline")
   if request.full_url.endswith("m.gguf"):
+    if mirror_status == 416 and request.has_header("Range"):
+      raise a.urllib.error.HTTPError(request.full_url, 416, "Range Not Satisfiable", {}, None)
     return Body(whole)
   body = Body(other[5 * step:])
   body.status = 206
@@ -2633,12 +2638,15 @@ def origin_offline(request, timeout=None):
   return body
 def both_sources(record):
   return [f"https://{host}/{record['path']}" for host in ("mirror.example", "huggingface.co")]
-with patch.object(a.time, "sleep"), patch.object(a, "hf_token", return_value=""), \
+with patch.object(a, "threading", wraps=threading) as threads, patch.object(a, "hf_token", return_value=""), \
      patch.object(a, "weight_urls", both_sources), patch.object(a._SAFE_OPENER, "open", origin_offline):
+  threads.Event = ImmediateRetry
   with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=free)):
-    raises("a mirror that can't resume doesn't start over without the space for it",
-           lambda: a.materialize("restart", [cut_record], {}), "Free space for a full download")
-  check("the partial outlives a refused restart", cut_part.read_bytes() == whole[:5 * step])
+    for mirror_status in (200, 416):
+      raises(f"a mirror returning {mirror_status} doesn't start over without the space for it",
+             lambda: a.materialize("restart", [cut_record], {}), "Free space for a full download")
+      check("the partial outlives a refused restart", cut_part.read_bytes() == whole[:5 * step])
+  mirror_status = 200
   # Room for the 3 steps each file still needs, and to fetch the 5 saved ones again for one of them.
   with patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=2 * 2**30 + 11 * step)):
     restarted = Path(a.fileset_dir("restart", a.materialize("restart", [cut_record, other_record], {})))
