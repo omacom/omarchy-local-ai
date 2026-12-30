@@ -2779,11 +2779,14 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
   counted = 0
   restart_cost = credit
 
-  def require_restart_space():
+  def require_restart_space(*, can_fallback=False):
     nonlocal restart_cost
     if reserve_restart and not reserve_restart(restart_cost):
+      if can_fallback:
+        return False
       raise LocalError(f"Could not resume {record['path']}. Free space for a full download and try again")
     restart_cost = 0
+    return True
 
   def reset_part():
     nonlocal counted
@@ -2825,7 +2828,7 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
         with _SAFE_OPENER.open(urllib.request.Request(url, headers=headers), timeout=120) as response:
           if offset:
             valid_range = response.status == 206 and _valid_content_range(response.headers.get("Content-Range"), offset, record["size"])
-            if reserve_restart and not is_last and not valid_range:
+            if reserve_restart and not is_last and not valid_range and response.status != 200:
               break
             if response.status == 206:
               if not valid_range:
@@ -2833,7 +2836,8 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
                 raise OSError(f"Invalid Content-Range {response.headers.get('Content-Range')!r} for offset {offset}")
               mode = "ab"
             elif response.status == 200:
-              require_restart_space()
+              if not require_restart_space(can_fallback=not is_last):
+                break
               if counted:
                 progress.resumed(-counted)
                 counted = 0
@@ -5597,40 +5601,12 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     image_plan = expected_image_layers(runtime["image"])
     if image_plan:
       progress.expect_image(sum(image_plan.values()))
-  if has_missing and image_plan:
-    if fresh:
-      # Until the manifest exists, removal knows the image from the record.
-      update_installing(rid, image=runtime["image"])
-    stop_image = threading.Event()
-    stop_weights = threading.Event()
-    def _pull_image():
-      try:
-        ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid, cancel=stop_image)
-      except BaseException:
-        stop_weights.set()
-        raise
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as image_pool:
-      image_future = image_pool.submit(_pull_image)
-      try:
-        fileset = materialize(rid, files, roles, args.seed, progress, cancel=stop_weights, after=after)
-      except _Cancelled:
-        # The image pull failed and cancelled the weights download; surface the pull's error.
-        image_future.result()
-        raise
-      except BaseException:
-        stop_image.set()
-        try:
-          image_future.result()
-        except BaseException:
-          pass
-        raise
-      image_future.result()
-  else:
-    fileset = materialize(rid, files, roles, args.seed, progress, after=after)
-    if fresh:
-      # Until the manifest exists, removal knows the image from the record.
-      update_installing(rid, image=runtime["image"])
-    ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid)
+  # Sample free space only after Podman has finished extracting into its store.
+  if fresh:
+    # Until the manifest exists, removal knows the image from the record.
+    update_installing(rid, image=runtime["image"])
+  ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid)
+  fileset = materialize(rid, files, roles, args.seed, progress, after=after)
   if fresh:
     # Something else may have taken memory during the download: choose again from the setups that fit now.
     chosen = variant
