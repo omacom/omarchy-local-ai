@@ -97,192 +97,29 @@ From `zig/src/native/hip.zig` in `ashhart/TensorFold@v1.5.0` (`63932098`) and li
 
 ---
 
-## 5. PR 2 Activation Templates
+## 5. PR 2 Activation Plan
 
-After PR 1 merges and `.github/workflows/images.yml` publishes `ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>`, PR 2 activates the runtime, review, recipes, and hardware measurements together. Treat the variant memory figures below as estimates until measured on the published image. Use the image’s `rocm-core` version for `<ROCM_VERSION>`, the published manifest digest for `<DIGEST>` and its first 12 hex characters for `<DIGEST12>`.
+After PR 1 merges and `.github/workflows/images.yml` publishes `ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>`, the activation PR adds `runtimes/tensorfold-hip.toml`, `reviews/tensorfold-hip-<DIGEST12>.toml`, recipes, `recipes/weights.lock.json` entries, and `tools/bench` measurements against that exact published digest (avoiding duplicate placeholder TOMLs or unmeasured memory estimates here).
 
-### 5.1 `runtimes/tensorfold-hip.toml`
+### Runtime & review requirements for PR 2
 
-```toml
-# TensorFold's native AMD HIP server (tensorfold-native), built from pinned upstream source (1.5.0)
-# for gfx1151 (Strix Halo / Gorgon Halo) with bundled ROCm <ROCM_VERSION> runtime libraries, libtfgrammar,
-# libturbojpeg and libwebpdecoder. Runs without host ROCm userspace; requires only /dev/kfd and
-# /dev/dri/renderD*. Published by Omacom from images/tensorfold-hip.
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>"
-tier = "third-party"
-review = "reviews/tensorfold-hip-<DIGEST12>.toml"
-arch = "x86_64"
-port = 8888
-# Disk prompt-cache / spill options (--prompt-cache-disk, --workspace) are off by default in 1.5.0
-# and reserved below so recipes cannot write caches into RAM-backed tmpfs /tmp.
-command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]
-health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
-# The tmpfs holds HOME, TMPDIR, and MIOpen's kernel cache under ReadOnly=true.
-# Omit memlock = "unlimited" so standard user sessions with a finite hard RLIMIT_MEMLOCK start cleanly.
-run = { devices = ["render", "kfd"], group_add = "keep-groups", tmpfs = "/tmp" }
-# Built with -Dgpu=gfx1151 for Strix Halo (Ryzen AI Max+ 395) and Gorgon Halo (Max+ PRO 495).
-gpus = ["amd-strix-halo"]
-reserved = [
-  "--host", "--port", "--spill-gib", "--prompt-cache-disk",
-  "--workspace", "--workspace-state",
-  "--api-key", "--api-key-file",
-  "--allowed-host", "--allowed-origin", "--learn", "--learn-dir",
-  "--learn-conversations", "--recall", "--recall-dir", "--record",
-  "--dashboard", "--metrics-open", "--speed-up", "--vision-urls",
-  "--tp", "--rank", "--master",
-  "TENSORFOLD_API_KEY", "TENSORFOLD_NO_UPDATE_CHECK",
-  "TENSORFOLD_MEMORY_RESERVE_GIB", "TENSORFOLD_HIP_MEMORY_LIMIT_GB",
-  "TENSORFOLD_HIP", "HF_HUB_OFFLINE", "HF_TOKEN",
-]
+- **`runtimes/tensorfold-hip.toml`**:
+  - Pin `image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>"`, `tier = "third-party"`, `arch = "x86_64"`, `port = 8888`, `gpus = ["amd-strix-halo"]`.
+  - Lock `command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]` (do **not** pass `--spill-gib 0`, which `tensorfold-native 1.5.0` rejects with exit code 2).
+  - Set `run = { devices = ["render", "kfd"], group_add = "keep-groups", tmpfs = "/tmp" }` (omit `memlock = "unlimited"` so standard rootless user sessions with finite hard `RLIMIT_MEMLOCK` start cleanly).
+  - Reserve the flags and environment variables listed in Section 3 (`--spill-gib`, `--prompt-cache-disk`, `--workspace`, `--workspace-state`, auth/network/learning/TP flags, and `TENSORFOLD_*` / `HF_*` overrides), and map `inputs` (`model` positional, `draft = "--drafter"`, `ctx = "--context"`, `alias = "--name"`, `key = { env = "TENSORFOLD_API_KEY" }`, sampling flags).
+- **`reviews/tensorfold-hip-<DIGEST12>.toml`**:
+  - Record the exact published GHCR digest, workflow run ID, Arch `rocm-core` version from `/opt/tensorfold/BUILD-INFO`, TensorFold `v1.5.0` (`63932098`) license SHA-256 (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), acceptance checks, and `tools/bench` evidence.
 
-[inputs]
-model = { positional = true }
-draft = { arg = "--drafter" }
-ctx = { arg = "--context" }
-alias = { arg = "--name" }
-key = { env = "TENSORFOLD_API_KEY" }
-temperature = { arg = "--temperature" }
-top_p = { arg = "--top-p" }
-top_k = { arg = "--top-k" }
-```
+### Target recipes
 
-### 5.2 `reviews/tensorfold-hip-<DIGEST12>.toml`
-
-```toml
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>"
-publisher = "Omacom (built and published by .github/workflows/images.yml from images/tensorfold-hip as tensorfold-hip:1.5.0-<RUN>: TensorFold v1.5.0 built from source for gfx1151 with Zig 0.17.0 and Arch ROCm <ROCM_VERSION> runtime closure)"
-reviewer = "<REVIEWER>"
-date = "<YYYY-MM-DD>"
-version = "TensorFold 1.5.0 (63932098), native HIP build (-Dgpu=gfx1151 -Dcpu=x86_64_v3) with xgrammar v0.2.8, libjpeg-turbo 3.1.4.1, libwebp 1.6.0, and Arch ROCm <ROCM_VERSION> runtime libraries"
-source = "open"
-license_url = "https://raw.githubusercontent.com/ashhart/TensorFold/639320983c420aee853bdbc6d139e73675a6d1f4/LICENSE"
-license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-checked = [
-  "license: /opt/tensorfold/LICENSES/tensorfold/LICENSE matches Apache-2.0 at 63932098. /opt/tensorfold/LICENSES includes notices for TensorFold, xgrammar, dlpack, libjpeg-turbo, libwebp, dynamic pacman -Qoq Arch package notices + PACKAGES.txt, and /opt/tensorfold/LICENSES/spdx/.",
-  "build: images.yml run <RUN_ID> published the amd64 image. Zig 0.17.0, libjpeg-turbo 3.1.4.1, and libwebp 1.6.0 were verified by SHA-256; TensorFold (63932098) and xgrammar (97787376 / dlpack bbd2f4d3) were verified by exact git commit SHA.",
-  "behavior: self-contained ROCm runtime verified on a clean-room gfx1151 host (no host hip-runtime-amd/rocblas/hipblaslt/miopen-hip; all 6 bundled optional libs detected). --no-update-check locked in command; --spill-gib and --prompt-cache-disk reserved; TENSORFOLD_MEMORY_RESERVE_GIB=9, HF_HUB_OFFLINE=1, HOME=/tmp, TMPDIR=/tmp, and MIOpen caches baked into ENV; API key passed via TENSORFOLD_API_KEY.",
-  "acceptance (<YYYY-MM-DD>): on <128 GB / 192 GB> gfx1151 host through ./omarchy-local-ai use: read-only root and /models, tmpfs /tmp, CapEff 0, NoNewPrivs set, internal network with no external egress; /v1/models returned 401 without key and with wrong key, 200 with key; clean stop on SIGTERM within 30s.",
-  "bench (<YYYY-MM-DD>): ./tools/bench completed on Qwen4 35B-A3B and Qwen3.8 Flash Next with measurement records checked in.",
-]
-```
-
-### 5.3 Ready-to-Activate Recipes (Supported NOW in `v1.5.0`)
-
-#### `recipes/qwen4-35b-a3b-tensorfold-hip.toml` *(empirically verified on 192 GB `gfx1151`)*
-
-Live 192 GB AMD Ryzen AI Max+ PRO 495 (`gfx1151`) baseline with `Qwen4-35B-A3B-TFQ-4.60 + DFlash2`: 5.2 s load, 26.2 GiB RAM, 96.6–100.2 tok/s short decode, 2054–2151 tok/s prefill, 83.5 tok/s 32K long decode, 188.5 tok/s edit, bit-exact drafted parity (`SHA 896c01b9ee8d`), strict JSON via `libtfgrammar.so`. Pin the final published Hugging Face repo revisions and re-record `./tools/bench` against the published GHCR digest in PR 2:
-
-```toml
-name = "Qwen4 35B-A3B"
-runtime = "tensorfold-hip"
-vendor = "qwen"
-architecture = "moe"
-# TensorFold v1.5.0 flashnext/hip/native.zig returns vision = null (text-only on HIP).
-input = ["text"]
-reasoning_efforts = ["low", "high", "xhigh"]
-
-[[hardware]]
-gpu = "amd-strix-halo"
-measured = "measurements/qwen4-35b-a3b-tensorfold-hip-strix-halo.toml"
-
-[[artifacts]]
-repo = "<UPSTREAM_QWEN4_35B_A3B_TFQ_REPO>"
-revision = "<40_HEX_COMMIT>"
-license = "apache-2.0"
-files = ["*.safetensors", "*.json", "chat_template.jinja", "vocab.json"]
-dest = "target"
-model = "."
-
-[[artifacts]]
-repo = "<UPSTREAM_QWEN4_35B_A3B_DFLASH2_REPO>"
-revision = "<40_HEX_COMMIT>"
-license = "apache-2.0"
-files = ["*.safetensors", "config.json"]
-dest = "drafter"
-draft = "."
-
-# 128 GB / 192 GB: 262K context, 4 streams + 24 GiB prompt cache.
-# Adjust peaks from tools/bench on target hardware before removing this comment.
-[[variant]]
-ctx = 262144
-peak_ram_gib = 76
-peak_gpu_gib = 52
-args = ["--parallel", "4", "--prompt-cache-gib", "24"]
-
-# 64 GB: 262K context, 2 streams + 6 GiB prompt cache.
-[[variant]]
-ctx = 262144
-peak_ram_gib = 52
-peak_gpu_gib = 46
-args = ["--parallel", "2", "--prompt-cache-gib", "6"]
-
-[sampling]
-temperature = 1.0
-top_p = 0.95
-top_k = 20
-
-[server]
-args = ["--max-tokens", "65536"]
-```
-
-#### `recipes/qwen3.8-flash-next-tensorfold-hip.toml`
-
-```toml
-name = "Qwen3.8 Flash Next"
-runtime = "tensorfold-hip"
-vendor = "qwen"
-architecture = "moe"
-# TensorFold v1.5.0 flashnext/hip/native.zig returns vision = null (text-only on HIP).
-input = ["text"]
-
-[[hardware]]
-gpu = "amd-strix-halo"
-measured = "measurements/qwen3.8-flash-next-tensorfold-hip-strix-halo.toml"
-
-# TensorFold's MLX affine 4-bit, group-32 export with its MTP head (~73 GiB uploaded, n-gram tables
-# mmap'd from shards). Same pinned artifact as recipes/qwen3.8-flash-next-tensorfold.toml.
-[[artifacts]]
-repo = "TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP"
-revision = "2b170fa6309d5d1ee380b35636075fac7945f286"
-license = "other (Qwen3.8-Flash-Next model license, see the model card)"
-files = ["*.safetensors", "*.json", "chat_template.jinja", "merges.txt", "vocab.json"]
-dest = "target"
-model = "."
-
-# 192 GB Gorgon Halo: larger prompt cache (24 GiB) within the 176.6 GiB GTT ceiling.
-# Adjust peaks from tools/bench on target hardware before removing this comment.
-[[variant]]
-ctx = 262144
-peak_ram_gib = 108
-peak_gpu_gib = 104
-args = ["--parallel", "1", "--prompt-cache-gib", "24"]
-
-# 128 GB Strix Halo: single stream + 8 GiB prompt cache (matches GB10 128 GB envelope).
-[[variant]]
-ctx = 262144
-peak_ram_gib = 90
-peak_gpu_gib = 88
-args = ["--parallel", "1", "--prompt-cache-gib", "8"]
-
-[sampling]
-temperature = 1.0
-top_p = 0.95
-top_k = 20
-
-[server]
-args = ["--max-tokens", "65536"]
-```
-
-> **Note on `Qwen3.8-27B`**: Although `qwen3_5` dense kernels are supported in TensorFold `v1.5.0` HIP, `recipes/qwen3.8-27b-tensorfold.toml` is already marked `retired = true` in the existing catalog (superseded by Qwen4 35B-A3B), so no new `Qwen3.8-27B` HIP recipe needs to be added in PR 2.
-
-### 5.4 Pending Upstream TensorFold HIP Families (Deferred Recipes)
-
-Recipe TOMLs for **Muse Glimmer 1.5 30B** and **DeepSeek V4.1 Flash** are intentionally deferred until upstream `ashhart/TensorFold` registers those families in `zig/src/native/hip.zig` and real `tools/bench` memory/throughput measurements are captured on `gfx1151`. Once upstream support lands:
-
-1. Bump `TF_VERSION` and `COMMIT` in `images/tensorfold-hip/Containerfile` and publish the new digest.
-2. Author each recipe with pinned 40-hex Hugging Face revisions, measured `peak_ram_gib` / `peak_gpu_gib` variants, and the Section 6 verification checklist:
-   - **Muse Glimmer 1.5 30B** (`muse_glimmer`): target `64 GB+` (`262K`) and `32 GB` (`131K`) classes once HIP forward + DFlash2 drafting are verified.
-   - **DeepSeek V4.1 Flash** (`deepseek_v41`): target `192 GB` Gorgon Halo (`experimental = true`, SSD-mmap'd Engram tables within the ~176.6 GiB GTT ceiling) once HIP kernels and single-node EXL3/TFQ residency are verified.
+- **Supported now in `v1.5.0` (text-only on HIP — `flashnext/hip/native.zig` returns `vision = null`, so set `input = ["text"]`):**
+  - **Qwen4 35B-A3B** (`qwen4_moe` -> `qwen4_exp`): pin published TFQ / MLX target + DFlash2 drafter revisions and record `tools/bench` peaks across `64 GB` and `128 GB` / `192 GB` classes.
+  - **Qwen3.8 Flash Next** (`qwen4_exp`): pin `TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP` (`2b170fa6309d5d1ee380b35636075fac7945f286`) or oQ4e HIP checkpoints and measure `128 GB` / `192 GB` peaks.
+  - *(Skip `Qwen3.8-27B`: `recipes/qwen3.8-27b-tensorfold.toml` is already `retired = true`, superseded by Qwen4 35B-A3B.)*
+- **Deferred until upstream `ashhart/TensorFold` registers HIP support in `zig/src/native/hip.zig`:**
+  - **Muse Glimmer 1.5 30B** (`muse_glimmer`): bump `TF_VERSION` / `COMMIT`, republish, and measure `32 GB` (`131K`) and `64 GB+` (`262K`) variants with DFlash2 drafting.
+  - **DeepSeek V4.1 Flash** (`deepseek_v41`): bump `TF_VERSION` / `COMMIT`, republish, and measure `192 GB` Gorgon Halo (`experimental = true`, SSD-mmap'd Engram tables within the ~176.6 GiB GTT ceiling).
 
 ---
 
