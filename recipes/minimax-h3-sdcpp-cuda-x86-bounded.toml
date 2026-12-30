@@ -1,4 +1,4 @@
-# MiniMax H3 with mmap and an 18 GiB CUDA pool, measured on an RTX 4090 driving the desktop.
+# MiniMax H3 with mmap and a bounded CUDA pool, for cards that also drive the desktop.
 name = "MiniMax H3 (short clips)"
 vendor = "minimax"
 kind = "video"
@@ -9,6 +9,10 @@ download_gib = 22.64
 [[hardware]]
 gpu = "nvidia-rtx4090"
 measured = "measurements/minimax-h3-sdcpp-cuda-x86-bounded-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/minimax-h3-sdcpp-cuda-x86-bounded-rtx4080-super.toml"
 
 [[artifacts]]
 repo = "leejet/MiniMax-H3-GGUF"
@@ -39,10 +43,17 @@ peak_ram_gib = 8
 peak_gpu_gib = 21.3
 args = ["--mmap", "--max-vram", "18"]
 
-# The longest measured request decoded to 73 frames at 24 fps.
+# For a 16 GB card: the weights stream from RAM through a 7 GiB pool, which peaked at 7.4 GiB of
+# VRAM on an RTX 4080 SUPER. On an RTX 5090 Laptop a clip took about 7% longer than with 18 GiB.
+[[variant]]
+peak_ram_gib = 20
+peak_gpu_gib = 9.5
+args = ["--mmap", "--max-vram", "7"]
+
+# The longest measured request decoded to 124 frames at 24 fps, with either pool.
 [video]
 fps = 24
-max_seconds = 3
+max_seconds = 5
 reference_frames = 56
 gib_per_frame = 0.022
 

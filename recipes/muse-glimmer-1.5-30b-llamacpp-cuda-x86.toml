@@ -1,0 +1,63 @@
+name = "Muse Glimmer 1.5 30B"
+runtime = "llamacpp-cuda-x86"
+vendor = "meta"
+architecture = "dense"
+input = ["text", "image"]
+# Its chat template refuses any other effort with a 400, and has no way to turn thinking off.
+reasoning_efforts = ["low", "medium", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5090-laptop"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-cuda-x86-rtx5090-laptop.toml"
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-cuda-x86-rtx4090.toml"
+
+# Meta's quantization-aware INT4 build: the trained 4-bit codes kept losslessly in Q4_K (14.6 GiB),
+# its DFlash 2 drafter (1.8 GiB) and vision projector (1.5 GiB).
+[[artifacts]]
+repo = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+revision = "916bf4e6737f6e99751310a7d4c569f21da516aa"
+license = "apache-2.0"
+files = [
+  "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+]
+model = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+draft = "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+
+# Only 13 of its 52 layers keep the whole context, so a longer window costs little. Peaks are after a
+# 4,096-token image; at 256K a 242K-token prompt on the RTX 4090 peaked no higher.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 4
+peak_gpu_gib = 22.6
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
+peak_gpu_gib = 21.7
+
+[[variant]]
+ctx = 65536
+peak_ram_gib = 4
+peak_gpu_gib = 21.2
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+# Meta suggests drafting 15 tokens: 4 to 13% faster on an RTX 5090 Laptop than 7, but about 15% slower at prose
+# and after a long prompt on an RTX 4090.
+# ngram-mod also drafts from text already in the conversation: on an RTX 5090 Laptop the first rewrite of a 2,300-token
+# file goes from 183 to 602 tok/s, and prose and code stay the same. On an RTX 4090 prose dropped from 142 to 115.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--ubatch-size", "1024",
+        "--flash-attn", "on", "--jinja",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-dflash,ngram-mod", "--spec-draft-n-max", "7",
+        "--mmproj", "/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", "--mmproj-offload",
+        "--image-max-tokens", "4096"]

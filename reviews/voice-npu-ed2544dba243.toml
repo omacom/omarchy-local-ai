@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu@sha256:ed2544dba243f157f308fd450ed5677cd42e0c28d17d0b8b52f5e83a4f72c4a6"
+publisher = "Omacom"
+reviewer = "Claude Opus 5.6 in Claude Code"
+date = "2026-12-26"
+version = "voice-npu-1-350"
+source = "https://github.com/omacom/omarchy-local-ai/tree/8f01cb6a9c99a65a048d601bf4ec337bb44b420d/images/voice-npu"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/8f01cb6a9c99a65a048d601bf4ec337bb44b420d/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: Voice Lite and ONNX Runtime are MIT, HexEngine is MIT with BSD-3-Clause parts, sherpa-onnx is Apache-2.0, and Debian eSpeak NG is GPL-3.0. The runtime loads the recipe's independently pinned weights.",
+  "CI published the native arm64 image in https://github.com/omacom/omarchy-local-ai/actions/runs/52020427895.",
+  "On a Zenbook A14 UX3407NA, the engine ran the published image rootless with a read-only root, all capabilities dropped and NoNewPrivileges. External TCP egress failed. The API replied 401 without a key and 200 with the mounted key, which was absent from the arguments and environment. Stopping it exited with code 0.",
+  "The pinned Cohere, Kokoro, Silero and Smart Turn weights loaded. Omi's own client found the model, detected speech in 20 of 20 clips and transcribed them at 3.3% word errors. After 12 s idle, with the NPU released, a transcript took 569 ms.",
+]

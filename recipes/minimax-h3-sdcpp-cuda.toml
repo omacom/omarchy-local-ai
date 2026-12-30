@@ -3,8 +3,7 @@
 # first/last-frame model and the video decoder as Comfy-Org's INT8 files, which the CUDA build
 # runs on its integer kernels, in 4 steps with MiniMax's own turbo LoRA and P-H3's 4B text
 # encoder. On the N1x the pruned model samples no faster than the whole one, and the Q4 GGUF the
-# Vulkan recipe uses takes half as long again. Its license excludes some territories; it is
-# never recommended, only offered.
+# Vulkan recipe uses takes half as long again. Its license excludes some territories.
 name = "MiniMax H3"
 vendor = "minimax"
 kind = "video"
@@ -38,14 +37,13 @@ text_encoder = "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors"
 peak_ram_gib = 46
 peak_gpu_gib = 46
 
-# Clips are 24 fps, up to the 15 s H3 is made for. How the peak grows with the clip is measured on
-# the Strix Halo (minimax-h3-sdcpp): about 0.155 GiB a frame, which is the clip's own working
-# memory rather than the backend's.
+# Clips are 24 fps, up to the 15 s H3 is made for. On a DGX Spark the peak was 41.2 GiB at 56 frames, 44.1 at 124, 44.2 at
+# 240 and 46.8 at 360, about 0.018 GiB a frame, and the first two match on the N1x.
 [video]
 fps = 24
 max_seconds = 15
 reference_frames = 56
-gib_per_frame = 0.155
+gib_per_frame = 0.02
 
 [server]
 args = ["--cfg-scale", "1.0", "--steps", "4"]

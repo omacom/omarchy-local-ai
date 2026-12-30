@@ -1,0 +1,36 @@
+name = "Mistral 5 Nano"
+runtime = "basalt-cuda-x86"
+vendor = "mistral"
+architecture = "moe"
+input = ["text", "image"]
+# Its chat template has only these, and no way to turn thinking off. Basalt answers medium with high.
+reasoning_efforts = ["low", "high", "max"]
+
+[[hardware]]
+gpu = "nvidia-rtx5090-laptop"
+measured = "measurements/mistral-5-nano-basalt-cuda-x86-rtx5090-laptop.toml"
+
+# Basalt's own pack of Mistral's checkpoint (55.2 GiB): routed experts in MXFP4 for Blackwell's FP4 tensor cores, the
+# vision tower and the MTP drafter in one file.
+[[artifacts]]
+repo = "jesdga/Mistral-5-Nano-Basalt"
+revision = "3a5683425369909fd2b9cb48fb8793567c6e156b"
+license = "other (Mistral 5 Ecosystem Open-Weight License, a modified MIT: hosted model services and companies above $1 billion in revenue need a license from Mistral)"
+files = ["Mistral-5-Nano-Preview-MXFP4.basalt"]
+model = "Mistral-5-Nano-Preview-MXFP4.basalt"
+
+# Basalt fills the card with the experts in use and holds the rest in page-locked RAM, computed by the CPU.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 66
+peak_gpu_gib = 23
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# Mistral recommends min_p 0.005. int8 KV halves the cache against fp16. Image input is off unless asked for; dynamic
+# reads an image inside the engine, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic", "--min-p", "0.005"]

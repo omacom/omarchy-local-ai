@@ -1,0 +1,48 @@
+recipe = "mistral-5-nano-llamacpp"
+measured_at = "2026-12-20"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:4b6936b55504b1dbfb41c0322a03e5b90593f80ea54230be9beb7377f7160352"
+ctx = 262144
+load_seconds = 17.4
+fileset = "147973cfdd86a9ff"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 128
+system = "AZW GTR Pro"
+kernel = "7.3.6-18-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+
+[memory]
+observed_at_load_gib = 60.8
+min_available_during_bench_gib = 54.9
+total_gib = 124.9
+
+[short]
+prompt_tokens = 43
+completion_tokens = 512
+ttft_s = 0.36
+prefill_tok_s = 120.2
+decode_tok_s = 46.5
+total_s = 11.34
+
+[long]
+prompt_tokens = 30974
+completion_tokens = 512
+ttft_s = 50.47
+prefill_tok_s = 613.7
+decode_tok_s = 41.3
+total_s = 62.85
+
+[edit]
+prompt_tokens = 2162
+completion_tokens = 512
+ttft_s = 3.52
+prefill_tok_s = 613.8
+decode_tok_s = 53.0
+total_s = 13.17
+
+[[artifacts]]
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b"

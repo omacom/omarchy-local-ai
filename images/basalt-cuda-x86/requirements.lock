@@ -1,4 +1,4 @@
-# Basalt's requirements.txt at 6f472f6 with every package's wheel hashes for CPython 3.12 on x86_64, so pip installs
+# Basalt's pyproject.toml dependencies at v0.9.0 with every package's wheel hashes for CPython 3.12 on x86_64, so pip installs
 # exactly these files (--require-hashes, --only-binary :all:) and nothing they would pull in besides.
 numpy==2.5.3 \
     --hash=sha256:b7e18c623bb5c95acb3b3328861272816ba199fb531921c5d6d0b675f1fde9e3

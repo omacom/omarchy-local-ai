@@ -1,14 +1,14 @@
 # acestep.cpp's ace-server built with CUDA 13.4.3 for x86_64 discrete NVIDIA GPUs
-# (compute 8.6 Ampere, 8.9 Ada Lovelace, 12.0 Blackwell). The same commit as acestep and
-# acestep-cuda, from images/acestep-cuda-x86, with two patches: the key from ACE_API_KEY
+# (compute 8.6 Ampere, 8.9 Ada Lovelace, 12.0 Blackwell), and for any x86-64 CPU, from
+# images/acestep-cuda-x86, with two patches: the key from ACE_API_KEY
 # (or --api-key-file), and weights uploaded through ordinary memory. The driver's libcuda
 # arrives through CDI; the image carries only cudart and cuBLAS. It takes the folder holding
 # its models, loads one only when asked for a song and frees it after, so it holds no GPU
 # memory between songs and is checked by the models it found (api = "acestep") instead of
 # /v1/models.
-image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda-x86@sha256:7e5bdcc416f9c5cbd4f6d4a7a566b36c6c5a94641f7895f85d06a046babfbd29"
+image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda-x86@sha256:d34abcb2e8e497e35e564c9245171d8d8a2557f57269f5ec019b0a1561d4baa1"
 tier = "third-party"
-review = "reviews/acestep-cuda-x86-7e5bdcc416f9.toml"
+review = "reviews/acestep-cuda-x86-d34abcb2e8e4.toml"
 api = "acestep"
 port = 8085
 command = ["ace-server", "--host", "0.0.0.0", "--port", "8085"]

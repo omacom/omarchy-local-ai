@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:42724ef12b1e75a116dc0d9717c1dfd07c76d51bc2e2ac44748001a62fc27548"
+publisher = "Omacom (published by .github/workflows/images.yml as basalt-cuda-x86:v0.10.0-254 from images/basalt-cuda-x86: jesdga95/basalt v0.10.0 with no patches)"
+reviewer = "Claude Code for David Heinemeier Hansson"
+date = "2026-12-19"
+version = "Basalt v0.10.0 (a4cfc94f798402d9895a55a68fdd3fafcc6ec429), built with CUDA 13.4.3 for x86_64 and compute 12.0 with the qwen4exp, inkling2, mistral5 and museglimmer model families"
+source = "open (MIT), https://github.com/jesdga95/basalt; image recipe images/basalt-cuda-x86/Containerfile"
+license_url = "https://raw.githubusercontent.com/jesdga95/basalt/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/LICENSE"
+license_sha256 = "93e7240a1399b9cea1a65918ea14baea87d4f1fea60262afaaefca081a80df15"
+checked = [
+  "license: Basalt is MIT and its LICENSE at v0.10.0 hashes as above; its THIRD_PARTY_LICENSES ships in /usr/share/licenses/basalt. cudart, cuBLAS and cuBLASLt 13 are redistributables under NVIDIA's CUDA EULA, Attachment A, shipped with their package copyright files.",
+  "build: images/basalt-cuda-x86/Containerfile checks out that commit on the pinned CUDA 13.4.3 and Ubuntu 24.04 bases with CMAKE_CUDA_ARCHITECTURES=120, installs the server's Python packages from requirements.lock by wheel hash, and stops if a binary links a CUDA library from the toolkit. Publishing run 50523679269, which passed its check; the digest pulls anonymously from ghcr.io.",
+  "behavior: loads the pack given with --model and fetches nothing. basalt-serve writes the key from BASALT_API_KEY to a file on the /tmp tmpfs and unsets both key variables before exec, and basalt-ready is healthy only once the model has loaded. The runtime reserves the key, listen, host, CORS, web page, request-logging, config, engine, Python, vision-binary, script, tokenizer, image-directory, image-URL, totals-file and lazy-load, idle-unload and model-swap flags.",
+  "acceptance of this digest on an RTX 5090 Laptop (driver 620.85.02) through ./omarchy-local-ai use, for Mistral 5 Nano, Muse Glimmer 1.5, Qwen4 35B-A3B and Inkling 2 Mini: read-only root and /models, CapEff 0, NoNewPrivs set, no name resolution from inside, /v1/models 401 with no key and a wrong one and 200 with the key, chat 401 with no key; no API key variable in the environment of the Python server (pid 1) and no key in its arguments; Glimmer, Qwen4 and Inkling each read two images in one message and three image tool results in a row correctly, as Mistral did on a build of Basalt's main from hours before the release; stops took 2.4 to 3.5 s and exited 0",
+]

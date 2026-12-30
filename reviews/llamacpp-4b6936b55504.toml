@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:4b6936b55504b1dbfb41c0322a03e5b90593f80ea54230be9beb7377f7160352"
+publisher = "Omacom (published by .github/workflows/images.yml as llamacpp:b13523-255 from images/llamacpp: ggml-org/llama.cpp at b13523 with no patches)"
+reviewer = "Claude Code for David Heinemeier Hansson"
+date = "2026-12-20"
+version = "llama.cpp 6e57182938fdf4a0a201d12efadef3534b8bed4d (b13523), Arch Mesa RADV and ANV"
+source = "open (MIT), https://github.com/ggml-org/llama.cpp; image recipe images/llamacpp/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/6e57182938fdf4a0a201d12efadef3534b8bed4d/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "license: llama.cpp is MIT and its LICENSE at 6e571829 hashes as above. Arch and third-party notices are covered by llamacpp-a863f5bd4849.toml.",
+  "build: images/llamacpp/Containerfile differs from the one last reviewed only in the llama.cpp commit and its build label. Publishing run 50523681710.",
+  "behavior: started with --offline and --no-webui on local files only, and the runtime reserves the download, tool, agent, MCP, RPC and web UI flags.",
+  "acceptance (2026-12-20): pulled by digest and run by the engine on a 128 GB Strix Halo machine with Mistral 5 Nano MXFP4, its vision projector and MTP head at 256K. It answered 401 on /v1/models without a key or with a wrong one, 401 on /v1/chat/completions without one, and 200 with it. Writes to /usr and /models fail, huggingface.co does not resolve, CapEff is 0, NoNewPrivs is 1, neither key variable is in PID 1's environment, the key is not in its arguments, and the server exits 0 within 3 seconds of a stop.",
+]

@@ -1,0 +1,47 @@
+name = "Qwen4 35B-A3B"
+runtime = "basalt-cuda"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 43
+# Screenshots and photos through the checkpoint's vision tower, which the pack carries.
+input = ["text", "image"]
+# Qwen's chat encoder takes xhigh, high and low (and off); pi's medium maps to high.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen4-35b-a3b-basalt-cuda-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/qwen4-35b-a3b-basalt-cuda-n1x.toml"
+
+# Basalt's own pack of Qwen's BF16 checkpoint: routed experts in NVFP4 for Blackwell's FP4 tensor cores, dense
+# projections in Q6_K, the n-gram table in Q8_0 (read from the file a few rows a token, not held in memory), the
+# vision tower, the MTP head, and RadixArk's DFlash 2 block drafter, which drafts 7 tokens a pass and is the default
+# on one card.
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-NVFP4.basalt"]
+model = "Qwen4-35B-A3B-NVFP4.basalt"
+
+# The whole model stays in unified memory. On a 64 GB XPS 16 (N1x) it took 41 GiB at the peak of the benchmark and left 11,
+# decoding 135 tok/s on a short prompt, 97 after a 31.7K-token prompt read at 4,326 tok/s, and 341 on a code edit. A DGX
+# Spark decodes 137, 126 and 322, and reads at 4,972.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 42
+peak_gpu_gib = 40
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# int8 KV halves the cache against fp16, as Basalt recommends for this model. Image input is off unless asked for;
+# dynamic reads an image inside the engine on borrowed expert-cache slots, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic"]

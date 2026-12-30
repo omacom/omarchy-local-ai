@@ -1,0 +1,32 @@
+# Real-ESRGAN x4plus general-purpose 4x super-resolution upscaler on NCNN Vulkan for AMD and Intel GPUs.
+# Runs natively at 4x with optional linear-RGB Lanczos3 resizing (e.g. 5K cap) and sharp-YUV WebP output.
+name = "Real-ESRGAN x4plus"
+kind = "upscale"
+runtime = "upscale"
+download_gib = 0.03
+
+[[hardware]]
+gpu = "amd-strix-halo"
+measured = "measurements/realesrgan-x4plus-strix-halo.toml"
+
+[[hardware]]
+gpu = "intel-arc-b390"
+measured = "measurements/realesrgan-x4plus-arc-b390.toml"
+
+[[artifacts]]
+repo = "edgetools/realesrgan"
+revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"
+license = "bsd-3-clause"
+files = ["realesrgan-x4plus.param", "realesrgan-x4plus.bin"]
+dest = "realesrgan-x4plus"
+model = "."
+
+# With 256-pixel tiles it peaks at 1.8 GiB of GPU memory on Strix Halo and Arc B390. 512 takes 6.0 on
+# Strix Halo, is no faster and looks the same. A 2560x1440 picture took 2.3 GiB of RAM; 6 leaves room
+# for the largest result, 16384 pixels on a side, and its resizing.
+[[variant]]
+peak_ram_gib = 6
+peak_gpu_gib = 2
+
+[server]
+args = ["--scale", "4", "--tile-size", "256"]

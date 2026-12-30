@@ -34,14 +34,29 @@ ctx = 262144
 peak_ram_gib = 26
 peak_gpu_gib = 25
 
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 4
+peak_gpu_gib = 25
+
 # For 32 GB: measured on a 32 GB XPS 16 (Arc B390) running the Omarchy desktop with a 31.7K-token
-# prompt and a 2048x1536 image (3,108 tokens, 22 s): 21.6 GiB at load in 11 s (1.4 GiB min
+# prompt and a 2048x1536 image (3,108 tokens, 22 s): 21.6 GiB at load in 16 s (5.5 GiB min
 # available during bench) with q8_0 KV cache and embedded MTP at 131K context, within a 32 GB
-# laptop's 22.9 GiB GPU-addressable limit.
+# laptop's 22.9 GiB GPU-addressable limit. That leaves no room for llama.cpp's cache of other conversations, which
+# otherwise takes up to 8 GiB, and eight saved points in the conversation instead of 32 save another GiB.
 [[variant]]
 ctx = 131072
 peak_ram_gib = 22
 peak_gpu_gib = 22
+args = ["--cache-ram", "0", "--ctx-checkpoints", "8"]
+
+# On a discrete card the weights sit in its VRAM, not RAM.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 4
+peak_gpu_gib = 22
+args = ["--cache-ram", "0", "--ctx-checkpoints", "8"]
 
 # Qwen4's recommended thinking-mode defaults.
 [sampling]
@@ -58,4 +73,5 @@ top_k = 20
 args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja",
         "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
         "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--spec-ngram-mod-n-min", "24", "--spec-ngram-mod-n-max", "128",
         "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]

@@ -1,0 +1,43 @@
+name = "Mistral 5 Nano (compact)"
+runtime = "llamacpp-cuda-b13468"
+vendor = "mistral"
+architecture = "moe"
+input = ["text", "image"]
+# Its chat template refuses any other effort with a 400, and has no way to turn thinking off.
+reasoning_efforts = ["low", "high", "max"]
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/mistral-5-nano-compact-llamacpp-cuda-n1x.toml"
+
+# Unsloth's 2-bit dynamic build (35.7 GiB), for 64 GB machines, with ggml-org's vision projector (1.7 GiB). It leaves
+# out the MTP drafter, whose 3.3 GiB buy little speed.
+[[artifacts]]
+repo = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "230bd63684ec5070de38c6feecec8ce2767de429"
+license = "other (Mistral 5 Ecosystem Open-Weight License, a modified MIT: hosted model services and companies above $1 billion in revenue need a license from Mistral)"
+files = ["NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf"]
+model = "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf"
+
+[[artifacts]]
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b"
+license = "other (Mistral 5 Ecosystem Open-Weight License, a modified MIT: hosted model services and companies above $1 billion in revenue need a license from Mistral)"
+files = ["mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"]
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 46
+peak_gpu_gib = 42
+
+# Mistral recommends min_p 0.005 and no top_k, which llama.cpp otherwise sets to 40.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+[server]
+# llama.cpp's prompt cache would grow to 8 GiB of RAM, all that a 64 GB machine has left.
+args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja", "--cache-ram", "0",
+        "--min-p", "0.005",
+        "--mmproj", "/models/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", "--mmproj-offload"]

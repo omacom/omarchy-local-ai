@@ -1,0 +1,46 @@
+recipe = "parakeet-kokoro-voice-npu-amd"
+measured_at = "2026-12-27"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-amd@sha256:00957d36a04d72c39fdf5f088b76d91e7deb922287b3253c3f82892b0516eabc"
+load_seconds = 9.0
+fileset = "3a7c1c011616c2d2"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. round-trip error on each rendered reply through the same recognizer"
+
+[machine]
+platform = "x86"
+gpu = "npu-amd-xdna2"
+ram_class = 128
+system = "AZW GTR Pro"
+kernel = "7.3.6-18-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+
+[memory]
+observed_at_load_gib = 2.6
+min_available_during_bench_gib = 113.5
+total_gib = 124.9
+peak_gpu_gib = 0.0
+
+[voice]
+language = "en"
+speech_available = true
+samples = 120
+first_audio_p50_ms = 174.4
+first_audio_p90_ms = 204.4
+tts_rtf = 0.0773
+roundtrip_metric = "wer"
+roundtrip_error = 0.05625
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "FastFlowLM/Parakeet-TDT-0.6B-v3-NPU2"
+revision = "77208f6d44ce1f9bfa2462c52cfd6acaca773785"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"

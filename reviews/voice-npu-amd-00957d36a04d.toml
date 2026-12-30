@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-amd@sha256:00957d36a04d72c39fdf5f088b76d91e7deb922287b3253c3f82892b0516eabc"
+publisher = "Omacom"
+reviewer = "Claude Opus 5.6 in Claude Code"
+date = "2026-12-27"
+version = "voice-npu-amd-1-358"
+source = "https://github.com/omacom/omarchy-local-ai/tree/0cab638108e941600dd9e418f0de2f804afae8ab/images/voice-npu-amd"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/0cab638108e941600dd9e418f0de2f804afae8ab/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: Voice Lite and ONNX Runtime are MIT, FastFlowLM and its NPU kernels are MIT, XRT is Apache-2.0 and GPL-2.0, sherpa-onnx is Apache-2.0, and eSpeak NG is GPL-3.0. The runtime loads the recipe's independently pinned weights.",
+  "CI published the amd64 image in https://github.com/omacom/omarchy-local-ai/actions/runs/52045927430.",
+  "On a GTR Pro with a Ryzen AI Max+ 395, the engine ran the published image rootless with a read-only root, all capabilities dropped and NoNewPrivileges. External TCP egress failed. The API replied 401 without a key and 200 with the mounted key, which was absent from the arguments and environment. Stopping it exited with code 0.",
+  "The pinned Parakeet, Kokoro, Silero and Smart Turn weights loaded. 40 clips were transcribed at 1.8% word errors, a median 46 ms each. After 12 s idle a transcript took 197 ms.",
+]

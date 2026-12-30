@@ -5,6 +5,10 @@ architecture = "moe"
 input = ["text", "image"]
 
 [[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-gb10.toml"
+
+[[hardware]]
 gpu = "nvidia-n1x"
 measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-n1x.toml"
 
@@ -33,8 +37,8 @@ top_p = 1.0
 top_k = 0
 
 [server]
-args = ["--parallel", "1", "--batch-size", "512", "--ubatch-size", "1024", "--fit", "off",
+args = ["--parallel", "1", "--batch-size", "2048", "--ubatch-size", "1024", "--fit", "off",
         "--flash-attn", "on", "--jinja", "--cache-ram", "0",
         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
-        "--spec-type", "draft-dflash2", "--spec-draft-n-max", "7",
+        "--spec-type", "draft-dflash2", "--spec-draft-n-max", "3",
         "--mmproj", "/models/mmproj-BF16.gguf"]

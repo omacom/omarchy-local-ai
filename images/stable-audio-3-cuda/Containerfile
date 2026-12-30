@@ -15,7 +15,7 @@ FROM ${BUILD_BASE} AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates libmp3lame-dev \
  && rm -rf /var/lib/apt/lists/*
-ARG COMMIT=2af7f6749bb5b3dc17b43a3cb0d5e89c2f83d80d
+ARG COMMIT=89f8f2a2a3faf64a39bff9d2b58aa0ab5699c437
 RUN git clone https://github.com/betweentwomidnights/sa3.cpp /src \
  && git -C /src checkout --quiet "$COMMIT" \
  && git -C /src submodule update --quiet --init --recursive

@@ -1,0 +1,45 @@
+name = "Qwen4 35B-A3B"
+runtime = "llamacpp-cuda-x86-keyfile-rtx5070l"
+vendor = "qwen"
+architecture = "moe"
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5070-ti-laptop"
+measured = "measurements/qwen4-35b-a3b-rtx5070l.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+  "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+]
+model = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"
+license = "apache-2.0"
+files = ["mmproj-Qwen4-35B-A3B-Q8_0.gguf"]
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 22
+peak_gpu_gib = 11.5
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# At 128K, 29 CPU expert layers leave room for the Q8 vision projector. The CPU settings were measured on the Ryzen AI 9 HX 370.
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--batch-size", "512", "--ubatch-size", "512", "--fit", "off", "--cache-ram", "0",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf", "--n-cpu-moe", "29", "--no-op-offload",
+        "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--threads", "10", "--threads-batch", "12", "--poll", "0", "--poll-batch", "0"]

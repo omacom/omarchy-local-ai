@@ -22,6 +22,8 @@ license = "apache-2.0"
 files = ["Inkling-2-Mini-DFlash2-Q4_K_M.gguf"]
 draft = "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
 
+# On the 32 GB N1x cap, stock 128K wrote swap. No-swap 128K, 112K and 96K trials missed quality gates.
+# The 80K trial passed retrieval but scored 157/164 on HumanEval against 158/164 at 64K.
 [[variant]]
 ctx = 65536
 peak_ram_gib = 17.4
@@ -34,7 +36,7 @@ top_k = 0
 
 [server]
 args = ["--parallel", "1", "--batch-size", "512", "--ubatch-size", "512", "--fit", "off",
-        "--flash-attn", "on", "--jinja", "--cache-ram", "0",
+        "--flash-attn", "on", "--jinja", "--cache-ram", "0", "--ctx-checkpoints", "8",
         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
         "--spec-type", "draft-dflash2", "--spec-draft-n-max", "2",
         "--mmproj", "/models/mmproj-Inkling-2-Mini-BF16.gguf"]

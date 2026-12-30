@@ -1,49 +1,48 @@
 recipe = "inkling-2-mini-q4-llamacpp-cuda-arm64"
-measured_at = "2026-12-16"
+measured_at = "2026-12-20"
 image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
 ctx = 131072
-load_seconds = 12.0
+load_seconds = 14.0
 fileset = "7b4ddf467cba23dc"
-method = "tools/bench ran two warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. A 64 GB XPS 16 with the 4 GiB firmware reservation booted once with mem=48080M, exposing 41.48 GiB. Omarchy ran five loaded Chrome tabs and a terminal. A separate 130,437-token uncached prompt reached the first token in 272.92 s and decoded at 25.56 tok/s. The largest half-second sample of the drop from the desktop's baseline effective MemAvailable, CUDA process memory or cgroup anonymous and kernel memory was 24.77 GiB, leaving 16.71 GiB outside the model. Desktop probes answered with zero OOM kills and no sustained swap."
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "aarch64-n1x"
 gpu = "nvidia-n1x"
-ram_class = 48
+ram_class = 64
 system = "Dell Inc. XPS 16 DX16263"
 kernel = "7.3.8-13-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
 gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 22.9
-min_available_during_bench_gib = 13.1
-total_gib = 41.48
-peak_gpu_gib = 21.66
+observed_at_load_gib = 24.6
+min_available_during_bench_gib = 26.1
+total_gib = 57.5
 
 [short]
 prompt_tokens = 46
 completion_tokens = 512
-ttft_s = 0.26
-prefill_tok_s = 174.8
-decode_tok_s = 39.5
-total_s = 13.19
+ttft_s = 0.24
+prefill_tok_s = 193.9
+decode_tok_s = 58.2
+total_s = 9.02
 
 [long]
 prompt_tokens = 38587
 completion_tokens = 512
-ttft_s = 47.05
-prefill_tok_s = 820.1
-decode_tok_s = 50.0
-total_s = 57.26
+ttft_s = 44.57
+prefill_tok_s = 865.7
+decode_tok_s = 51.7
+total_s = 54.46
 
 [edit]
 prompt_tokens = 2891
 completion_tokens = 512
-ttft_s = 2.74
-prefill_tok_s = 1055.7
-decode_tok_s = 63.6
-total_s = 10.77
+ttft_s = 2.55
+prefill_tok_s = 1132.6
+decode_tok_s = 63.8
+total_s = 10.56
 
 [[artifacts]]
 repo = "unsloth/Inkling-2-Mini-GGUF"

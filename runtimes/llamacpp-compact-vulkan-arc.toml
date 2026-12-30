@@ -1,0 +1,25 @@
+# llama.cpp's llama-server (v1.1.1, official upstream release with Qwen4, Inkling 2 Mini and
+# DFlash2 speculative decoding, no patches), built by Omacom from images/llamacpp on Arch Linux
+# with Mesa ANV/RADV. Vulkan on the render node. Upstream's own image is Ubuntu, whose older
+# Mesa runs an Arc B390 at half the speed.
+# The key comes from a mounted secret file. /health remains public.
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:a863f5bd4849cf86ed6d0488970d82ff61e4b40d19c20f5abd2c3cca2db28045"
+tier = "third-party"
+review = "reviews/llamacpp-a863f5bd4849.toml"
+port = 8080
+command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all"]
+# Healthy once the model has loaded: /health answers 503 until then.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+run = { devices = ["render"], group_add = "keep-groups" }
+gpus = ["intel-arc-b390"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+draft = { arg = "--model-draft" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { file_arg = "--api-key-file" }
+temperature = { arg = "--temp" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

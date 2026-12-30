@@ -11,6 +11,10 @@ reasoning_efforts = ["low", "high", "xhigh"]
 gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx5090-laptop.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-x86-rtx5090.toml"
+
 # Unsloth's Dynamic 2.0 UD-IQ4_XS build of Qwen4-35B-A3B, the one Unsloth names for 24 GB cards
 # (19.1 GiB main weights + 10.7 GiB Engram n-gram table), and the BF16 vision projector (861 MiB).
 # UD-Q4_K_XL's 23.0 GiB of main weights leave no room for a context on a 24 GB card. With
@@ -28,12 +32,24 @@ files = [
 ]
 model = "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 
-# Measured on a Razer Blade 18 (RTX 5090 Laptop 24 GB, hybrid display on Intel iGPU leaving
-# ~23.9 GiB free VRAM): 22.3 GiB VRAM at load in 9 s at 96K (22.5 GiB peak during tools/bench,
-# 0.8 GiB system RAM), and 22.8 GiB after a 31.7K-token prompt and a 2048x1536 image (3,091
-# tokens, 2 s). Each 1K of context costs about 20 MiB with the q8_0 KV cache and the MTP draft
-# context, so 131K would peak at 23.5 GiB and runs out of memory on an image prompt. At 64K:
-# 21.6 GiB at load, 22.2 GiB after the same prompt and image.
+# Measured on a desktop RTX 5090 (32 GB, also driving the desktop, which holds about 5 GiB of it, passed through to a
+# QEMU guest with 44 GB of RAM): 24.4 GiB VRAM at load in 14 s at 192K (24.7 GiB peak during tools/bench), and
+# 25.0 GiB after a 2048x1536 image (3,104 tokens, 1.5 s). 262K was not run: at 20 MiB per 1K it would leave under
+# 0.5 GiB beside that desktop. The record is with the Engram table in the page cache: on the first prompts after
+# a boot its rows are still read from disk, and the same ~32K prompt is read at 1,377 tok/s instead of 7,593.
+[[variant]]
+ctx = 196608
+peak_ram_gib = 4
+peak_gpu_gib = 25.5
+
+# On the RTX 5090 Laptop, a 256-token microbatch fits 128K with a GPU projector.
+# A 2048x1536 image beside a 31K-token prompt left about 180 MiB of VRAM free.
+[[variant]]
+ctx = 131072
+peak_ram_gib = 10
+peak_gpu_gib = 23.4
+args = ["--ubatch-size", "256"]
+
 [[variant]]
 ctx = 98304
 peak_ram_gib = 4
@@ -59,4 +75,5 @@ top_k = 20
 args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
         "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
         "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64",
+        "--spec-ngram-mod-n-min", "24", "--spec-ngram-mod-n-max", "128",
         "--mmproj", "/models/mmproj-BF16.gguf", "--mmproj-offload"]

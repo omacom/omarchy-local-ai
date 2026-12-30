@@ -15,12 +15,20 @@ gpu = "nvidia-rtx5090-laptop"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx5090-laptop.toml"
 
 [[hardware]]
+gpu = "nvidia-rtx5090"
+measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx5090.toml"
+
+[[hardware]]
 gpu = "nvidia-rtx5060-ti"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx5060-ti.toml"
 
 [[hardware]]
 gpu = "nvidia-rtx4090"
 measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/ace-step-1.5-turbo-acestep-cuda-x86-rtx4080-super.toml"
 
 [[artifacts]]
 repo = "Serveurperso/ACE-Step-1.5-GGUF"
@@ -33,4 +41,4 @@ model = "."
 # Measured: 6.9 GiB of GPU memory at its peak, making a 180 s song in 15.4 s; none between songs.
 [[variant]]
 peak_ram_gib = 4
-peak_gpu_gib = 8
+peak_gpu_gib = 7

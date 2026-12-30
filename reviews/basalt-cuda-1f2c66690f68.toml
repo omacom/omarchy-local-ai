@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda@sha256:1f2c66690f68d8829a1aac1ba3fa31059d65fa5efbf511c2769fb39f2f3cc0fb"
+publisher = "Omacom (published by .github/workflows/images.yml as basalt-cuda:v0.10.0-254 from images/basalt-cuda: jesdga95/basalt v0.10.0 with no patches)"
+reviewer = "Claude Code for David Heinemeier Hansson"
+date = "2026-12-19"
+version = "Basalt v0.10.0 (a4cfc94f798402d9895a55a68fdd3fafcc6ec429), built with CUDA 13.4.3 for ARM64 and compute 12.1 with the qwen4exp, inkling2, mistral5 and museglimmer model families"
+source = "open (MIT), https://github.com/jesdga95/basalt; image recipe images/basalt-cuda/Containerfile"
+license_url = "https://raw.githubusercontent.com/jesdga95/basalt/a4cfc94f798402d9895a55a68fdd3fafcc6ec429/LICENSE"
+license_sha256 = "93e7240a1399b9cea1a65918ea14baea87d4f1fea60262afaaefca081a80df15"
+checked = [
+  "license: Basalt is MIT and its LICENSE at v0.10.0 hashes as above; its THIRD_PARTY_LICENSES ships in /usr/share/licenses/basalt. cudart, cuBLAS and cuBLASLt 13 are redistributables under NVIDIA's CUDA EULA, Attachment A, shipped with their package copyright files.",
+  "build: images/basalt-cuda/Containerfile checks out that commit on the pinned CUDA 13.4.3 and Ubuntu 24.04 bases with CMAKE_CUDA_ARCHITECTURES=121, installs the server's Python packages from requirements.lock by wheel hash, and stops if a binary links a CUDA library from the toolkit. Publishing run 50523679269, which passed its check; the digest pulls anonymously from ghcr.io.",
+  "behavior: loads the pack given with --model and fetches nothing. basalt-serve writes the key from BASALT_API_KEY to a file on the /tmp tmpfs and unsets both key variables before exec, and basalt-ready is healthy only once the model has loaded. The runtime reserves the key, listen, host, CORS, web page, request-logging, config, engine, Python, vision-binary, script, tokenizer, image-directory, image-URL, totals-file and lazy-load, idle-unload and model-swap flags.",
+  "acceptance of this digest on a DGX Spark (GB10, driver 620.85.02) through ./omarchy-local-ai use, for Mistral 5 Nano: read-only root and /models, CapEff 0, NoNewPrivs set, no name resolution from inside, /v1/models 401 with no key and a wrong one and 200 with the key, chat 401 with no key; no API key variable in the environment of the Python server (pid 1) and no key in its arguments; two images in one message and three image tool results in a row read correctly; the stop took 2.8 s and exited 0",
+]

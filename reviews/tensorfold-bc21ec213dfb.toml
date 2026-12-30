@@ -1,0 +1,16 @@
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:bc21ec213dfbc69fd2cddb9abfb451582f4458c45f1821c9c40b18c4cc05ecf4"
+publisher = "Omacom (built and published by .github/workflows/images.yml from images/tensorfold as tensorfold:1.4.6-250: TensorFold's signed upstream release with no patches)"
+reviewer = "Claude Code for David Heinemeier Hansson"
+date = "2026-12-20"
+version = "TensorFold 1.4.6 (f9e247ad), linux-aarch64 release archive"
+source = "open"
+license_url = "https://raw.githubusercontent.com/ashhart/TensorFold/f9e247adffaaf119114a5f1371bfb7e789ca4d3c/LICENSE"
+license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+checked = [
+  "license: /opt/tensorfold/LICENSE matches Apache-2.0 at f9e247ad. LICENSES includes the model notices and third-party texts for the bundled kernels, xgrammar, dlpack, Pillow, PyTorch, avx_mathfun, libjpeg-turbo and libwebp, and the NVIDIA CUDA EULA for the redistributed cuBLASLt library.",
+  "build: images.yml run 50499774269 published the arm64 image from branch tensorfold-1.4.6. Both pinned Linux archive hashes match the upstream checksums. Verified both Ed25519 signatures with the release key in packaging/runtime-trust.json, unchanged from 1.4.2. The Containerfile checks the archive hash and SHA256SUMS; it does not verify signatures itself.",
+  "behavior: keep --spill-gib 0 even with the new tmpfs guard. HOME is /tmp, backed by unified memory. The image retains the 9 GiB memory reserve and 3072-row Flash Next chunk size. Update checks remain disabled. The server receives its API key via TENSORFOLD_API_KEY.",
+  "acceptance (2026-12-20): on a 128 GB DGX Spark (GB10) Flash Next ran from this digest with a read-only root, no effective capabilities, no-new-privileges and no route out. The models endpoint returned 401 without a key or with a wrong one and 200 with it.",
+  "acceptance (2026-12-20): Flash Next and the retired 27B both completed tools/bench at 262144 context and stopped cleanly, in 4.6 and 1.6 seconds. The GB10 measurements record this digest; N1x was not retested.",
+  "quality (2026-12-20): Flash Next got 249 of 250 on GSM8K and 159 of 164 on HumanEval, and found 10 of 10 needles at both 64K and 200K.",
+]

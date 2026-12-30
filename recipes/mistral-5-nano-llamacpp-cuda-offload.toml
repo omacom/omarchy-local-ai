@@ -1,0 +1,41 @@
+name = "Mistral 5 Nano (CPU expert offload)"
+runtime = "llamacpp-cuda-x86-b13523"
+vendor = "mistral"
+architecture = "moe"
+input = ["text", "image"]
+# Its chat template refuses any other effort with a 400, and has no way to turn thinking off.
+reasoning_efforts = ["low", "high", "max"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/mistral-5-nano-llamacpp-cuda-offload-rtx4090.toml"
+
+# The routed experts keep the MXFP4 bits Mistral released (49.7 GiB), with the vision projector (1.7 GiB). It leaves
+# out the MTP drafter, which slows decoding down when most experts run on the CPU.
+[[artifacts]]
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b"
+license = "other (Mistral 5 Ecosystem Open-Weight License, a modified MIT: hosted model services and companies above $1 billion in revenue need a license from Mistral)"
+files = ["NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf", "mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"]
+model = "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 44
+peak_gpu_gib = 22
+
+# Mistral recommends min_p 0.005 and no top_k, which llama.cpp otherwise sets to 40.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+[server]
+# Drafting up to 128 tokens from the conversation (ngram-mod) rewrites a 2,300-token file at 95 to 99 tok/s instead of 46, and
+# costs other text nothing.
+# 30 layers keep their experts in RAM, which uses most of the card and leaves room for the desktop.
+args = ["--gpu-layers", "all", "--parallel", "1", "--batch-size", "2048", "--ubatch-size", "2048",
+        "--flash-attn", "on", "--jinja", "--min-p", "0.005", "--fit", "off", "--cache-ram", "0", "--n-cpu-moe", "30",
+        "--spec-type", "ngram-mod",
+        "--spec-ngram-mod-n-min", "24", "--spec-ngram-mod-n-max", "128",
+        "--mmproj", "/models/mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", "--mmproj-offload"]

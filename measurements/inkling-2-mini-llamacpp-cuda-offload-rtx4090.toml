@@ -1,10 +1,10 @@
 recipe = "inkling-2-mini-llamacpp-cuda-offload"
-measured_at = "2026-12-14"
-image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
-ctx = 65536
-load_seconds = 9.0
+measured_at = "2026-12-20"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ca48c7209ab00d47a4efe3cb1a307e5d0a405e0cae0d94d275fe5778221815fe"
+ctx = 131072
+load_seconds = 4.0
 fileset = "8ad752d62c5fdc23"
-method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. The physical 24 GiB RTX 4090 drove the desktop. The first four expert layers ran on the CPU. A 22 GiB no-swap cgroup bounded host memory. Catalog-run sampling recorded a 15218 MiB whole-card peak. The peak host cgroup usage was 13.02 GiB including reclaimable model file pages."
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "x86"
@@ -17,34 +17,34 @@ cpu = "AMD Ryzen 9 7950X 16-Core Processor"
 gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 1.1
-min_available_during_bench_gib = 52.0
+observed_at_load_gib = 1.6
+min_available_during_bench_gib = 56.2
 total_gib = 62.4
-peak_gpu_gib = 13.0
+peak_gpu_gib = 15.3
 
 [short]
 prompt_tokens = 46
 completion_tokens = 512
-ttft_s = 0.13
-prefill_tok_s = 350.6
-decode_tok_s = 130.2
-total_s = 4.06
+ttft_s = 0.09
+prefill_tok_s = 513.5
+decode_tok_s = 170.6
+total_s = 3.08
 
 [long]
 prompt_tokens = 38587
 completion_tokens = 512
-ttft_s = 28.57
-prefill_tok_s = 1350.4
-decode_tok_s = 122.7
-total_s = 32.74
+ttft_s = 10.9
+prefill_tok_s = 3539.3
+decode_tok_s = 186.2
+total_s = 13.65
 
 [edit]
 prompt_tokens = 2891
 completion_tokens = 512
-ttft_s = 1.96
-prefill_tok_s = 1476.2
-decode_tok_s = 134.2
-total_s = 5.77
+ttft_s = 0.65
+prefill_tok_s = 4438.4
+decode_tok_s = 279.1
+total_s = 2.48
 
 [[artifacts]]
 repo = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"

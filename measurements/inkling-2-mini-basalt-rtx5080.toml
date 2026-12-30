@@ -1,0 +1,50 @@
+recipe = "inkling-2-mini-basalt-rtx5080"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:d9f7d989e059b44e6855a0f98622ea0a0eeba0b829381a8856688ab690beab37"
+ctx = 131072
+load_seconds = 10.16
+fileset = "5a9d70c1837d4573"
+method = "tools/bench used two warmups, the standard short and code-copying edit prompts, and the context.txt excerpt from the RTX 4090 Inkling 31,716-input run. The Basalt chat template counted 31,714 inputs on the same text. Requests streamed up to 512 output tokens with temperature 0 and thinking disabled. Basalt used int8 KV, dynamic vision, a 2,304 MiB VRAM reserve, an 8,192 MiB RAM reserve and a 21 GiB no-swap model cgroup. The desktop used 2,041 MiB VRAM at startup. The model cgroup charged 19.35 GiB at readiness and peaked at 19.67 GiB including file pages. Peak anonymous RAM was 2.66 GiB. The container sampler saw at least 2,249 MiB free VRAM and 7.77 GiB host MemAvailable. tools/bench used its own host samples for the structured minimum below. The run exited cleanly with no OOM, model swap or new host swap writes. The same layout with --fit-max-tokens passed all 20 same prompts, 245/250 GSM8K, 156/164 HumanEval, 10/10 Needle64K and a 2048×1536 vision probe. During 34 minutes of serving the lowest free VRAM was 2,157 MiB and the lowest available host RAM was 7.60 GiB. The serving check and subsequent Needle64K replay had zero OOM, model swap or new host swap writes."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5080"
+ram_class = 32
+vram_class = 16
+system = "Gigabyte Technology Co., Ltd. X870 GAMING WIFI6"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9900X3D 12-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 7.7
+total_gib = 30.4
+peak_gpu_gib = 11.3
+
+[short]
+prompt_tokens = 44
+completion_tokens = 324
+ttft_s = 0.42
+prefill_tok_s = 105.2
+decode_tok_s = 74.3
+total_s = 4.76
+
+[long]
+prompt_tokens = 31714
+completion_tokens = 512
+ttft_s = 5.38
+prefill_tok_s = 5899.9
+decode_tok_s = 60.1
+total_s = 13.87
+
+[edit]
+prompt_tokens = 2889
+completion_tokens = 512
+ttft_s = 0.74
+prefill_tok_s = 3927.2
+decode_tok_s = 80.6
+total_s = 7.08
+
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"

@@ -1,0 +1,29 @@
+# Basalt (jesdga95/basalt v0.10.0, no patches), a local inference engine for NVIDIA Blackwell, built by Omacom
+# from images/basalt-cuda with CUDA for the ARM64 GB10 and N1x (compute 12.1) and the Qwen4, Inkling 2, Mistral 5 and Muse Glimmer
+# model families. It runs the routed experts on Blackwell's FP4 tensor cores from unified memory, and
+# drafts with each pack's own drafter. basalt-serve hands it the key from BASALT_API_KEY as a file on /tmp; the key
+# covers every route but /health, and basalt-ready is healthy only once the model has loaded. The engine fetches
+# nothing: it reads the pack it is given. The driver's libcuda arrives through CDI; the image carries only cudart and
+# cuBLAS.
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda@sha256:1f2c66690f68d8829a1aac1ba3fa31059d65fa5efbf511c2769fb39f2f3cc0fb"
+tier = "third-party"
+review = "reviews/basalt-cuda-1f2c66690f68.toml"
+port = 8080
+command = ["basalt-serve", "--host", "0.0.0.0", "--port", "8080"]
+health = { probe = ["basalt-ready"] }
+run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
+# Its CUDA kernels are built for compute 12.1 only.
+gpus = ["nvidia-gb10"]
+# The key, where it listens and who may call it, which model, engine and Python it runs, request logging, files it
+# writes or reads beyond the pack, image fetches by URL, and unloading or loading on its own, which would leave the unit
+# up with no model behind it.
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--allowed-host", "--cors-origin", "--session-headers", "--debug", "--request-lines", "--config", "--engine-bin", "--mock-engine", "--script", "--open", "--tokenizer", "--image-dir", "--image-url-host", "--image-remote-only", "--totals-file", "--totals-reset", "--lazy", "--idle-unload", "--idle-sleep", "--python", "--web-host", "--web-port", "--vision-exe", "--max-loaded-models", "--health-loading", "BASALT_API_KEY"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--max-context" }
+alias = { arg = "--alias" }
+key = { env = "BASALT_API_KEY" }
+temperature = { arg = "--temperature" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

@@ -11,45 +11,45 @@ input = ["text", "image"]
 gpu = "nvidia-gb10-pair"
 measured = "measurements/deepseek-v4.1-flash-tensorfold-pair-gb10x2.toml"
 
-# Mia's AI Lab's EAQ v1 EXL3 quantization at 2.9 bits a weight (experts at 3 bits, 2 in layers 18-22, attention at 5),
-# with the vision tower and the DSpark draft blocks. Each rank's weight file is cut from it on its own Spark.
+# Mia's AI Lab's EXL3 v3 quantization of the 1214 release at 2.9 bits a weight (experts at 3 bits, 2.5 in layers 18-25,
+# attention at 5), with the vision tower and the DSpark draft blocks.
 [[artifacts]]
-repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw"
-revision = "45ee5d0fd106c94a3d77f721e09cbb2f50e5a16b"
+repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw"
+revision = "deadcf390b3057d7d4b359ba26dc42fb9a071635"
 license = "mit"
 files = ["*.safetensors", "*.json"]
 dest = "model"
 model = "."
 
-# Engram's n-gram tables, read unquantized from the base release's last two shards (203 GB). A decode round reads
-# about 70 random rows from them, so each Spark keeps its own copy on local disk.
+# Engram's n-gram tables, unquantized, in the base release's last two shards (203 GB). A decode round reads random rows
+# from them, so each Spark packs its own half of them onto its local disk.
 [[artifacts]]
-repo = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-revision = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+repo = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"
 license = "mit"
 files = ["model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors", "model.safetensors.index.json", "config.json"]
 dest = "engram"
 
-# Rank 0 holds 102.3 GiB of weights, 3.5 of them the DSpark drafter's, and with its KV pool, CUDA graphs and workspaces
-# 105 GiB once loaded at the full 1M window (the compressed KV pool is about 0.9 GiB a rank per million positions). Next
-# to the Omarchy desktop, with the kernel's free-memory watermark at its GB10 setting, that leaves the head about 6 GiB
-# available, and a 135K-token prompt didn't take it lower.
+# Each rank holds 99.3 GiB of weights, and with its KV pool (2.6 GiB for 1.5M positions), CUDA graphs and workspaces
+# about 106 GiB once loaded at the full 1M window. With Omarchy in Tiny, 6.7 GiB stayed available on the head through the
+# benchmark, a 131K-token prompt and four streams at once.
 [[variant]]
 ctx = 1048576
-peak_ram_gib = 105
-peak_gpu_gib = 105
+peak_ram_gib = 106
+peak_gpu_gib = 106
 
+# Budget for the same 1.5M-position pool even with a shorter context.
 [[variant]]
 ctx = 262144
-peak_ram_gib = 104
-peak_gpu_gib = 104
+peak_ram_gib = 106
+peak_gpu_gib = 106
 
 [sampling]
 temperature = 1.0
 top_p = 0.95
 top_k = 20
 
-# Four streams share one pool of the window's positions; drafting from the checkpoint's own DSpark blocks is exact, and
-# 2.3-3.6 times as fast as plain decoding.
+# Four streams share one pool of the window's positions; drafting from the checkpoint's own DSpark blocks is exact.
+# At high effort a reply can spend more than 32K tokens thinking, so a smaller cap cuts it off before it answers.
 [server]
-args = ["--parallel", "4", "--max-tokens", "32768", "--thinking", "--reasoning-effort", "high"]
+args = ["--parallel", "4", "--max-tokens", "65536", "--thinking", "--reasoning-effort", "high"]

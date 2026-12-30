@@ -7,7 +7,7 @@ ARG BASE=docker.io/library/archlinux@sha256:fcee73ea1b96e236248f53a213f71276cc90
 
 FROM ${BASE} AS build
 RUN pacman -Syu --noconfirm --needed base-devel cmake git vulkan-headers vulkan-icd-loader vulkan-radeon vulkan-intel shaderc spirv-headers curl busybox
-ARG COMMIT=973517be024ff8b6bbd50e0adc9e308ab2ed71b3
+ARG COMMIT=dea01b490beb0a58dfd6d4b8d37bfb8392236176
 RUN git clone https://github.com/ServeurpersoCom/acestep.cpp /src \
  && git -C /src checkout --quiet "$COMMIT" \
  && git -C /src submodule update --quiet --init --recursive

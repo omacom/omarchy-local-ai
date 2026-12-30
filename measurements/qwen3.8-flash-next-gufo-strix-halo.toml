@@ -1,47 +1,47 @@
 recipe = "qwen3.8-flash-next-gufo"
-measured_at = "2026-11-26"
-image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:9a2b08be7e440d9878a49686bff5da1d87ed5a8eac3546a18b86b61ee5295215"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:e7156bbbac2f9f068e48b365d46ddc7a8aaa29f4337f0f2d4358290450f36f8f"
 ctx = 262144
-load_seconds = 29.0
+load_seconds = 15.6
 fileset = "c8e97bcf13df7790"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
 platform = "x86"
 gpu = "amd-strix-halo"
-ram_class = 128
-system = "HP HP ZBook Ultra G1a 14 inch Mobile Workstation PC"
-kernel = "7.3.6-1-omarchy"
-cpu = "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S"
+ram_class = 192
+system = "HP HP ZBook Ultra G3a 16 inch Mobile Workstation PC"
+kernel = "7.3.6-13-omarchy"
+cpu = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
 
 [memory]
-observed_at_load_gib = 93.6
-min_available_during_bench_gib = 15.2
-total_gib = 125.1
+observed_at_load_gib = 91.5
+min_available_during_bench_gib = 75.2
+total_gib = 188.0
 
 [short]
 prompt_tokens = 41
 completion_tokens = 250
-ttft_s = 0.25
-prefill_tok_s = 167.2
-decode_tok_s = 63.9
-total_s = 4.14
+ttft_s = 0.16
+prefill_tok_s = 250.9
+decode_tok_s = 87.7
+total_s = 3.0
 
 [long]
 prompt_tokens = 31705
 completion_tokens = 512
-ttft_s = 34.35
-prefill_tok_s = 923.0
-decode_tok_s = 37.1
-total_s = 48.13
+ttft_s = 19.92
+prefill_tok_s = 1591.2
+decode_tok_s = 50.8
+total_s = 29.98
 
 [edit]
 prompt_tokens = 2306
 completion_tokens = 512
-ttft_s = 2.94
-prefill_tok_s = 784.1
-decode_tok_s = 117.2
-total_s = 7.3
+ttft_s = 1.67
+prefill_tok_s = 1377.7
+decode_tok_s = 192.6
+total_s = 4.33
 
 [[artifacts]]
 repo = "unsloth/Qwen3.8-Flash-Next-GGUF"

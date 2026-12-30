@@ -1,4 +1,4 @@
-# TensorFold's native server, tensorfold-native, from its signed upstream release (1.4.2) with no patches,
+# TensorFold's native server, tensorfold-native, from its signed upstream release (1.4.6) with no patches,
 # unpacked onto debian:trixie-slim by images/tensorfold. Its CUDA kernels are embedded in the
 # executable and the driver's libcuda arrives through CDI, so the image holds no CUDA toolkit or PyTorch;
 # it adds cuBLASLt for --vision and libjpeg-turbo and libwebp for JPEG and WebP pictures.
@@ -6,12 +6,12 @@
 # TENSORFOLD_API_KEY. The image sets TENSORFOLD_MEMORY_RESERVE_GIB=9 (12.2 by default), which every
 # measurement was taken with, and TF_FLASHNEXT_CHUNK_SOLO=3072, which only Flash Next reads.
 # Published by Omacom from images/tensorfold.
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:3212a59a4149d5141b6c3abb064ce373532ee19795c9a5f5a60793706d41ae4d"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:bc21ec213dfbc69fd2cddb9abfb451582f4458c45f1821c9c40b18c4cc05ecf4"
 tier = "third-party"
-review = "reviews/tensorfold-3212a59a4149.toml"
+review = "reviews/tensorfold-bc21ec213dfb.toml"
 port = 8888
-# --spill-gib 0: since 1.4.0 serve saves conversations to $HOME/.cache, the tmpfs /tmp here, so up to
-# 32 GiB of "disk" is RAM (ashhart/TensorFold#7447).
+# Keep spill off explicitly even with the Linux tmpfs guard added in 1.4.4. Here HOME is /tmp,
+# so conversation saves would consume unified memory (ashhart/TensorFold#7447).
 command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check", "--spill-gib", "0"]
 health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }
 run = { devices = ["cdi-nvidia"], memlock = "unlimited" }

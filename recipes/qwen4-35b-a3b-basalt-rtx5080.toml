@@ -1,0 +1,32 @@
+name = "Qwen4 35B-A3B (Basalt, RTX 5080)"
+runtime = "basalt-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+download_gib = 43
+input = ["text", "image"]
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx5080"
+measured = "measurements/qwen4-35b-a3b-basalt-rtx5080.toml"
+
+[[artifacts]]
+repo = "jesdga/Qwen4-35B-A3B-Basalt"
+revision = "03fa7457eda12655d96f8aa13cfe3b5852ff6f0c"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-NVFP4.basalt"]
+model = "Qwen4-35B-A3B-NVFP4.basalt"
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 22
+peak_gpu_gib = 12.75
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# The 2,304 MiB VRAM reserve suits an idle to light desktop. Heavy GPU use can leave too little room.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic", "--vram-reserve-mib", "2304", "--ram-reserve-mib", "8192", "--fit-max-tokens"]

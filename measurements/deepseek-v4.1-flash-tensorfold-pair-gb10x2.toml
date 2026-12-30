@@ -1,9 +1,9 @@
 recipe = "deepseek-v4.1-flash-tensorfold-pair"
-measured_at = "2026-11-19"
-image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:5692a64c30086d58e95c4738b2c03a3fa9786a19f7f63905912347029b01b636"
+measured_at = "2026-12-24"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41@sha256:66e95bc995a4a2a00e40e0c32cca3e3a245b1f97e209b620b13442ee6abc4a6f"
 ctx = 1048576
-load_seconds = 36.9
-fileset = "41f0fcd498a66ef8"
+load_seconds = 84.0
+fileset = "914c71ef1765c36d"
 method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
 
 [machine]
@@ -11,43 +11,43 @@ platform = "aarch64-gb10"
 gpu = "nvidia-gb10-pair"
 ram_class = 128
 system = "NVIDIA NVIDIA_DGX_Spark"
-kernel = "7.3.0-58-omarchy"
+kernel = "7.3.8-2-omarchy"
 cpu = "Cortex-X925 + Cortex-A725"
-gpu_driver = "615.78.08"
+gpu_driver = "620.85.02"
 
 [memory]
-observed_at_load_gib = 217.9
-min_available_during_bench_gib = 6.0
+observed_at_load_gib = 218.1
+min_available_during_bench_gib = 6.7
 total_gib = 121.9
 
 [short]
 prompt_tokens = 32
 completion_tokens = 67
-ttft_s = 0.19
-prefill_tok_s = 165.0
-decode_tok_s = 88.7
-total_s = 0.94
+ttft_s = 0.22
+prefill_tok_s = 144.8
+decode_tok_s = 98.5
+total_s = 0.89
 
 [long]
 prompt_tokens = 32823
 completion_tokens = 512
-ttft_s = 29.96
-prefill_tok_s = 1095.5
-decode_tok_s = 64.8
-total_s = 37.85
+ttft_s = 13.86
+prefill_tok_s = 2367.8
+decode_tok_s = 62.6
+total_s = 22.03
 
 [edit]
 prompt_tokens = 2247
 completion_tokens = 512
-ttft_s = 2.98
-prefill_tok_s = 753.6
-decode_tok_s = 112.0
-total_s = 7.55
+ttft_s = 1.33
+prefill_tok_s = 1691.2
+decode_tok_s = 220.5
+total_s = 3.65
 
 [[artifacts]]
-repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw"
-revision = "45ee5d0fd106c94a3d77f721e09cbb2f50e5a16b"
+repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw"
+revision = "deadcf390b3057d7d4b359ba26dc42fb9a071635"
 
 [[artifacts]]
-repo = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-revision = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+repo = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"

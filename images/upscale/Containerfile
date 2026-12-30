@@ -1,0 +1,51 @@
+# Real-ESRGAN NCNN Vulkan image upscaling server for omarchy-local-ai.
+# Builds xinntao/Real-ESRGAN-ncnn-vulkan from source at a pinned commit on
+# Ubuntu 24.04 (multi-arch amd64 + arm64). Runs on AMD/Intel GPUs via Mesa
+# Vulkan (/dev/dri/renderD*) and on NVIDIA GPUs via Vulkan ICD from cdi-nvidia.
+# Exposes authenticated /health, /props, /v1/models and /v1/images/upscale
+# with optional linear-RGB Lanczos3 downscaling and sharp-YUV WebP/JPEG output.
+
+ARG BASE=docker.io/library/ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+
+FROM ${BASE} AS build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential cmake git ca-certificates libvulkan-dev glslang-tools \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG COMMIT=37026f49824c5cf84062e7c6a5dd71445dcf610f
+RUN git config --global url."https://github.com/".insteadOf "git@github.com:" \
+ && git clone https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan.git /src \
+ && git -C /src checkout --quiet "$COMMIT" \
+ && git -C /src submodule update --quiet --init --recursive
+
+RUN cmake -S /src/src -B /build -DCMAKE_BUILD_TYPE=Release \
+ && cmake --build /build --target realesrgan-ncnn-vulkan -j"$(nproc)" \
+ && strip --strip-unneeded /build/realesrgan-ncnn-vulkan
+
+RUN mkdir -p /licenses \
+ && cp /src/LICENSE /licenses/Real-ESRGAN-ncnn-vulkan.LICENSE \
+ && [ -f /src/src/ncnn/LICENSE.txt ] && cp /src/src/ncnn/LICENSE.txt /licenses/ncnn.LICENSE || true \
+ && [ -f /src/src/libwebp/COPYING ] && cp /src/src/libwebp/COPYING /licenses/libwebp.COPYING || true
+
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    XDG_CACHE_HOME=/tmp
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      python3 libvulkan1 mesa-vulkan-drivers libegl1 libx11-6 libxext6 libgomp1 imagemagick webp \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /build/realesrgan-ncnn-vulkan /usr/bin/realesrgan-ncnn-vulkan
+COPY --from=build /licenses /usr/share/licenses/realesrgan-ncnn-vulkan
+COPY --chmod=0755 upscale-server /usr/bin/upscale-server
+
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="Real-ESRGAN NCNN Vulkan upscaling server for omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT"
+
+EXPOSE 8087
+CMD ["upscale-server", "--host", "0.0.0.0", "--port", "8087", "--models", "/models"]

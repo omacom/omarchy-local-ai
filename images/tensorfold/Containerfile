@@ -9,8 +9,8 @@
 # - libturbojpeg 3.1.4.1 for JPEG pictures and libwebpdecoder 1.6.0 for WebP, built from their signed
 #   source releases: Debian ships 2.1.5 and 1.5.0, and the server refuses other releases.
 #
-#   podman build --platform linux/arm64 -t tensorfold:1.4.2 images/tensorfold   (GB10 / N1x)
-#   podman build --platform linux/amd64 -t tensorfold:1.4.2 images/tensorfold   (RTX)
+#   podman build --platform linux/arm64 -t tensorfold:1.4.8 images/tensorfold   (GB10 / N1x)
+#   podman build --platform linux/amd64 -t tensorfold:1.4.8 images/tensorfold   (RTX)
 
 ARG DEBIAN=docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
@@ -20,7 +20,7 @@ ARG LJT_SHA256=ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl cmake nasm gcc libc6-dev make \
  && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSLo /tmp/ljt.tar.gz "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LJT_VERSION}/libjpeg-turbo-${LJT_VERSION}.tar.gz" \
+RUN curl --retry 5 --retry-all-errors --retry-max-time 120 -fsSLo /tmp/ljt.tar.gz "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LJT_VERSION}/libjpeg-turbo-${LJT_VERSION}.tar.gz" \
  && echo "${LJT_SHA256}  /tmp/ljt.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/ljt.tar.gz -C /tmp \
  && cmake -S "/tmp/libjpeg-turbo-${LJT_VERSION}" -B /tmp/build -DCMAKE_BUILD_TYPE=Release \
@@ -64,9 +64,9 @@ RUN case "${TARGETARCH}" in \
 
 FROM ${DEBIAN} AS tensorfold
 ARG TARGETARCH
-ARG TF_VERSION=1.4.2
-ARG TF_SHA256_ARM64=f14e25a7c26db823379115b0b23a490da3e302991dce3c6b03144e8cd32211a3
-ARG TF_SHA256_AMD64=0f1a2b8f6acc54a2610e4bd01bebca72c09e828d53473acac52e113d034c4698
+ARG TF_VERSION=1.4.8
+ARG TF_SHA256_ARM64=fb60fe4663ece0e82bc77ec032b07b84d7f9f2fdac834b4c2373c13f52e6c4cc
+ARG TF_SHA256_AMD64=f60bcf1b95ab233393ce8361d93ead6ed2217419b86f6ae451e7ff46a2ef56fa
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -76,14 +76,14 @@ RUN case "${TARGETARCH}" in \
       *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && name="tensorfold-${TF_VERSION}-linux-${arch}" \
- && curl -fsSLo /tmp/tf.tar.gz "https://github.com/ashhart/TensorFold/releases/download/v${TF_VERSION}/${name}.tar.gz" \
+ && curl --retry 5 --retry-all-errors --retry-max-time 120 -fsSLo /tmp/tf.tar.gz "https://github.com/ashhart/TensorFold/releases/download/v${TF_VERSION}/${name}.tar.gz" \
  && echo "${sum}  /tmp/tf.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/tf.tar.gz -C /tmp \
  && (cd "/tmp/${name}" && sha256sum -c SHA256SUMS) \
  && mv "/tmp/${name}" /opt/tensorfold
 
 FROM ${DEBIAN}
-ARG TF_VERSION=1.4.2
+ARG TF_VERSION=1.4.8
 # curl is the health probe; nothing else is added to the base.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \

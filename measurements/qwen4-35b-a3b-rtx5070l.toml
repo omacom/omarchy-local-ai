@@ -1,0 +1,55 @@
+recipe = "qwen4-35b-a3b-rtx5070l"
+measured_at = "2026-12-17"
+catalog_version = "cd81e874a0c9e64368df61fd3d69268cb4ac7d26"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+ctx = 131072
+load_seconds = 3
+fileset = "1c7cc47b112cd230"
+method = "tools/bench ran three streamed passes on AC with the display on the Radeon 890M. Each pass warmed up on a 128-token reply and a ~4K-token prompt, then ran the short prompt, 31,716-token prompt from bench/context.txt and code-copying edit of bench/edit.py.txt at temperature 0 with thinking off and up to 512 output tokens. Median decode was 55.2, 124.2 and 256.3 tok/s respectively, with 61.35 s median first token on the long prompt. Timings below use the pass with the lowest long decode in the 52.4–129.1 tok/s range. With 29 layers on CPU, the server identified both colors in a 34,776-token vision request. Over 343 s of vision and repeated text requests with a 21 GiB no-swap cap, peak model VRAM was 11,560 MiB, sampled anonymous RAM was 1.31 GiB and sampled process PSS reached 21.71 GiB. PSS includes mapped weight pages cached outside the capped cgroup. There was zero model OOM or swap and no new host swap-outs. Nine Needle cases passed at 124,863–124,882 input tokens. The tenth is unscored because a desktop Inkling model started, host swap-outs rose and Qwen4 was stopped."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5070-ti-laptop"
+ram_class = 32
+vram_class = 12
+system = "ASUSTeK COMPUTER INC. ROG Zephyrus G14 GA403WR_GA403WR"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen AI 9 HX 370 w/ Radeon 890M"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 23.7
+total_gib = 30.5
+peak_gpu_gib = 11.29
+
+[short]
+prompt_tokens = 52
+completion_tokens = 52
+ttft_s = 0.23
+prefill_tok_s = 223.3
+decode_tok_s = 47.3
+total_s = 1.31
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 61.35
+prefill_tok_s = 517.0
+decode_tok_s = 52.4
+total_s = 71.09
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 4.28
+prefill_tok_s = 541.1
+decode_tok_s = 262.2
+total_s = 6.23
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"

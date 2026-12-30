@@ -33,13 +33,14 @@ files = ["*.safetensors", "config.json"]
 dest = "drafter"
 draft = "."
 
-# Measured on a DGX Spark running the Omarchy desktop: 69.9 GiB at load, with the eight windows' FP8 K/V and the
-# prompt cache set aside up front, which left 44.5 GiB free at the lowest. It loads in 18 s.
+# Measured on a DGX Spark running the Omarchy desktop: 37.4 GiB at load, and about 15 GiB more once three 80K-token
+# conversations were in the prompt cache, where each one's next turn took 0.25 s. Eight streams took 67 GiB at load and ran
+# no faster.
 [[variant]]
 ctx = 262144
-peak_ram_gib = 72
-peak_gpu_gib = 70
-args = ["--parallel", "8"]
+peak_ram_gib = 56
+peak_gpu_gib = 54
+args = ["--parallel", "2", "--prompt-cache-gib", "16"]
 
 # For 64 GB: one stream at the full 256K window (5.56 GiB FP8 K/V) and an 8 GiB prompt cache.
 # Measured on an N1x laptop running the Omarchy desktop: 32.7 GiB at load (25 s), 17.4 GiB free
@@ -56,7 +57,7 @@ temperature = 1.0
 top_p = 1.0
 top_k = 0
 
-# MiaAI-Lab's settings: replies up to 32K tokens; thinking on, as the model reasons even at its lowest effort; up to
+# MiaAI-Lab's settings, but replies up to 64K tokens, so long thinking isn't cut off before the answer; thinking on, as the model reasons even at its lowest effort; up to
 # 50 pictures a request, as every TensorFold recipe here allows; the K/V cache in FP8.
 [server]
-args = ["--max-tokens", "32768", "--thinking", "--vision", "--vision-max-images", "50", "--kv-cache", "fp8"]
+args = ["--max-tokens", "65536", "--thinking", "--vision", "--vision-max-images", "50", "--kv-cache", "fp8"]

@@ -1,0 +1,25 @@
+# The voice server built by Omacom from images/voice-npu-intel (MIT), which transcribes with Parakeet
+# TDT 0.6B v3 on Intel's NPU through OpenVINO. Kokoro-82M (TTS), Silero VAD v5 and Smart Turn v3.2
+# run on the CPU, as in voice-lite.
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-intel@sha256:d6078b384404dbfd89cd088208eaa93e6caa2b601259b2831f506f9e769e8d07"
+tier = "third-party"
+review = "reviews/voice-npu-intel-d6078b384404.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+# Writes nothing outside /tmp (read-only root and model mounts).
+run = { devices = ["accel"], tmpfs = "/tmp" }
+gpus = ["npu-intel"]
+arch = "x86_64"
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+# The encoder compiled for this machine's NPU, so a start takes a second and not twenty.
+[prepare]
+command = ["python3", "/usr/bin/voice_npu.py", "/models/voice/stt/openvino"]
+gib = 1.2
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

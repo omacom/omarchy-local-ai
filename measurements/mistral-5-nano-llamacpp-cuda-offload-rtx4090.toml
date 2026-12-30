@@ -1,0 +1,51 @@
+recipe = "mistral-5-nano-llamacpp-cuda-offload"
+measured_at = "2026-12-20"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ca48c7209ab00d47a4efe3cb1a307e5d0a405e0cae0d94d275fe5778221815fe"
+ctx = 131072
+load_seconds = 19.5
+fileset = "48944863dffb6318"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 1.7
+min_available_during_bench_gib = 56.4
+total_gib = 62.4
+peak_gpu_gib = 20.2
+
+[short]
+prompt_tokens = 43
+completion_tokens = 512
+ttft_s = 0.73
+prefill_tok_s = 58.6
+decode_tok_s = 45.3
+total_s = 12.03
+
+[long]
+prompt_tokens = 30974
+completion_tokens = 512
+ttft_s = 30.86
+prefill_tok_s = 1003.7
+decode_tok_s = 43.9
+total_s = 42.5
+
+[edit]
+prompt_tokens = 2162
+completion_tokens = 512
+ttft_s = 3.05
+prefill_tok_s = 709.4
+decode_tok_s = 41.9
+total_s = 15.24
+
+[[artifacts]]
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b"

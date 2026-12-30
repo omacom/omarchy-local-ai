@@ -1,8 +1,7 @@
 # llama.cpp's llama-server, built with CUDA for NVIDIA's unified-memory ARM
 # machines (GB10, N1x), as runtimes/llamacpp-cuda.toml runs it, published as
 # ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda.
-# Built from ggml-org/llama.cpp at a pinned release (v1.1.1, including upstream
-# Qwen4, Inkling 2 Mini and DFlash2 speculative decoding) with no patches. The
+# Built from ggml-org/llama.cpp at the pinned b13636 tag with no patches. The
 # driver's libcuda arrives through CDI; the image carries only the CUDA runtime
 # libraries the CUDA backend links, which NVIDIA's CUDA EULA lists as
 # redistributable (Attachment A).
@@ -14,9 +13,9 @@ FROM ${BUILD_BASE} AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates curl busybox-static \
  && rm -rf /var/lib/apt/lists/*
-# llama.cpp's release tag for COMMIT, which names the published image (v1.1.1-<n>).
-ARG BUILD=v1.1.1
-ARG COMMIT=1579b02545274244eb159d204218d8dfab37baf0
+# git describe for COMMIT, which names the published image (<BUILD>-<n>).
+ARG BUILD=b13636
+ARG COMMIT=20ec61bb6296e42c27a8fb0e95baf6e7792897f0
 RUN git init /src \
  && git -C /src remote add origin https://github.com/ggml-org/llama.cpp \
  && git -C /src fetch --depth 1 origin "$COMMIT" \

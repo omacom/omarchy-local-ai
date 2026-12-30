@@ -109,6 +109,7 @@ MAX_INFERENCE_CONCURRENCY = 8
 HEADER_TIMEOUT_SECONDS = 5
 REQUEST_TIMEOUT_SECONDS = 30
 KOKORO_MAX_TOKENS = 480
+NPU_BACKENDS = {"hexengine": "HexEngine", "fastflowlm": "FastFlowLM", "openvino": "ParakeetOpenVINO"}
 KOKORO_CJK_LANGUAGES = frozenset({"ja", "zh-cn", "zh-tw"})
 
 # Split clause punctuation while keeping numeric punctuation (3.14, 1,000, 10:30) and common abbreviations intact.
@@ -806,6 +807,11 @@ class VoiceEngine:
 
       self.stt = WhisperGPU(models_dir / "stt" / stt_backend, stt_base)
       self.models["stt"] = [Path(file).relative_to(models_dir).as_posix() for file in self.stt.files]
+    elif stt_backend in NPU_BACKENDS:
+      import voice_npu
+
+      self.stt = getattr(voice_npu, NPU_BACKENDS[stt_backend])(models_dir / "stt" / stt_backend, stt_base)
+      self.models["stt"] = [Path(file).relative_to(models_dir).as_posix() for file in self.stt.files]
     elif stt_backend in ("whisper-small-da", "whisper-cpu"):
       from voice_cpu import WhisperCPU
 
@@ -1042,6 +1048,8 @@ def make_handler(engine: VoiceEngine, api_key: str):
           return self._send_json(200, {"prob": 0.0, "speech": False, "pending": False})
         samples = pcm_s16_to_float32(raw)
         prob, pending = engine.vad.score(samples, session_id=session_id, reset=reset)
+        if prob >= 0.5 and hasattr(engine.stt, "wake"):
+          engine.stt.wake()
         return self._send_json(200, {"prob": round(prob, 4), "speech": prob >= 0.5, "pending": pending})
 
       if path == "/v1/audio/turn":
@@ -1116,7 +1124,7 @@ def main() -> int:
   parser.add_argument("--api-key-file", default="")
   parser.add_argument("--threads", type=int, default=0, help="CPU threads (0 = auto)")
   parser.add_argument("--tts-device", choices=("cpu", "cuda"), default="cpu", help="Kokoro execution device")
-  parser.add_argument("--stt", choices=("parakeet", "edda", "whisper-small-da", "whisper-cpu", "whisper-gpu"), default="parakeet")
+  parser.add_argument("--stt", choices=("parakeet", "edda", "whisper-small-da", "whisper-cpu", "whisper-gpu", *NPU_BACKENDS), default="parakeet")
   parser.add_argument("--stt-language", default="")
   parser.add_argument("--tts", choices=("kokoro", "kokoro-cjk", "piper", "piper-native", "supertonic", "none"), default="kokoro")
   parser.add_argument("--tts-language", default="en")
@@ -1135,8 +1143,8 @@ def main() -> int:
     tts_language = language_code(args.tts_language)
   except ValueError as error:
     parser.error(str(error))
-  if args.stt in ("whisper-cpu", "whisper-gpu") and not stt_language:
-    parser.error("provide a valid --stt-language for Whisper")
+  if args.stt in ("whisper-cpu", "whisper-gpu", "hexengine") and not stt_language:
+    parser.error(f"provide a valid --stt-language for {args.stt}")
 
   api_key = read_key(args)
   if not api_key:
@@ -1145,6 +1153,8 @@ def main() -> int:
 
   available_threads = detect_threads()
   threads = min(args.threads, available_threads) if args.threads > 0 else available_threads
+  # Until the server runs, a stop has to end the load: as PID 1, nothing else would.
+  signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
   engine = VoiceEngine(Path(args.models), threads=threads, alias=args.alias,
                        tts_backend=args.tts, tts_language=tts_language,
                        stt_backend=args.stt, stt_language=stt_language,

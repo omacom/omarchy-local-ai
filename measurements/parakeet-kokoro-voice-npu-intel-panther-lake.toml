@@ -1,0 +1,46 @@
+recipe = "parakeet-kokoro-voice-npu-intel"
+measured_at = "2026-12-27"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-intel@sha256:d6078b384404dbfd89cd088208eaa93e6caa2b601259b2831f506f9e769e8d07"
+load_seconds = 4.0
+fileset = "baa9e25f8b4b97a5"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. round-trip error on each rendered reply through the same recognizer"
+
+[machine]
+platform = "x86"
+gpu = "npu-intel"
+ram_class = 32
+system = "Dell Inc. XPS 16 DA16260"
+kernel = "7.3.6-17-omarchy"
+cpu = "Intel(R) Core(TM) Ultra X7 358H"
+
+[memory]
+observed_at_load_gib = 1.8
+min_available_during_bench_gib = 24.8
+total_gib = 30.9
+peak_gpu_gib = 0.0
+
+[voice]
+language = "en"
+speech_available = true
+samples = 120
+first_audio_p50_ms = 379.0
+first_audio_p90_ms = 440.0
+tts_rtf = 0.1666
+roundtrip_metric = "wer"
+roundtrip_error = 0.054167
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "FluidInference/parakeet-tdt-0.6b-v3-ov"
+revision = "b299728668074299b2d19208d30d28460ad81adb"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"

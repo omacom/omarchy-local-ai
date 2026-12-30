@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold@sha256:1e05049d7e9ac92eab4f191862a875a8d740d78ee17365c9e9add1de09b6692b"
+publisher = "Omacom (built and published by .github/workflows/images.yml from images/tensorfold as tensorfold:1.4.5-242: TensorFold's signed upstream release with no patches)"
+reviewer = "Omarchy (Hermes Agent) for David Heinemeier Hansson"
+date = "2026-12-18"
+version = "TensorFold 1.4.5 (c922e139), linux-aarch64 release archive"
+source = "open"
+license_url = "https://raw.githubusercontent.com/ashhart/TensorFold/c922e1398255155c76f7ea2505e6ff5b188db2cb/LICENSE"
+license_sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+checked = [
+  "license: /opt/tensorfold/LICENSE matches Apache-2.0 at c922e139. LICENSES includes the model notices and third-party texts for the bundled kernels, xgrammar, dlpack, Pillow, PyTorch, avx_mathfun, libjpeg-turbo and libwebp, and the NVIDIA CUDA EULA for the redistributed cuBLASLt library.",
+  "build: images.yml run 50375634035 published the arm64 image from d9c0a011. Both pinned Linux archive hashes match the upstream checksums. Verified both Ed25519 signatures with the release key in packaging/runtime-trust.json, unchanged from 1.4.2. The Containerfile checks the archive hash and SHA256SUMS; it does not verify signatures itself.",
+  "behavior: keep --spill-gib 0 even with the new tmpfs guard. HOME is /tmp, backed by unified memory. The image retains the 9 GiB memory reserve and 3072-row Flash Next chunk size. Update checks remain disabled. The server receives its API key via TENSORFOLD_API_KEY.",
+  "acceptance: pulled the published image on a 128 GB DGX Spark (GB10, driver 620.85.02). Flash Next ran with a read-only root, no effective capabilities, no-new-privileges and an internal Podman network. The models endpoint returned 401 without a key and 200 with it.",
+  "acceptance: started both Flash Next and the retired 27B with omarchy-local-ai use. Each answered a chat request, completed tools/bench at 262144 context and stopped cleanly with omarchy-local-ai stop. The GB10 measurements record this digest; N1x was not retested.",
+]

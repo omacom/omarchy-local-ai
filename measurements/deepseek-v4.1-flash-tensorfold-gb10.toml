@@ -1,0 +1,53 @@
+recipe = "deepseek-v4.1-flash-tensorfold"
+measured_at = "2026-12-24"
+image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-dsv41-1x@sha256:ec224091e40fe9ae023486f44e70d4e9382e5bbd68fdbebf09d4db9052401d1b"
+ctx = 262144
+load_seconds = 210.0
+fileset = "1fa0efaaa3d2144a"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 113.1
+min_available_during_bench_gib = 3.6
+total_gib = 121.9
+
+[short]
+prompt_tokens = 32
+completion_tokens = 65
+ttft_s = 0.25
+prefill_tok_s = 129.4
+decode_tok_s = 83.7
+total_s = 1.01
+
+[long]
+prompt_tokens = 32823
+completion_tokens = 512
+ttft_s = 18.86
+prefill_tok_s = 1740.6
+decode_tok_s = 55.9
+total_s = 28.0
+
+[edit]
+prompt_tokens = 2247
+completion_tokens = 512
+ttft_s = 1.7
+prefill_tok_s = 1324.6
+decode_tok_s = 175.7
+total_s = 4.61
+
+[[artifacts]]
+repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark"
+revision = "79cfc0c795b7a4035e0ea4f74bc79d8fd47cb7a0"
+
+[[artifacts]]
+repo = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"
