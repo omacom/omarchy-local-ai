@@ -2779,14 +2779,11 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
   counted = 0
   restart_cost = credit
 
-  def require_restart_space(*, can_fallback=False):
+  def require_restart_space():
     nonlocal restart_cost
     if reserve_restart and not reserve_restart(restart_cost):
-      if can_fallback:
-        return False
       raise LocalError(f"Could not resume {record['path']}. Free space for a full download and try again")
     restart_cost = 0
-    return True
 
   def reset_part():
     nonlocal counted
@@ -2828,7 +2825,7 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
         with _SAFE_OPENER.open(urllib.request.Request(url, headers=headers), timeout=120) as response:
           if offset:
             valid_range = response.status == 206 and _valid_content_range(response.headers.get("Content-Range"), offset, record["size"])
-            if reserve_restart and not is_last and not valid_range and response.status != 200:
+            if reserve_restart and not is_last and not valid_range:
               break
             if response.status == 206:
               if not valid_range:
@@ -2836,8 +2833,7 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
                 raise OSError(f"Invalid Content-Range {response.headers.get('Content-Range')!r} for offset {offset}")
               mode = "ab"
             elif response.status == 200:
-              if not require_restart_space(can_fallback=not is_last):
-                break
+              require_restart_space()
               if counted:
                 progress.resumed(-counted)
                 counted = 0
