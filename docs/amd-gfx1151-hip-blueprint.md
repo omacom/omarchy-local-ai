@@ -68,7 +68,7 @@ PR 2 must enforce the [local model engine contract](engine.md) when it activates
 | **Capabilities & privilege** | `DropCapability=all` (`CapEff: 0`), `NoNewPrivileges=true` |
 | **Device allowlist** | `devices = ["render", "kfd"]`, `group_add = "keep-groups"`, `tmpfs = "/tmp"` |
 | **Authentication** | Host-generated mode-0600 Podman secret injected as `TENSORFOLD_API_KEY` (never on cmdline, never in unit files). Post-start verification asserts 401 without key / wrong key and 200 with key on `/v1/models` advertising the recipe ID |
-| **Reserved flags & env** | Runtime reserves `--host`, `--port`, `--spill-gib`, `--prompt-cache-disk`, `--workspace`, `--workspace-state`, `--api-key`, `--api-key-file`, `--allowed-host`, `--allowed-origin`, `--learn*`, `--recall*`, `--record`, `--dashboard`, `--metrics-open`, `--speed-up`, `--vision-urls`, `--tp`, `--rank`, `--master`, `TENSORFOLD_API_KEY`, `TENSORFOLD_NO_UPDATE_CHECK`, `TENSORFOLD_MEMORY_RESERVE_GIB`, `TENSORFOLD_HIP_MEMORY_LIMIT_GB`, `TENSORFOLD_HIP`, `HF_HUB_OFFLINE`, `HF_TOKEN` |
+| **Reserved flags & env** | Runtime reserves `--host`, `--port`, `--spill-gib`, `--prompt-cache-disk`, `--workspace`, `--workspace-state`, `--api-key`, `--api-key-file`, `--allowed-host`, `--allowed-origin`, `--learn`, `--learn-conversations`, `--learn-daily-gib`, `--learn-dir`, `--learn-gib`, `--learn-min-free-gib`, `--learn-reclaim-others`, `--recall`, `--recall-dir`, `--recall-gib`, `--recall-read-only`, `--record`, `--dashboard`, `--metrics-open`, `--speed-up`, `--vision-urls`, `--tp`, `--rank`, `--master`, `TENSORFOLD_API_KEY`, `TENSORFOLD_NO_UPDATE_CHECK`, `TENSORFOLD_MEMORY_RESERVE_GIB`, `TENSORFOLD_HIP_MEMORY_LIMIT_GB`, `TENSORFOLD_HIP`, `HF_HUB_OFFLINE`, `HF_TOKEN` |
 
 ---
 
@@ -107,9 +107,10 @@ After PR 1 merges and `.github/workflows/images.yml` publishes `ghcr.io/omacom/o
   - Pin `image = "ghcr.io/omacom/omarchy-local-ai/tensorfold-hip@sha256:<DIGEST>"`, `tier = "third-party"`, `arch = "x86_64"`, `port = 8888`, `gpus = ["amd-strix-halo"]`.
   - Lock `command = ["tensorfold-native", "serve", "--host", "0.0.0.0", "--port", "8888", "--no-update-check"]` (do **not** pass `--spill-gib 0`, which `tensorfold-native 1.5.0` rejects with exit code 2).
   - Set `run = { devices = ["render", "kfd"], group_add = "keep-groups", tmpfs = "/tmp" }` (omit `memlock = "unlimited"` so standard rootless user sessions with finite hard `RLIMIT_MEMLOCK` start cleanly).
-  - Reserve the flags and environment variables listed in Section 3 (`--spill-gib`, `--prompt-cache-disk`, `--workspace`, `--workspace-state`, auth/network/learning/TP flags, and `TENSORFOLD_*` / `HF_*` overrides), and map `inputs` (`model` positional, `draft = "--drafter"`, `ctx = "--context"`, `alias = "--name"`, `key = { env = "TENSORFOLD_API_KEY" }`, sampling flags).
+  - Link the matching review with `review = "reviews/tensorfold-hip-<DIGEST12>.toml"` and set `health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8888/health"] }`.
+  - List each flag and environment variable from Section 3 separately in `reserved`. The engine matches names exactly. Map `inputs` (`model` positional, `draft = "--drafter"`, `ctx = "--context"`, `alias = "--name"`, `key = { env = "TENSORFOLD_API_KEY" }`, sampling flags).
 - **`reviews/tensorfold-hip-<DIGEST12>.toml`**:
-  - Record the exact published GHCR digest, workflow run ID, Arch `rocm-core` version from `/opt/tensorfold/BUILD-INFO`, TensorFold `v1.5.0` (`63932098`) license SHA-256 (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), acceptance checks, and `tools/bench` evidence.
+  - Record the exact published GHCR digest, workflow run ID, Arch `rocm-core` package version from `/opt/tensorfold/LICENSES/arch/PACKAGES.txt`, TensorFold `v1.5.0` (`63932098`) license SHA-256 (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), acceptance checks, and `tools/bench` evidence.
 
 ### Target recipes
 
