@@ -11,6 +11,7 @@
   "llamacpp": {"runners": ["amd64"], "check": "llama-server --version"},
   "llamacpp-cuda": {"runners": ["arm64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "llamacpp-cuda-x86": {"runners": ["amd64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
+  "llamacpp-hip": {"runners": ["amd64"], "check": "llama-server --version && test -s /usr/bin/llama-server && test -s /usr/bin/libggml-hip.so && test -s /usr/bin/libggml-cpu.so && test -s /usr/bin/curl && ldd /usr/bin/llama-server >/dev/null && ldd /usr/bin/libggml-hip.so >/dev/null && ldd /usr/bin/libggml-cpu.so >/dev/null && ldd /usr/bin/curl >/dev/null && ! { ldd /usr/bin/llama-server; ldd /usr/bin/libggml-hip.so; ldd /usr/bin/libggml-cpu.so; ldd /usr/bin/curl; } | grep 'not found' && ls /opt/rocm/lib/rocblas/library/*gfx1151* >/dev/null"},
   "llamacpp-hy4": {"runners": ["arm64"], "check": "command -v llama-server"},
   "llamacpp-inkling2": {"runners": ["amd64"], "check": "llama-server --version"},
   "sdcpp": {"runners": ["amd64"], "check": "command -v sd-server && ffmpeg -version"},
