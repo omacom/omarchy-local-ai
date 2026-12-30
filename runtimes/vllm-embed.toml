@@ -1,0 +1,19 @@
+# NVIDIA's published vLLM image, arm64 digest of tag 25.12-py3, used only as an
+# embedding server. One process, one task: --task embed. It does not chat.
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+tier = "third-party"
+review = "reviews/vllm-embed-4ed781e3fe83.toml"
+api = "embed"
+port = 8000
+command = ["vllm", "serve", "--host", "0.0.0.0", "--port", "8000", "--runner", "pooling"]
+health = { probe = ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", shm_size_gib = 1 }
+gpus = ["nvidia-gb10"]
+arch = "aarch64"
+reserved = ["--host", "--port", "--api-key", "--runner"]
+
+[inputs]
+model = { positional = true }
+ctx = { arg = "--max-model-len" }
+alias = { arg = "--served-model-name" }
+key = { env = "VLLM_API_KEY" }

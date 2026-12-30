@@ -1,0 +1,39 @@
+name = "Qwen3 Embedding 8B NVFP4"
+runtime = "vllm-embed"
+vendor = "qwen"
+architecture = "dense"
+kind = "embed"
+experimental = true
+download_gib = 6
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen3-embedding-8b-nvfp4-vllm-gb10.toml"
+# NVFP4 quantization of Qwen/Qwen3-Embedding-8B in compressed-tensors
+# format, 6.4 GiB of shards, about half the 15.2 GiB BF16. Its
+# config.json is one the pinned vLLM 25.12 image loads as-is; the more
+# popular compressed-tensors forks of the same quantization carry
+# scale_dtype/zp_dtype keys that vLLM 0.11.1's VllmConfig rejects as
+# extra inputs, so they do not start without a local config patch.
+
+[[artifacts]]
+repo = "ardge-hf/Qwen3-Embedding-8B-NVFP4"
+revision = "22d25f5a6a45eaaf23cc9fbcf4368f10dfc2ec68"
+license = "other (base model Qwen/Qwen3-Embedding-8B is Apache-2.0; this quantized repo declares no license of its own)"
+files = ["*.safetensors", "model.safetensors.index.json", "config.json",
+  "chat_template.jinja", "generation_config.json", "added_tokens.json",
+  "merges.txt", "recipe.yaml", "special_tokens_map.json", "tokenizer.json",
+  "tokenizer_config.json", "vocab.json"]
+dest = "target"
+model = "."
+
+# Measured on gx10-25ed: the engine claims 0.30 of the unified card
+# (36.6 GiB); 27.04 GiB of it is KV cache beside the 6.4 GiB of shards.
+[[variant]]
+ctx = 8192
+peak_ram_gib = 14
+peak_gpu_gib = 36.6
+
+[server]
+# Do not take the default 90 percent of the Spark. The shards are 6.4 GiB.
+args = ["--gpu-memory-utilization", "0.30"]

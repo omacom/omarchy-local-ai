@@ -116,7 +116,7 @@ STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora",
 ROLES = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora")
 # What a recipe serves: text (chat completions, for the agents), images, video, music, voice or upscale.
 # Agents, overlays and the default model only ever see text models.
-KINDS = ("text", "image", "video", "music", "voice", "upscale")
+KINDS = ("text", "image", "video", "music", "voice", "upscale", "embed")
 # Where best.toml lists each kind's recommendations, in order of preference: the agents' text
 # models, and the models that make pictures, clips, music, speech and upscales beside them.
 BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice", "upscale": "upscalers"}
@@ -176,7 +176,7 @@ VOICE_FLEURS_REVISION = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
 # How the engine checks a server it just started answers only with the key: an OpenAI-compatible
 # /v1/models that lists the recipe id, stable-diffusion.cpp's model status reporting ready, or
 # acestep.cpp's / sa3-server's / voice-server's / upscale-server's list of the models it found.
-APIS = ("openai", "sdcpp", "acestep", "sa3", "voice", "voice-recognition", "upscale")
+APIS = ("openai", "sdcpp", "acestep", "sa3", "voice", "voice-recognition", "upscale", "embed")
 GFX_FAMILIES = {"gfx1151": "amd-strix-halo", "gfx1150": "amd-strix-point"}
 # Linux UAPI constants from <drm/amdgpu_drm.h> for DRM_IOCTL_AMDGPU_INFO / AMDGPU_INFO_DEV_INFO.
 # DRM_IOCTL_AMDGPU_INFO = _IOW('d', 0x45, struct drm_amdgpu_info [32 bytes]) per asm-generic/ioctl.h
@@ -1460,8 +1460,8 @@ def validate_prepare(where, runtime):
   prepare, errors = runtime["prepare"], []
   if runtime.get("pair") is not None:
     errors.append(f"{where}.prepare: a paired runtime names its own in pair.prepare")
-  if not isinstance(prepare, dict) or set(prepare) != {"command", "gib"}:
-    return errors + [f"{where}.prepare: must be {{ command = [...], gib = <disk it fills> }}"]
+  if not isinstance(prepare, dict) or set(prepare) - {"command", "gib", "model"} or not {"command", "gib"} <= set(prepare):
+    return errors + [f"{where}.prepare: must be {{ command = [...], gib = <disk it fills> }}, optionally with a served model under /prepared/"]
   command, size = prepare["command"], prepare["gib"]
   if not isinstance(command, list) or not command:
     errors.append(f"{where}.prepare.command: must be a non-empty list")
@@ -1470,6 +1470,9 @@ def validate_prepare(where, runtime):
       _safe_string(part, f"{where}.prepare.command[{index}]", errors)
   if not isinstance(size, (int, float)) or isinstance(size, bool) or size <= 0:
     errors.append(f"{where}.prepare.gib: must be a positive number of GiB")
+  model = prepare.get("model")
+  if model is not None and not (isinstance(model, str) and model.startswith("/prepared/") and _safe_relpath(model[len("/prepared/"):], f"{where}.prepare.model", [])):
+    errors.append(f"{where}.prepare.model: must name a path under /prepared")
   return errors
 
 
@@ -3140,9 +3143,10 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   """Returns (entrypoint, argv, env) with the key as KEY_PLACEHOLDER when it's an argument."""
   inputs = runtime["inputs"]
   values = {
-    # A paired runtime may serve a folder its prepare step made (the checkpoint linked, beside
-    # files the release lacks) instead of the file set itself.
-    "model": runtime.get("pair", {}).get("model") or f"/models/{roles['model']}",
+    # A runtime may serve a folder its prepare step made (the checkpoint linked, beside
+    # files the release lacks, or normalized for this image) instead of the file set itself.
+    "model": runtime.get("pair", {}).get("model") or runtime.get("prepare", {}).get("model")
+      or f"/models/{roles['model']}",
     "draft": f"/models/{roles['draft']}" if roles.get("draft") else None,
     "text_encoder": f"/models/{roles['text_encoder']}" if roles.get("text_encoder") else None,
     "vae": f"/models/{roles['vae']}" if roles.get("vae") else None,
@@ -3908,6 +3912,27 @@ def post_start_checks(rid, key, runtime=None):
     ids = []
   if rid not in ids:
     raise LocalError(f"Port {port_for(rid)} is serving {', '.join(map(str, ids)) or 'an unknown model'}, not {rid}")
+  if api == "embed":
+    payload = json.dumps({"model": rid, "input": "ping"}).encode()
+    request = urllib.request.Request(
+      f"{endpoint(rid)}/embeddings",
+      data=payload,
+      headers={"User-Agent": "omarchy-agent-local", "Content-Type": "application/json"},
+    )
+    request.add_unredirected_header("Authorization", f"Bearer {key}")
+    try:
+      with urllib.request.urlopen(request, timeout=60) as response:
+        raw = response.read(HTTP_MAX_BYTES)
+    except urllib.error.HTTPError as error:
+      raise LocalError(f"Port {port_for(rid)} embeddings answered {error.code}")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+      raise LocalError(f"Port {port_for(rid)} embeddings failed: {error}")
+    try:
+      vector = json.loads(raw)["data"][0]["embedding"]
+    except (ValueError, KeyError, IndexError, TypeError):
+      vector = None
+    if not isinstance(vector, list) or len(vector) < 8 or not all(isinstance(x, (int, float)) for x in vector[:8]):
+      raise LocalError(f"Port {port_for(rid)} did not return an embedding")
 
 
 def warmup_vocabulary(rid, fileset):

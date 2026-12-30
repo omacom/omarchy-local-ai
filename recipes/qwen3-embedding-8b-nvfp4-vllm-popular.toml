@@ -1,0 +1,41 @@
+name = "Qwen3 Embedding 8B NVFP4 (popular)"
+runtime = "vllm-embed-nvfp4"
+vendor = "qwen"
+architecture = "dense"
+kind = "embed"
+experimental = true
+download_gib = 5
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen3-embedding-8b-nvfp4-vllm-popular-gb10.toml"
+# The most-downloaded NVFP4 quantization of Qwen/Qwen3-Embedding-8B
+# (alexliap, llmcompressor NVFP4, compressed-tensors), 4.9 GiB of shards,
+# about a third of the 15.2 GiB BF16. Its published config.json carries
+# quantization_config keys (scale_dtype, zp_dtype) that the pinned vLLM
+# 0.11.1 rejects as extra inputs, so it does not start from the release
+# as-is. This recipe serves it through the vllm-embed-nvfp4 runtime, whose
+# prepare step strips those two redundant keys into /prepared before the
+# first start; the weights are untouched. Use the
+# qwen3-embedding-8b-nvfp4-vllm recipe (ardge-hf) for a version that needs
+# no config normalization.
+
+[[artifacts]]
+repo = "alexliap/Qwen3-Embedding-8B-NVFP4"
+revision = "3fe75d301f8b336668ab3d7fc8af39b4500e3f81"
+license = "apache-2.0"
+files = ["*.safetensors", "model.safetensors.index.json", "*.json",
+  "chat_template.jinja", "merges.txt", "recipe.yaml"]
+dest = "target"
+model = "."
+
+# Measured on gx10-25ed through the patched config: the engine claims 0.30 of
+# the unified card (36.6 GiB).
+[[variant]]
+ctx = 8192
+peak_ram_gib = 14
+peak_gpu_gib = 36.6
+
+[server]
+# Do not take the default 90 percent of the Spark. The shards are 4.9 GiB.
+args = ["--gpu-memory-utilization", "0.30"]

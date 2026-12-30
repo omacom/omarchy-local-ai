@@ -1,0 +1,33 @@
+name = "Qwen3 Embedding 4B"
+runtime = "vllm-embed"
+vendor = "qwen"
+architecture = "dense"
+kind = "embed"
+experimental = true
+download_gib = 8
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen3-embedding-4b-vllm-gb10.toml"
+# Official weights for the model Narthex serves as qwen3-embedding:4b through
+# Ollama. This recipe serves those weights with vLLM, not llama.cpp. 2560 dimensions.
+
+[[artifacts]]
+repo = "Qwen/Qwen3-Embedding-4B"
+revision = "5cf2132abc99cad020ac570b19d031efec650f2b"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "merges.txt", "vocab.json"]
+dest = "target"
+model = "."
+
+# Measured on gx10-25ed: the engine claims the utilization fraction of the
+# unified card (0.25 = 30.5 GiB) and holds ~11 GiB of it in page cache while
+# loading the 7.5 GiB BF16 weights.
+[[variant]]
+ctx = 8192
+peak_ram_gib = 12
+peak_gpu_gib = 30.5
+
+[server]
+# Do not take the default 90 percent of the Spark. The weights are 7.5 GiB.
+args = ["--gpu-memory-utilization", "0.25"]

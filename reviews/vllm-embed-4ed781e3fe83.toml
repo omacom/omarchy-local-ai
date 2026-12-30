@@ -1,0 +1,13 @@
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+publisher = "NVIDIA (nvcr.io/nvidia/vllm:25.12-py3, arm64 manifest entry)"
+reviewer = "Jarvis for Steve, pending a maintainer review"
+date = "2026-12-29"
+version = "vLLM image tag 25.12-py3, arm64 digest only"
+source = "https://catalog.ngc.nvidia.com/orgs/nvidia/containers/vllm"
+license_url = "https://raw.githubusercontent.com/vllm-project/vllm/main/LICENSE"
+license_sha256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+checked = [
+  "identity: podman manifest inspect of nvcr.io/nvidia/vllm:25.12-py3 on 2026-12-29 listed two platforms; the arm64 entry is this digest. The amd64 entry was not used.",
+  "license: vLLM itself is Apache-2.0 and that LICENSE file hashes as above. The container also carries NVIDIA's redistributable CUDA stack under NVIDIA's container terms. This is not a claim that the image was rebuilt from a pinned source commit.",
+  "scope: the runtime passes --runner pooling and does not serve chat. A Spark test has to show /v1/models names the recipe and POST /v1/embeddings returns a vector of the checkpoint's width.",
+]
