@@ -6,6 +6,7 @@ architecture = "moe"
 input = ["text", "image"]
 # Its chat template refuses any other effort (pi's default is medium) with a 400.
 reasoning_efforts = ["low", "high", "xhigh"]
+experimental = true
 
 [[hardware]]
 gpu = "nvidia-rtx-a4000"
@@ -31,9 +32,9 @@ model = "Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 
 # Measured on an RTX A4000 16 GB driving the desktop: loaded in 3 s, 12.3 GiB of GPU memory at
 # peak during tools/bench at 64K context, 11.3 GiB of system RAM in use. The recipe puts 16
-# expert layers on the CPU so the main weights, vision tower on CPU, KV cache and MTP draft
-# context fit beside the desktop; fully GPU-resident, the 861 MiB vision projector ran out of
-# memory on a 16 GB card.
+# expert layers on the CPU so the remaining weights, the 861 MiB BF16 vision projector on GPU,
+# KV cache and MTP draft context fit beside the desktop; with all 41 expert layers on GPU,
+# loading the vision projector ran out of memory on a 16 GB card.
 [[variant]]
 ctx = 65536
 peak_ram_gib = 16
@@ -46,11 +47,12 @@ top_p = 0.95
 top_k = 20
 
 # CPU expert offload for 16 GB cards, with Flash Attention, q8_0 KV cache, lazily read n-gram
-# (Engram) table, the BF16 vision projector on the CPU and the model's own MTP head plus
-# ngram-mod speculative decoding.
+# (Engram) table, the BF16 vision projector on GPU (--mmproj-offload) and the model's own MTP
+# head plus ngram-mod speculative decoding.
 [server]
 args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
         "--batch-size", "512", "--ubatch-size", "512", "--fit", "off", "--cache-ram", "0",
         "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
-        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-BF16.gguf", "--n-cpu-moe", "16", "--no-op-offload",
+        "--mmproj", "/models/mmproj-Qwen4-35B-A3B-BF16.gguf", "--mmproj-offload",
+        "--n-cpu-moe", "16", "--no-op-offload",
         "--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2", "--spec-draft-n-ubatch", "64"]
