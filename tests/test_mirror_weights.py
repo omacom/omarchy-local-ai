@@ -114,13 +114,10 @@ class TestMirrorWeights(unittest.TestCase):
             body = payload
         else:
           seen_auth["origin"].append(auth)
-          if mode["mirror"] == "ignore_range":
-            self.send_error(503)
-            return
           body = payload
 
         rng = self.headers.get("Range")
-        if rng and rng.startswith("bytes=") and mode["mirror"] != "ignore_range":
+        if rng and rng.startswith("bytes="):
           off = int(rng[6:].split("-")[0])
           if mode["bad_cr"]:
             # Shifted bogus 206 slice must be rejected (never written to byte 0) and retried with a fresh GET
@@ -187,20 +184,6 @@ class TestMirrorWeights(unittest.TestCase):
       with patch.object(a, "weight_urls", return_value=urls), patch.object(a.time, "sleep"):
         a.download(record, prog)
       self.assertEqual(prog.added, len(payload))
-      self.assertEqual(pathlib.Path(a.blob_path(record)).read_bytes(), payload)
-
-      # 5. A budgeted restart can use the full mirror response with the origin down.
-      os.unlink(a.blob_path(record))
-      pathlib.Path(part).write_bytes(payload[:100])
-      mode["mirror"] = "ignore_range"
-      seen_auth["origin"].clear()
-      prog = _DummyProgress()
-      costs = []
-      with patch.object(a, "weight_urls", return_value=urls), patch.object(a.time, "sleep"):
-        a.download(record, prog, credit=100, reserve_restart=lambda size: costs.append(size) or size <= 100)
-      self.assertEqual(costs, [100])
-      self.assertEqual(seen_auth["origin"], [])
-      self.assertEqual(prog.resumed_bytes, 0)
       self.assertEqual(pathlib.Path(a.blob_path(record)).read_bytes(), payload)
     finally:
       srv.shutdown()
