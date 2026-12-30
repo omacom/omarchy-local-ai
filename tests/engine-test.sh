@@ -2670,7 +2670,7 @@ for shared_rid, ctx in (("inkling-2-mini-llamacpp", 262144), ("muse-glimmer-1.5-
 
 # A failed first setup keeps its row with the reason, and remove dismisses it.
 a.clear_installing(rid)
-with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=([], {"model": "model.gguf"})), patch.object(a, "ensure_image"), patch.object(a, "materialize", side_effect=a.LocalError("Need 90 GiB free for downloads")), patch.object(a, "write_status"):
+with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=([], {"model": "model.gguf"})), patch.object(a, "materialize", side_effect=a.LocalError("Need 90 GiB free for downloads")), patch.object(a, "write_status"):
   raises("a failed setup reports its reason", lambda: a.cmd_use([rid]), "Need 90 GiB")
 failed = a.load_installing(rid)
 check("a failed setup stays listed with its reason", failed is not None and failed["phase"] == "failed" and failed["error"].startswith("Need 90 GiB"), json.dumps(failed))
@@ -2971,8 +2971,10 @@ for free_vram, held, present, sets_up in ((13.6, 0, None, False), (15.2, 0, None
 missing_file = [{"repo": "org/m", "revision": "a" * 40, "path": "model.gguf", "dest": "model.gguf", "size": 1024, "sha256": "c" * 64, "license": "mit"}]
 admitted = threading.Event()
 image_done = threading.Event()
-def pull_before_weights(*args, **kwargs):
+def pull_before_weights(image, progress, **kwargs):
   admitted.wait(0.2)
+  progress.pulled(512, 512, extract_done=256, extract_total=256)
+  check("finishing the image still leaves the weights to download", progress.snapshot()[:2] == (768, 768 + 1024))
   image_done.set()
 def available(path):
   admitted.set()
@@ -2996,20 +2998,21 @@ for fails in (True, False):
 # Setting up a model whose runtime prepares files asks for their room before the download, less what an earlier try wrote.
 prep_rt_id = cat.recipes[rid]["runtime"]
 prep_recipe_rt = dict(cat.runtimes[prep_rt_id], prepare={"command": ["/opt/prepare"], "gib": 3})
-for layers, how in (({"aaaaaaaaaaaa": 512}, "after a planned image pull"), (None, "after an unplanned image pull")):
+for layers, how in (({"aaaaaaaaaaaa": 512}, "after a planned image pull"), ({}, "after an unplanned image pull")):
   for wrote in (0, 1024):
     prep_part = Path(a.rank_dir(rid, a.fileset_id(missing_file), 0, runtime=prep_recipe_rt))
     if wrote:
       prep_part.mkdir(parents=True, exist_ok=True)
       (prep_part / "table").write_bytes(b"x" * wrote)
-    with patch.dict(cat.runtimes, {prep_rt_id: prep_recipe_rt}), patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value=layers), patch.object(a, "ensure_image"), patch.object(a, "write_status"), patch.object(a, "materialize", side_effect=a.LocalError("stop here")) as asked:
-      raises(f"setup reaches the download {how}, {wrote} bytes prepared", lambda: a.cmd_use([rid]), "stop here")
+    with patch.dict(cat.runtimes, {prep_rt_id: prep_recipe_rt}), patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value=layers), patch.object(a, "ensure_image") as pulled, patch.object(a, "write_status"), patch.object(a, "materialize", wraps=a.materialize) as asked, patch.object(a.shutil, "disk_usage", return_value=SimpleNamespace(free=5 * 2**30 + 1024 - wrote - 1)), patch.object(a, "download", side_effect=a.LocalError("unexpected download")):
+      raises(f"setup checks free space {how}, {wrote} bytes prepared", lambda: a.cmd_use([rid]), "to prepare them")
+    check(f"setup passed the layer plan {how}", pulled.call_args.kwargs["expected_layers"] == layers)
     check(f"the download {how} leaves room to prepare, {wrote} bytes prepared", asked.call_args.kwargs.get("after") == 3 * 2**30 - wrote, repr(asked.call_args))
     a.clear_installing(rid)
   shutil.rmtree(prep_part)
 
 # An image failure stops setup before any weights are downloaded.
-with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value={"aaaaaaaaaaaa": 512}), patch.object(a, "materialize") as weights, patch.object(a, "ensure_image", side_effect=a.LocalError("GHCR exploded")), patch.object(a, "write_status"):
+with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value={"aaaaaaaaaaaa": 512}), patch.object(a, "download") as weights, patch.object(a, "ensure_image", side_effect=a.LocalError("GHCR exploded")), patch.object(a, "write_status"):
   raises("setup surfaces image pull errors", lambda: a.cmd_use([rid]), "GHCR exploded")
   check("a failed image pull prevents weight downloads", not weights.called)
 a.clear_installing(rid)
