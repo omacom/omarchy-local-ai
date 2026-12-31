@@ -3012,7 +3012,11 @@ for layers, how in (({"aaaaaaaaaaaa": 512}, "after a planned image pull"), ({}, 
   shutil.rmtree(prep_part)
 
 # An image failure stops setup before any weights are downloaded.
-with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value={"aaaaaaaaaaaa": 512}), patch.object(a, "download") as weights, patch.object(a, "ensure_image", side_effect=a.LocalError("GHCR exploded")), patch.object(a, "write_status"):
+with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine_profile", return_value=profile), patch.object(a, "compatibility", return_value=(variant, "")), patch.object(a, "load_model", return_value=None), patch.object(a, "preflight"), patch.object(a, "build_artifacts", return_value=(missing_file, {"model": "model.gguf"})), patch.object(a, "expected_image_layers", return_value={"aaaaaaaaaaaa": 512}), patch.object(a.shutil, "disk_usage") as disk, patch.object(a, "download") as weights, patch.object(a, "ensure_image", side_effect=a.LocalError("GHCR exploded")), patch.object(a, "write_status"):
+  disk.return_value.free = 2 * 2**30 + missing_file[0]["size"] - 1
+  raises("setup refuses an undersized disk before pulling the image", lambda: a.cmd_use([rid]), "for downloads")
+  a.clear_installing(rid)
+  disk.return_value.free += 1
   raises("setup surfaces image pull errors", lambda: a.cmd_use([rid]), "GHCR exploded")
   check("a failed image pull prevents weight downloads", not weights.called)
 a.clear_installing(rid)
