@@ -1,0 +1,50 @@
+name = "Finnish Whisper Turbo + Piper Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda"
+voice_languages = ["fi"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "fi", "--tts", "piper-native", "--tts-language", "fi"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/whisper-turbo-fi-cuda-voice-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/whisper-turbo-fi-cuda-voice-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+license = "mit"
+files = ["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "added_tokens.json", "normalizer.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Harri recordings and the Flemish rdh base CC0. MODEL_CARD accompanies the voice.
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"
+license = "mit"
+files = ["fi/fi_FI/harri/medium/fi_FI-harri-medium.onnx", "fi/fi_FI/harri/medium/fi_FI-harri-medium.onnx.json", "fi/fi_FI/harri/medium/MODEL_CARD"]
+dest = "voice/tts/piper-native"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

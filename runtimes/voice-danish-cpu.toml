@@ -1,0 +1,16 @@
+# Native CPU image for Whisper Small INT8 and Supertonic.
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:8021e85d1b4f1c0069473db91ae240cdcd461ed4c0e77e9cf202b18cbd9ed48e"
+tier = "third-party"
+review = "reviews/voice-danish-cpu-8021e85d1b4f.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+run = { tmpfs = "/tmp" }
+gpus = ["cpu"]
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

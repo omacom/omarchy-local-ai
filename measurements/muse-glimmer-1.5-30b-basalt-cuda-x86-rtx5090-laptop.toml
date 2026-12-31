@@ -1,0 +1,51 @@
+recipe = "muse-glimmer-1.5-30b-basalt-cuda-x86"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda-x86@sha256:42724ef12b1e75a116dc0d9717c1dfd07c76d51bc2e2ac44748001a62fc27548"
+ctx = 262144
+load_seconds = 9.0
+fileset = "b4dc5bb2895647c2"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090-laptop"
+ram_class = 128
+vram_class = 24
+system = "Razer Blade 18 - RZ09-0582"
+kernel = "7.3.6-13-omarchy"
+cpu = "Intel(R) Core(TM) Ultra 9 290HX Plus"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 2.4
+min_available_during_bench_gib = 107.7
+total_gib = 125.2
+peak_gpu_gib = 18.0
+
+[short]
+prompt_tokens = 180
+completion_tokens = 319
+ttft_s = 0.17
+prefill_tok_s = 1080.2
+decode_tok_s = 198.9
+total_s = 1.77
+
+[long]
+prompt_tokens = 30483
+completion_tokens = 512
+ttft_s = 6.17
+prefill_tok_s = 4939.2
+decode_tok_s = 98.1
+total_s = 11.38
+
+[edit]
+prompt_tokens = 2258
+completion_tokens = 512
+ttft_s = 0.54
+prefill_tok_s = 4169.7
+decode_tok_s = 335.8
+total_s = 2.06
+
+[[artifacts]]
+repo = "jesdga/Muse-Glimmer-1.5-Basalt"
+revision = "cc9927ff66a17699b784c3840ca2537e61a841d3"

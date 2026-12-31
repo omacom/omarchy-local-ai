@@ -1,0 +1,20 @@
+# The voice server built by Omacom from images/voice-npu (MIT), which transcribes with Cohere
+# Transcribe 2.0 Nano on the Snapdragon X2's NPU through HexEngine. Kokoro-82M (TTS), Silero VAD v5
+# and Smart Turn v3.2 run on the CPU, as in voice-lite.
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu@sha256:ed2544dba243f157f308fd450ed5677cd42e0c28d17d0b8b52f5e83a4f72c4a6"
+tier = "third-party"
+review = "reviews/voice-npu-ed2544dba243.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+# Writes nothing outside /tmp (read-only root and model mounts).
+run = { devices = ["fastrpc"], tmpfs = "/tmp" }
+gpus = ["qualcomm-x2-elite"]
+arch = "aarch64"
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

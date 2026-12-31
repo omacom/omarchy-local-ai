@@ -2,15 +2,15 @@
 # images/gufo: gufo-org's own runtime image, unchanged, with Caddy in front. Gufo has had no API key since 0.29, so
 # the image's Caddy answers on the model's port, refuses any request without the key in GUFO_API_KEY and streams the
 # rest to Gufo on the container's own loopback.
-image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:56c59c2a7646a097f25be7cae89e8e41530e382c59b39af008588e31f15a009b"
+image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:e7156bbbac2f9f068e48b365d46ddc7a8aaa29f4337f0f2d4358290450f36f8f"
 tier = "third-party"
-review = "reviews/gufo-56c59c2a7646.toml"
+review = "reviews/gufo-e7156bbbac2f.toml"
 port = 8080
 command = ["serve", "llm", "--port", "8080"]
 health = { probe = ["/bin/sh", "-c", "curl -fsS -o /dev/null -H \"Authorization: Bearer $OMARCHY_LOCAL_KEY\" http://127.0.0.1:8080/ready"] }
 run = { devices = ["render", "kfd"], group_add = "keep-groups", memlock = "unlimited" }
 # Built for the Strix Halo's gfx1151 only.
-gpus = ["amd-strix-halo"]
+gpus = ["amd-strix-halo", "amd-strix-point"]
 reserved = ["--api-key", "--host", "-i", "--port", "-p", "--trace", "--cache-disk", "GUFO_API_KEY"]
 
 [inputs]

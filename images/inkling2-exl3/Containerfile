@@ -42,8 +42,8 @@ RUN sed -i 's|^uvicorn.run(app, host=args.host, port=args.port, log_level="warni
       /opt/inkling2/engine/server/i2_server.py \
  && grep -qx 'uvicorn.run(app, uds=os.environ\["I2_UDS"\], log_level="warning")' /opt/inkling2/engine/server/i2_server.py
 # Python venv with hash-pinned PyTorch CUDA 13.2 + build tools, then build the CUDA extension for GB10 (sm_121).
-# Default MAX_JOBS=4 keeps the 16 GB CI build runner within memory.
-ARG MAX_JOBS=4
+# CUDA files compiled at a time: 12 fit the 32 GB of the machine that builds it. Use 4 with 16 GB.
+ARG MAX_JOBS=12
 COPY requirements-torch.lock /opt/inkling2/requirements-torch.lock
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --no-deps --require-hashes \

@@ -1,0 +1,47 @@
+recipe = "minimax-h3-sdcpp-cuda-x86"
+measured_at = "2026-12-11"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+load_seconds = 3.5
+fileset = "74f340a66930dc5c"
+method = "864x480 clips with sound through /sdcpp/v1/vid_gen on the engine-run server at 24 fps: a 56-frame (2.3 s) clip first, which includes loading the model, then a 124-frame (5.2 s) one and a second 56-frame one, at its default 4 steps with the turbo LoRA it lists; GPU memory from the driver's count for the server's processes, every half second"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx5090"
+ram_class = 32
+vram_class = 32
+system = "QEMU Standard PC (Q35 + ICH9, 2009)"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 9950X3D 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = -0.1
+min_available_during_bench_gib = 33.5
+total_gib = 43.0
+peak_gpu_gib = 23.8
+
+[generation]
+width = 864
+height = 480
+steps = 4
+images = 2
+first_image_s = 24.6
+seconds_per_image = 12.1
+
+[[clip]]
+frames = 124
+peak_gpu_gib = 23.8
+seconds = 30.6
+
+[[artifacts]]
+repo = "leejet/MiniMax-H3-GGUF"
+revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"
+
+[[artifacts]]
+repo = "PrunaAI/P-H3-Image-Comfy"
+revision = "44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543"
+
+[[artifacts]]
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"

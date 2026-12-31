@@ -10,7 +10,7 @@ download_gib = 0.97
 
 [[hardware]]
 gpu = "cpu"
-measured = "measurements/parakeet-kokoro-voice-ryzen9955hx.toml"
+measured = "measurements/parakeet-kokoro-voice-panther-lake.toml"
 
 [[artifacts]]
 repo = "onnx-community/silero-vad"

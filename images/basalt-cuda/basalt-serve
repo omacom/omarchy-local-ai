@@ -1,0 +1,12 @@
+#!/bin/sh
+# Basalt behind the key: it reads the key from a file, so the one in BASALT_API_KEY goes to the /tmp tmpfs, and both
+# variables the engine sets it in leave the server's environment. Every argument goes to `basalt serve`.
+set -eu
+if [ -z "${BASALT_API_KEY:-}" ]; then
+  echo "basalt-serve: BASALT_API_KEY is empty" >&2
+  exit 1
+fi
+umask 077
+printf '%s' "$BASALT_API_KEY" > /tmp/basalt-api-key
+unset BASALT_API_KEY OMARCHY_LOCAL_KEY
+exec basalt serve "$@" --api-key-file /tmp/basalt-api-key

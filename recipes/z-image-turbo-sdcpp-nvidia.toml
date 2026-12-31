@@ -1,0 +1,54 @@
+# Tongyi-MAI's Z-Image Turbo, a diffusion transformer distilled to 8 steps, on stable-diffusion.cpp's
+# Vulkan build for discrete NVIDIA GPUs the CUDA build leaves out (Pascal to Turing): the same weights
+# and settings as z-image-turbo-sdcpp.
+name = "Z-Image Turbo"
+vendor = "alibaba"
+kind = "image"
+runtime = "sdcpp-nvidia"
+# What a setup downloads: the files the artifacts below pin, not the runtime image.
+download_gib = 10.42
+
+# The runtime is for older cards than this one, measured with the runtime's image and settings.
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/z-image-turbo-sdcpp-nvidia-rtx4090.toml"
+
+[[artifacts]]
+repo = "leejet/Z-Image-Turbo-GGUF"
+revision = "c61c0e422dc8b541b7548cf33a4ef8302b0f8085"
+license = "apache-2.0"
+files = ["z_image_turbo-Q8_0.gguf"]
+model = "z_image_turbo-Q8_0.gguf"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+revision = "a06e946bb6b655725eafa393f4a9745d460374c9"
+license = "apache-2.0"
+files = ["Qwen3-4B-Instruct-2507-Q8_0.gguf"]
+text_encoder = "Qwen3-4B-Instruct-2507-Q8_0.gguf"
+
+# Hugging Face redirects Comfy-Org/z_image_turbo here.
+[[artifacts]]
+repo = "Comfy-Org/Z-Image-Turbo"
+revision = "6fc90a3b1b653e935a0d175e260736de25b84df5"
+license = "apache-2.0"
+files = ["split_files/vae/ae.safetensors"]
+vae = "split_files/vae/ae.safetensors"
+
+# Measured on an RTX 4090 at 1024x1024: 11.5 GiB of VRAM at its peak, and 11.7 GiB with fp16, bf16 and
+# cooperative matrices off, as on Pascal.
+[[variant]]
+peak_ram_gib = 4
+peak_gpu_gib = 12
+
+# For a card with less, such as a GTX 1080 Ti: --offload-to-cpu keeps the weights in RAM and loads each
+# onto the card when it's needed, and --max-vram leaves an 8 GB card room for the desktop. Measured the
+# same way: 5.6 GiB of VRAM and 10.8 GiB of RAM.
+[[variant]]
+peak_ram_gib = 12
+peak_gpu_gib = 6.5
+args = ["--offload-to-cpu", "--max-vram", "5"]
+
+# Tiled VAE decoding, as in z-image-turbo-sdcpp.
+[server]
+args = ["--cfg-scale", "1.0", "--steps", "8", "--vae-tiling", "--vae-tile-size", "512"]

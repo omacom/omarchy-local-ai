@@ -1,0 +1,50 @@
+name = "Muse Glimmer 1.5 30B"
+runtime = "llamacpp-cuda-b13468"
+vendor = "meta"
+architecture = "dense"
+input = ["text", "image"]
+# Its chat template refuses any other effort with a 400, and has no way to turn thinking off.
+reasoning_efforts = ["low", "medium", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-cuda-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/muse-glimmer-1.5-30b-llamacpp-cuda-n1x.toml"
+
+# Meta's quantization-aware INT4 build: the trained 4-bit codes kept losslessly in Q4_K (14.6 GiB),
+# its DFlash 2 drafter (1.8 GiB) and vision projector (1.5 GiB).
+[[artifacts]]
+repo = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+revision = "916bf4e6737f6e99751310a7d4c569f21da516aa"
+license = "apache-2.0"
+files = [
+  "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+]
+model = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+draft = "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+
+# Only 13 of its 52 layers keep the whole context, so a longer window costs little. 20 to 23 GiB at load,
+# and 26 to 27 GiB once long prompts fill llama.cpp's prompt cache in RAM.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 30
+peak_gpu_gib = 28
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+# Drafting 7 tokens decodes 2.7 to 4 times as fast as no drafter on a GB10. There and on an N1x it beats both 3 and Meta's
+# suggested 15 at prose, code and edits.
+[server]
+args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-dflash", "--spec-draft-n-max", "7",
+        "--mmproj", "/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", "--mmproj-offload",
+        "--image-max-tokens", "4096"]

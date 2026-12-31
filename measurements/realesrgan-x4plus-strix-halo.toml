@@ -1,0 +1,28 @@
+recipe = "realesrgan-x4plus"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
+load_seconds = 1.0
+fileset = "3e6139fa67cfb7dc"
+method = "tools/bench: 1 warmup, then 3 512x512 images through /v1/images/upscale, the median kept"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 128
+system = "AZW GTR Pro"
+kernel = "7.3.6-18-omarchy"
+cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+
+[memory]
+observed_at_load_gib = 0.0
+min_available_during_bench_gib = 113.0
+total_gib = 124.9
+peak_gpu_gib = 1.7
+
+[upscale]
+size = 512
+seconds = 2.87
+
+[[artifacts]]
+repo = "edgetools/realesrgan"
+revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"

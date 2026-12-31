@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:c4e75a284d6f9fea3526ec830261eaef6b9d42f7bd2c106c0707d20b4ff007b5"
+publisher = "Omacom"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "voice-cuda-4"
+source = "https://github.com/omacom/omarchy-local-ai/tree/e2ce438a238785c452cb24c030a92f40e88b8c14/images/voice-cuda"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/e2ce438a238785c452cb24c030a92f40e88b8c14/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "Voice and Whisper Turbo use MIT. Kokoro code and weights use Apache 2.0. The Japanese Nezumi voice credits Koniwa speech under CC BY 3.0. Attribution is recorded at https://huggingface.co/hexgrad/Kokoro-82M/blob/f3ff3571791e39611d31c381e3a41a3af07b4987/README.md. The installed dependencies retain their license notices. NVIDIA CUDA redistributables use the CUDA SDK EULA.",
+  "The upstream Kokoro model card covers the Mandarin Xiaobei preset under its permissive training-data statement. It does not name each Mandarin source corpus.",
+  "Native amd64 and arm64 CI built the runtime and checked Japanese and Mandarin phonemization offline with a read-only root. CI published this digest in https://github.com/omacom/omarchy-local-ai/actions/runs/49381077347. Endpoint acceptance used the exact digest on an RTX 4090 and a GB10.",
+  "The read-only root and internal network blocked outbound TCP. Missing and wrong keys returned 401, the mounted key returned 200, and the key was absent from PID 1's environment. The tracked process exited with status 0 after SIGTERM.",
+  "Whisper Turbo ran on CUDA and Kokoro ran on CPU. All 24 complete replies in each of Japanese, Mainland Mandarin and Taiwan Mandarin passed VoxLingua107 and were transcribed back through the selected recognizer.",
+]

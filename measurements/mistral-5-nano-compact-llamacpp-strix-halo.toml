@@ -1,0 +1,52 @@
+recipe = "mistral-5-nano-compact-llamacpp"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:19ed9fe7dbbebab2c6eac3aa05d97fff1d747aa6a903576ef7276a90d7545581"
+ctx = 131072
+load_seconds = 14.0
+fileset = "78e422845e6978f5"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 64
+system = "Framework Desktop (AMD Ryzen AI Max 300 Series)"
+kernel = "7.3.6-13-omarchy"
+cpu = "AMD Eng Sample: 100-000001243-50_Y"
+
+[memory]
+observed_at_load_gib = 40.7
+min_available_during_bench_gib = 14.9
+total_gib = 62.1
+
+[short]
+prompt_tokens = 43
+completion_tokens = 512
+ttft_s = 0.47
+prefill_tok_s = 92.2
+decode_tok_s = 44.3
+total_s = 12.0
+
+[long]
+prompt_tokens = 30974
+completion_tokens = 512
+ttft_s = 54.83
+prefill_tok_s = 564.9
+decode_tok_s = 40.6
+total_s = 67.42
+
+[edit]
+prompt_tokens = 2162
+completion_tokens = 512
+ttft_s = 3.93
+prefill_tok_s = 550.3
+decode_tok_s = 43.6
+total_s = 15.66
+
+[[artifacts]]
+repo = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "230bd63684ec5070de38c6feecec8ce2767de429"
+
+[[artifacts]]
+repo = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+revision = "f3fb9c7ea5b4f026692ac12c81666e7692a6ed2b"

@@ -1,0 +1,36 @@
+#!/bin/bash
+# Rank 0: tensorfold-dsv41 with the recipe's engine settings, which the image's kernels were compiled for (engine.env),
+# beside the recipe's image encoder, which the engine asks over loopback. The encoder starts first and loads the
+# vision tower: once the model is loaded, the driver has no room left to give a second program the GPU. It drops the
+# tower after a minute without images, and reads it again for the next one. Either ending ends the container.
+set -uo pipefail
+while IFS= read -r setting; do export "${setting?}"; done < /opt/omarchy/engine.env
+# The encoder gets neither the API key nor the ranks' key.
+env -u TENSORFOLD_API_KEY -u OMARCHY_LOCAL_KEY -u TF_RANK_SECRET_FILE -u LD_LIBRARY_PATH VISION_PRELOAD=1 \
+  /opt/venv/bin/python3 /opt/omarchy/vision/vision_encoder.py --model /models/model --host 127.0.0.1 \
+  --port "${TF_DSV41_VISION_ADDR##*:}" --max-images "$TF_DSV41_VISION_MAX_IMAGES" --max-rows "$TF_DSV41_VISION_MAX_ROWS" --idle-unload-s 60 &
+encoder=$!
+trap 'kill "$encoder" 2>/dev/null' EXIT
+trap 'exit 0' TERM INT
+for ((i = 0; i < 600; i++)); do
+  (exec 3<>"/dev/tcp/127.0.0.1/${TF_DSV41_VISION_ADDR##*:}") 2>/dev/null && break
+  kill -0 "$encoder" 2>/dev/null || { echo "serve: the image encoder didn't start" >&2; exit 1; }
+  sleep 0.2
+done
+if (( i == 600 )); then
+  echo "serve: timed out waiting for the image encoder" >&2
+  exit 1
+fi
+tensorfold-dsv41 serve "$@" &
+engine=$!
+# On a requested stop let the engine finish what it's answering.
+trap 'kill -TERM "$engine" 2>/dev/null; wait "$engine"; exit $?' TERM INT
+wait -n -p ended "$engine" "$encoder"
+status=$?
+if [[ ${ended:-} == "$encoder" ]]; then
+  echo "serve: the image encoder ended" >&2
+  kill -TERM "$engine" 2>/dev/null
+  wait "$engine"
+  exit 1
+fi
+exit "$status"

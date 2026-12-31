@@ -1,16 +1,15 @@
 # stable-diffusion.cpp's sd-server built with CUDA 13.4.3 for x86_64 discrete NVIDIA GPUs
-# (compute 8.6 Ampere, 8.9 Ada Lovelace, 12.0 Blackwell). The same commit and patches as
-# sdcpp and sdcpp-cuda, from images/sdcpp-cuda-x86: the key from SD_API_KEY and a clean
-# stop on SIGTERM. The driver's libcuda arrives through CDI; the image carries only cudart
-# and cuBLAS.
-image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+# (compute 8.6 Ampere, 8.9 Ada Lovelace, 12.0 Blackwell), from images/sdcpp-cuda-x86.
+# The engine mounts a private key file for sd-server. The driver's libcuda arrives through
+# CDI. The image carries cudart and cuBLAS plus FFmpeg for video encoding.
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:b06d67e52f34fd2223e24d7f26e6b35e24ceba0aa10d4c63f4ae4b2fc8bb54c7"
 tier = "third-party"
-review = "reviews/sdcpp-cuda-x86-58bc4a16ece1.toml"
+review = "reviews/sdcpp-cuda-x86-b06d67e52f34.toml"
 api = "sdcpp"
 port = 1234
 command = ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]
-# Healthy once the model has loaded: its status, asked with the key, says ready.
-health = { probe = ["/bin/sh", "-c", "curl -fsS -H \"Authorization: Bearer $OMARCHY_LOCAL_KEY\" http://127.0.0.1:1234/sdcpp/v1/models/status | grep -q '\"state\": *\"ready\"'"] }
+# A configured model loads when its first request needs it.
+health = { probe = ["/bin/sh", "-c", "{ printf 'Authorization: Bearer '; cat /tmp/omarchy-local-api-key; } | curl -fsS -H @- http://127.0.0.1:1234/sdcpp/v1/models/status | grep -Eq '\"state\": *\"(ready|configured)\"'"] }
 # It writes scratch files only under /tmp.
 run = { devices = ["cdi-nvidia"], tmpfs = "/tmp" }
 # Its CUDA kernels are built for Ampere (8.6), Ada Lovelace (8.9) and Blackwell (12.0 + 12.0 PTX).
@@ -24,4 +23,4 @@ text_encoder = { arg = "--llm" }
 vae = { arg = "--vae" }
 audio_vae = { arg = "--audio-vae" }
 lora = { arg = "--lora-model-dir" }
-key = { env = "SD_API_KEY" }
+key = { file_arg = "--api-key-file" }

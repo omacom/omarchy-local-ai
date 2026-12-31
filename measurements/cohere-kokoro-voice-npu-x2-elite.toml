@@ -1,0 +1,46 @@
+recipe = "cohere-kokoro-voice-npu"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu@sha256:ed2544dba243f157f308fd450ed5677cd42e0c28d17d0b8b52f5e83a4f72c4a6"
+load_seconds = 4.0
+fileset = "bc03793b554fe4a0"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. round-trip error on each rendered reply through the same recognizer"
+
+[machine]
+platform = "aarch64-qualcomm"
+gpu = "qualcomm-x2-elite"
+ram_class = 32
+system = "ASUS Zenbook A14 UX3407NA"
+kernel = "7.3.8-37-omarchy"
+cpu = "Snapdragon X2 Elite"
+
+[memory]
+observed_at_load_gib = 0.6
+min_available_during_bench_gib = 3.4
+total_gib = 15.2
+peak_gpu_gib = 0.0
+
+[voice]
+language = "en"
+speech_available = true
+samples = 120
+first_audio_p50_ms = 314.8
+first_audio_p90_ms = 359.2
+tts_rtf = 0.1394
+roundtrip_metric = "wer"
+roundtrip_error = 0.04375
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "handy-computer/cohere-transcribe-2.0-nano-gguf"
+revision = "e964315c3683c5c767418452ccce0819f455ac11"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"

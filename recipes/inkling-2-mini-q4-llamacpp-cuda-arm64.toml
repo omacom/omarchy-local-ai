@@ -1,0 +1,44 @@
+name = "Inkling 2 Mini"
+runtime = "llamacpp-cuda"
+vendor = "thinkingmachines"
+architecture = "moe"
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/inkling-2-mini-q4-llamacpp-cuda-arm64-n1x.toml"
+
+[[artifacts]]
+repo = "unsloth/Inkling-2-Mini-GGUF"
+revision = "8078d149286eec7193795413b9e0643da6d11fa1"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-BF16.gguf"]
+model = "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+
+[[artifacts]]
+repo = "na0x2c6/Inkling-2-Mini-DFlash2-GGUF"
+revision = "e12c9c89cf07a2e063a7a95cc753165c662976d1"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-DFlash2-Q4_K_M.gguf"]
+draft = "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 25.5
+peak_gpu_gib = 22
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+[server]
+args = ["--parallel", "1", "--batch-size", "2048", "--ubatch-size", "1024", "--fit", "off",
+        "--flash-attn", "on", "--jinja", "--cache-ram", "0",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-dflash2", "--spec-draft-n-max", "3",
+        "--mmproj", "/models/mmproj-BF16.gguf"]

@@ -1,0 +1,13 @@
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+publisher = "Omacom (.github/workflows/images.yml, llamacpp-cuda-x86:v1.1.1-104)"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "llama.cpp v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0), CUDA 13.4.3"
+source = "Open (MIT), https://github.com/ggml-org/llama.cpp, built by images/llamacpp-cuda-x86/Containerfile"
+license_url = "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE"
+license_sha256 = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+checked = [
+  "The upstream MIT license hashes as above. The CUDA 13.4.3 redistributables and notices are covered by llamacpp-cuda-x86-ce7af30306e7.toml for this same image.",
+  "On the desktop RTX 4090 the sandbox used a read-only root, read-only model mount, temporary key file and an internal network that blocked outbound HTTPS.",
+  "The launcher cleared both key variables from PID 1 before exec. GET requests to /v1/models returned 401 without the key and 200 with it. Inference succeeded with CPU expert offload and the recorded llama-server PID exited 0 on SIGTERM.",
+]

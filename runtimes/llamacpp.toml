@@ -2,7 +2,7 @@
 # DFlash2 speculative decoding, no patches), built by Omacom from images/llamacpp on Arch Linux
 # with Mesa ANV/RADV. Vulkan on the render node. Upstream's own image is Ubuntu, whose older
 # Mesa runs an Arc B390 at half the speed.
-# The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether
+# The key comes from a mounted secret file and covers every route but /health, which says only whether
 # the model has loaded. --offline keeps the server from fetching anything of its own accord.
 image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:a863f5bd4849cf86ed6d0488970d82ff61e4b40d19c20f5abd2c3cca2db28045"
 tier = "third-party"
@@ -21,7 +21,7 @@ model = { arg = "--model" }
 draft = { arg = "--model-draft" }
 ctx = { arg = "--ctx-size" }
 alias = { arg = "--alias" }
-key = { env = "LLAMA_API_KEY" }
+key = { file_arg = "--api-key-file" }
 temperature = { arg = "--temp" }
 top_p = { arg = "--top-p" }
 top_k = { arg = "--top-k" }

@@ -1,0 +1,42 @@
+recipe = "collabora-whisper-small-hi-cpu-recognition"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:6e4fed94a1b3cefd0818cc6287fe5de93037a054145785cfbdc5b767e2d4f7d2"
+load_seconds = 0.592
+fileset = "78f7a80d16e777ed"
+method = "tools/bench: one warmup then the complete hi_in.parquet FLEURS test split via /v1/audio/transcriptions"
+
+[machine]
+platform = "x86"
+gpu = "cpu"
+ram_class = 32
+system = "Dell Inc. XPS 16 DA16260"
+kernel = "7.3.6-17-omarchy"
+cpu = "Intel(R) Core(TM) Ultra X7 358H"
+
+[memory]
+min_available_during_bench_gib = 25.2
+total_gib = 30.9
+
+[voice]
+language = "hi"
+speech_available = false
+stt_samples = 418
+stt_split = "hi_in"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "8a0be26c5584c1478233a6f47fb90275c713f72565327ea1da76c9f1cd5dd38b"
+stt_metric = "wer"
+stt_error = 0.159485
+stt_p50_ms = 1409.1
+stt_p90_ms = 2081.5
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "collabora/faster-whisper-small-hindi"
+revision = "92e09a8982af971cf2033ed592d4ef8b249baad2"

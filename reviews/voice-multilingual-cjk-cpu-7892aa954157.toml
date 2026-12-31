@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:7892aa9541578c7178a88b37530cb3f224eac3e65111e7fdd3a880da2f5acc59"
+publisher = "Omacom"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "voice-danish-cpu-3"
+source = "https://github.com/omacom/omarchy-local-ai/tree/e2ce438a238785c452cb24c030a92f40e88b8c14/images/voice-danish-cpu"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/e2ce438a238785c452cb24c030a92f40e88b8c14/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "Voice and Whisper Small use MIT. Kokoro code and weights use Apache 2.0. The Japanese preset credits Koniwa speech under CC BY 3.0. Upstream attribution is at https://huggingface.co/hexgrad/Kokoro-82M/blob/f3ff3571791e39611d31c381e3a41a3af07b4987/README.md.",
+  "The upstream Kokoro model card covers the Mandarin Xiaobei preset under its permissive training-data statement. It does not name each Mandarin source corpus.",
+  "Native CI built both architectures and exercised Japanese and Mandarin phonemization with a read-only root and no network. CI published this digest in https://github.com/omacom/omarchy-local-ai/actions/runs/49381077347. Endpoint acceptance used the exact x86 image on Panther Lake and Japanese virtual-audio proof used it on an Omarchy worker.",
+  "The internal network blocked outbound TCP and the root mount was read-only. Missing and wrong keys returned 401, the mounted key returned 200, and the key was absent from PID 1's environment. SIGTERM stopped the tracked process with status 0.",
+  "Whisper Small and Kokoro ran on CPU. All 24 complete replies in each of Japanese, Mainland Mandarin and Taiwan Mandarin passed VoxLingua107 and were transcribed back through the selected recognizer.",
+]

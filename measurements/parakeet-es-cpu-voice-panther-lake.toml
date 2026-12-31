@@ -1,0 +1,58 @@
+recipe = "parakeet-es-cpu-voice"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:6e4fed94a1b3cefd0818cc6287fe5de93037a054145785cfbdc5b767e2d4f7d2"
+load_seconds = 1.765
+fileset = "4fb7d62d1bc86193"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete es_419.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "cpu"
+ram_class = 32
+system = "Dell Inc. XPS 16 DA16260"
+kernel = "7.3.6-17-omarchy"
+cpu = "Intel(R) Core(TM) Ultra X7 358H"
+
+[memory]
+peak_cgroup_gib = 1.941
+min_available_during_bench_gib = 20.4
+total_gib = 30.9
+
+[voice]
+listening_note = "The maintainer listened to the wave 1 default voice on 2026-12-15."
+language = "es"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 507.1
+first_audio_p90_ms = 890.2
+tts_rtf = 0.1713
+stt_samples = 908
+stt_split = "es_419"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "f1e8b7f6eecb91d16b79d91bc1838d8b0e5ebc0b37b317e2b58eb8694c64d3c0"
+stt_metric = "wer"
+stt_error = 0.041804
+stt_p50_ms = 355.8
+stt_p90_ms = 495.8
+roundtrip_metric = "wer"
+roundtrip_error = 0.099379
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+revision = "ed5d745623472f97cfc2e6c2916ee248798fc5a8"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"

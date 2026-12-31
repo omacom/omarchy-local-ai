@@ -1,0 +1,47 @@
+recipe = "minimax-h3-sdcpp-cuda-x86-bounded"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:fb5f9304629b73a49107ae68d7e372e7325e501c3d6c2c46c14ee64cfde41829"
+load_seconds = 4.0
+fileset = "74f340a66930dc5c"
+method = "one first and three warm 864x480 clips with sound, 56 frames at 24 fps and four steps with the recipe's turbo LoRA, through /sdcpp/v1/vid_gen with flash attention, VAE tiling, mmap and an 18 GiB CUDA budget. Driver GPU memory for the server was sampled every half second. Readiness time and the first three-second clip were measured through normal engine setup with the desktop active"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 51.04
+total_gib = 62.4
+peak_gpu_gib = 18.5
+
+# The first 72-frame request through normal setup decoded to 73 frames.
+[[clip]]
+frames = 73
+peak_gpu_gib = 18.5
+seconds = 37.59
+
+[generation]
+width = 864
+height = 480
+steps = 4
+images = 3
+first_image_s = 30.08
+seconds_per_image = 21.05
+
+[[artifacts]]
+repo = "leejet/MiniMax-H3-GGUF"
+revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"
+
+[[artifacts]]
+repo = "PrunaAI/P-H3-Image-Comfy"
+revision = "44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543"
+
+[[artifacts]]
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"

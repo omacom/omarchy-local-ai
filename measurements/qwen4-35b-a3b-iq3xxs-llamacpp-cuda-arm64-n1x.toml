@@ -1,0 +1,53 @@
+recipe = "qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64"
+measured_at = "2026-12-20"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+ctx = 131072
+load_seconds = 12.0
+fileset = "fb13762208160212"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed. Run on the laptop's full 64 GB. With 128-token batches and no prompt caching, booted with mem=31396M, the model peaked at 19.04 GiB and left 6.39 GiB of the 25.43 GiB that exposes. Over a separate 18-request conversation and four images on the full 64 GB, the drop in available RAM peaked at 19.66 GiB with these settings against 19.58 with those, and every answer was right."
+
+[machine]
+platform = "aarch64-n1x"
+gpu = "nvidia-n1x"
+ram_class = 64
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 19.1
+min_available_during_bench_gib = 32.4
+total_gib = 57.5
+
+[short]
+prompt_tokens = 52
+completion_tokens = 273
+ttft_s = 0.13
+prefill_tok_s = 405.8
+decode_tok_s = 57.8
+total_s = 4.83
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 17.79
+prefill_tok_s = 1782.5
+decode_tok_s = 62.6
+total_s = 25.95
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 1.39
+prefill_tok_s = 1668.5
+decode_tok_s = 485.8
+total_s = 2.44
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "ggml-org/Qwen4-35B-A3B-GGUF"
+revision = "3491e7cd686ae33d406931faf76db98fc6cb9c06"

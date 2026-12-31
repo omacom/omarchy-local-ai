@@ -1,0 +1,61 @@
+recipe = "whisper-turbo-kokoro-ja-cuda-voice"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-cuda@sha256:c4e75a284d6f9fea3526ec830261eaef6b9d42f7bd2c106c0707d20b4ff007b5"
+load_seconds = 2.854
+fileset = "6731c5e3a5d08412"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete ja_jp.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+peak_cgroup_gib = 3.413
+min_available_during_bench_gib = 52.0
+total_gib = 62.4
+peak_gpu_gib = 2.4
+
+[voice]
+listening_note = "The maintainer listened to the wave 1 default voice on 2026-12-15."
+language = "ja"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 574.7
+first_audio_p90_ms = 1027.0
+tts_rtf = 0.1392
+stt_samples = 650
+stt_split = "ja_jp"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "e954b67e934b9a31d7a74a070a75225379660d50c8d1aacdb755852c57f23e6b"
+stt_metric = "cer"
+stt_error = 0.053357
+stt_p50_ms = 148.4
+stt_p90_ms = 206.6
+roundtrip_metric = "cer"
+roundtrip_error = 0.093264
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"

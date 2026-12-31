@@ -1,36 +1,35 @@
 # stable-diffusion.cpp's sd-server, built with CUDA for x86_64 discrete NVIDIA
 # GPUs (Ampere, Ada Lovelace, Blackwell), as omarchy-local-ai runs it. Built from
-# leejet/stable-diffusion.cpp at the same pinned commit and with the same
-# patches as the Vulkan and ARM CUDA images. The driver's libcuda arrives through
-# CDI; the image carries only the CUDA runtime libraries sd-server links, which
-# NVIDIA's CUDA EULA lists as redistributable (Attachment A).
+# leejet/stable-diffusion.cpp at a pinned commit, retaining the SIGTERM stop
+# patch. The driver's libcuda arrives through CDI; the
+# image carries only the CUDA runtime libraries sd-server links, which NVIDIA's
+# CUDA EULA lists as redistributable (Attachment A).
 
 # CUDA 13.4.3, the toolkit matching the 615 driver's CUDA 13.4, on Ubuntu 24.04.
 ARG BUILD_BASE=docker.io/nvidia/cuda@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9
+ARG BASE=docker.io/library/ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 
 FROM ${BUILD_BASE} AS build
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl busybox-static \
- && rm -rf /var/lib/apt/lists/*
-ARG COMMIT=532d2c15c430a785a712b2d94281f04e733008a4
+ && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates
+ARG COMMIT=addada676a2a1f23b49c69ad416185b72b74084d
 RUN git clone https://github.com/leejet/stable-diffusion.cpp /src \
  && git -C /src checkout --quiet "$COMMIT" \
  && git -C /src submodule update --quiet --init --recursive
 COPY patches/ /patches/
-# Compute capabilities 8.6 (Ampere), 8.9 (Ada Lovelace), 12.0 (Blackwell) and 12.0 PTX for forward compatibility.
-# -real avoids embedding unused PTX for 8.6 and 8.9; --compress-mode=size --concat compresses the multi-arch fatbin with zstd.
-# The CPU side stays generic x86-64 so the build does not depend on the builder CPU.
+# Ampere and Ada are real-only. Blackwell also carries 12.0 PTX for forward compatibility.
 ARG CUDA_ARCHITECTURES="86-real;89-real;120"
+# CI leaves this unset and uses the available cores.
+ARG BUILD_JOBS
 RUN git -C /src apply /patches/*.patch \
  && cmake -S /src -B /build -DSD_CUDA=ON -DGGML_NATIVE=OFF -DGGML_CUDA_NCCL=OFF \
       -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES" \
       -DCMAKE_CUDA_FLAGS="--compress-mode=size --concat" \
       -DCMAKE_BUILD_TYPE=Release \
- && cmake --build /build --target sd-server -j"$(nproc)" \
+ && cmake --build /build --target sd-server -j"${BUILD_JOBS:-$(nproc)}" \
  && strip --strip-unneeded /build/bin/sd-server
 # The CUDA libraries sd-server needs at run time, by what it links, with
-# cuBLASLt, which cuBLAS loads. Normalized metadata lets Podman deduplicate
-# this layer across all x86 CUDA images. Their packages' copyright files hold the EULA.
+# cuBLASLt, which cuBLAS loads. Their packages' copyright files hold the EULA.
 RUN mkdir -p /cuda /licenses/nvidia \
  && ldd /build/bin/sd-server | awk '/\/usr\/local\/cuda/ { print $3 }' \
     | while read -r lib; do cp -L "$lib" /cuda/; done \
@@ -45,54 +44,20 @@ RUN mkdir -p /cuda /licenses/nvidia \
 RUN cd /src \
  && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
     | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
-# Stage a minimal runtime rootfs with curl, static busybox (sh/grep/ls), ldd,
-# OpenMP, C/C++ runtime libs and ldconfig cache (no apt, perl or Ubuntu base bloat).
-RUN set -eu \
- && mkdir -p /rootfs/bin /rootfs/usr/bin /rootfs/usr/lib/x86_64-linux-gnu /rootfs/lib/x86_64-linux-gnu \
-             /rootfs/lib64 /rootfs/usr/local/lib /rootfs/etc/ld.so.conf.d /rootfs/etc/ssl/certs /rootfs/tmp \
- && chmod 1777 /rootfs/tmp \
- && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
- && printf 'root:x:0:\nnogroup:x:65534:\n' > /rootfs/etc/group \
- && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
- && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
- && printf '/usr/local/lib\n/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n/usr/lib\n' > /rootfs/etc/ld.so.conf \
- && cp -L /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
- && install -Dm755 /bin/busybox /rootfs/usr/bin/busybox \
- && for cmd in sh grep ls env awk sed cat; do ln -s /usr/bin/busybox "/rootfs/usr/bin/$cmd"; done \
- && ln -s /usr/bin/busybox /rootfs/bin/sh \
- && printf '#!/bin/sh\nLD_TRACE_LOADED_OBJECTS=1 exec /lib64/ld-linux-x86-64.so.2 "$@"\n' > /rootfs/usr/bin/ldd \
- && chmod 0755 /rootfs/usr/bin/ldd \
- && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
- && ldd /build/bin/sd-server /usr/bin/curl /usr/lib/x86_64-linux-gnu/libgomp.so.1 2>/dev/null \
-    | awk '/=> \// { print $3 } /^\t\// { print $1 }' \
-    | grep -v '^/usr/local/cuda' | sort -u \
-    | while read -r lib; do \
-        real=$(readlink -f "$lib"); \
-        base=$(basename "$lib"); rbase=$(basename "$real"); \
-        case "$lib" in \
-          /lib64/*) cp -L "$real" "/rootfs/lib64/$base" ;; \
-          *) \
-            [ -e "/rootfs/lib/x86_64-linux-gnu/$rbase" ] || cp -a "$real" "/rootfs/lib/x86_64-linux-gnu/$rbase"; \
-            [ "$base" = "$rbase" ] || [ -L "/rootfs/lib/x86_64-linux-gnu/$base" ] || ln -s "$rbase" "/rootfs/lib/x86_64-linux-gnu/$base" ;; \
-        esac; \
-      done \
- && cp -a /usr/lib/x86_64-linux-gnu/libgomp.so.1* /rootfs/lib/x86_64-linux-gnu/ \
- && cp -a /rootfs /tmp-ld && cp -a /cuda/* /tmp-ld/usr/local/lib/ \
- && ldconfig -r /tmp-ld \
- && cp -a /tmp-ld/etc/ld.so.cache /rootfs/etc/ld.so.cache \
- && rm -rf /tmp-ld \
- && find /rootfs -exec touch -h -d @0 {} +
 
-FROM scratch
-# Shared CUDA runtime layer first so Podman deduplicates it across x86 CUDA images.
+FROM ${BASE}
+# FFmpeg encodes and muxes MiniMax H3 video and audio. Curl serves the health probe.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 curl ca-certificates ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /cuda/ /usr/local/lib/
-COPY --from=build /rootfs/ /
+RUN ldconfig
 COPY --from=build /build/bin/sd-server /usr/bin/sd-server
+COPY sdcpp-serve /usr/bin/sdcpp-serve
 COPY --from=build /licenses /usr/share/licenses/stable-diffusion.cpp
 COPY patches/ /usr/share/doc/stable-diffusion.cpp/patches/
-ENV PATH=/usr/bin:/bin
 LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
-LABEL org.opencontainers.image.description="stable-diffusion.cpp's sd-server, built with CUDA for x86_64 discrete NVIDIA GPUs in omarchy-local-ai"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.description="stable-diffusion.cpp's sd-server, built with CUDA for omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later"
 EXPOSE 1234
-CMD ["sd-server", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]
+CMD ["sdcpp-serve", "--listen-ip", "0.0.0.0", "--listen-port", "1234"]

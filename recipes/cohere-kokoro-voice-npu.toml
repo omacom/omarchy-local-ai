@@ -1,0 +1,52 @@
+# English voice on the Snapdragon X2: Cohere Transcribe 2.0 Nano (STT) on the NPU, and Kokoro-82M
+# v1.0 (TTS), Silero VAD v5 and Smart Turn v3.2 on the CPU.
+name = "Cohere + Kokoro Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-npu"
+# What a setup downloads: the pinned ONNX weights below (~0.83 GiB), not the runtime image.
+download_gib = 0.83
+
+[server]
+args = ["--stt", "hexengine", "--stt-language", "en"]
+
+[[hardware]]
+gpu = "qualcomm-x2-elite"
+measured = "measurements/cohere-kokoro-voice-npu-x2-elite.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "handy-computer/cohere-transcribe-2.0-nano-gguf"
+revision = "e964315c3683c5c767418452ccce0819f455ac11"
+license = "apache-2.0"
+files = ["cohere-transcribe-2.0-nano-Q8_0.gguf"]
+dest = "voice/stt/hexengine"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+license = "apache-2.0"
+files = [
+  "model.onnx",
+  "voices.bin",
+  "tokens.txt",
+]
+dest = "voice/tts"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[variant]]
+peak_ram_gib = 2
+peak_gpu_gib = 1

@@ -1,0 +1,44 @@
+name = "Inkling 2 Mini"
+runtime = "basalt-cuda"
+vendor = "thinkingmachines"
+architecture = "moe"
+download_gib = 18
+# Screenshots and photos through the checkpoint's vision tower, which the pack carries.
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/inkling-2-mini-basalt-cuda-gb10.toml"
+
+[[hardware]]
+gpu = "nvidia-n1x"
+measured = "measurements/inkling-2-mini-basalt-cuda-n1x.toml"
+
+# Basalt's own pack of Thinking Machines' release: the routed experts in the release's own NVFP4 (layers 0 to 19) and
+# MXFP8 (20 to 23) bits for Blackwell's block-scaled tensor cores, the dense projections in Q8_0, the vision encoder,
+# and the DSpark block drafter, which drafts up to seven tokens a pass.
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-NVFP4-MX8.basalt"]
+model = "Inkling-2-Mini-NVFP4-MX8.basalt"
+
+# The whole model stays in unified memory. On a 64 GB XPS 16 (N1x) it took 24 GiB at the peak of the benchmark, decoding
+# 77 tok/s on a short prompt, 83 after a 38.6K-token prompt read at 3,470 tok/s, and 131 on a code edit. A DGX Spark
+# decodes 72, 76 and 130, and reads at 3,743.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 26
+peak_gpu_gib = 23
+
+# Thinking Machines' generation defaults: temperature 1.0, no top-p or top-k cut.
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# int8 KV, as upstream's community runs use, and image input, which Basalt leaves off unless asked for: dynamic reads
+# an image inside the engine on borrowed expert-cache slots, holding no VRAM between images.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic"]

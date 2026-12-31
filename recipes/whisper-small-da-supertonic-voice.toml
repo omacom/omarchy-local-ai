@@ -1,0 +1,57 @@
+name = "Danish Whisper Small INT8 + Supertonic Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-danish-cpu"
+voice_languages = ["da"]
+download_gib = 0.4
+
+[server]
+args = ["--stt", "whisper-small-da", "--tts", "supertonic", "--tts-language", "da"]
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/whisper-small-da-supertonic-voice-panther-lake.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "lucasw89/whisper-small-danish-ct2-int8"
+revision = "741a24c5c915dad75adf0c14db9c49db7d0d9e14"
+license = "mit"
+files = ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+dest = "voice/stt/whisper-small-da"
+
+[[artifacts]]
+repo = "SayedShaun/supertonic-3-sherpa-onnx-int8"
+revision = "98064b9a8e6bb84217aa2e3c456691114cf8baf3"
+license = "openrail (BigScience Open RAIL-M)"
+files = [
+  "duration_predictor.int8.onnx",
+  "text_encoder.int8.onnx",
+  "vector_estimator.int8.onnx",
+  "vocoder.int8.onnx",
+  "tts.json",
+  "unicode_indexer.bin",
+  "voice.bin",
+  "LICENSE",
+  "LICENSE-CODE-MIT.txt",
+  "README.md",
+]
+dest = "voice/tts/supertonic"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[variant]]
+peak_ram_gib = 2
+peak_gpu_gib = 0

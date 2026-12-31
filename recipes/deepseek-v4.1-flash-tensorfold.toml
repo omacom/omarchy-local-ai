@@ -1,0 +1,47 @@
+name = "DeepSeek V4.1 Flash"
+runtime = "tensorfold-dsv41-1x"
+vendor = "deepseek"
+architecture = "moe"
+input = ["text"]
+# For trying by name: it fits only with Omarchy in Tiny (omarchy system tiny on), where it leaves about 4 GiB free, and
+# its quality at 1.55 bits is unmeasured.
+experimental = true
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/deepseek-v4.1-flash-tensorfold-gb10.toml"
+
+# Mia's AI Lab's EXL3 quantization of the 1214 release for one Spark, at 1.55 bits a weight, with the DSpark draft blocks.
+[[artifacts]]
+repo = "Mia-AiLab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark"
+revision = "79cfc0c795b7a4035e0ea4f74bc79d8fd47cb7a0"
+license = "mit"
+files = ["*.safetensors", "*.json", "chat_template.jinja"]
+dest = "model"
+model = "."
+
+# Engram's n-gram tables, from the base release's last two shards (203 GB); the runtime's prepare step packs them.
+[[artifacts]]
+repo = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+revision = "1589ebaad349c28fa53ee02584ff0b48c1728522"
+license = "mit"
+files = ["model-00047-of-00048.safetensors", "model-00048-of-00048.safetensors", "model.safetensors.index.json", "config.json"]
+dest = "engram"
+
+# 107.6 GiB of weights, 113 GiB once loaded with its KV pool, CUDA graphs and workspaces, and 114 at its peak in use.
+# Measured with Omarchy in Tiny (Hyprland alone), where 3.6 GiB stayed free at the lowest. The full desktop's 8 GiB
+# reserve doesn't fit beside it, so it runs only in Tiny, and large apps don't fit next to it. The recipe's 1M window and images need a headless Spark.
+[[variant]]
+ctx = 262144
+peak_ram_gib = 114
+peak_gpu_gib = 114
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+# The image's kernels are compiled for four streams, which share one pool of the window's positions.
+# At high effort a reply can spend more than 32K tokens thinking, so a smaller cap cuts it off before it answers.
+[server]
+args = ["--parallel", "4", "--max-tokens", "65536", "--thinking", "--reasoning-effort", "high"]

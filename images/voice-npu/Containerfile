@@ -1,0 +1,18 @@
+# The voice server with its transcriber on the Snapdragon X2's NPU (arm64), on the HexEngine image. Speech,
+# voice activity and turn detection stay on the CPU, as in voice-lite.
+# 0.3.2-345
+ARG BASE=ghcr.io/omacom/omarchy-local-ai/hexengine@sha256:e74ba39f7a9763f3c66dc1b952abe3c2406f08719f976c61c3221d4089867d0b
+ARG BUILD=voice-npu-1
+FROM ${BASE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-venv espeak-ng \
+ && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir sherpa-onnx==2.0.3 onnxruntime==1.32.0 numpy==2.4.6
+COPY --chmod=0755 voice-lite/voice-server /usr/bin/voice-server
+COPY voice-lite/voice_npu.py /usr/bin/voice_npu.py
+
+ENV PATH="/opt/venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+EXPOSE 8086
+CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models", "--stt", "hexengine", "--stt-language", "en"]

@@ -8,7 +8,7 @@ on:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'namespace-profile-linux-amd64-16x32' || 'namespace-profile-untrusted-amd64-16x32' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,5 +16,8 @@ jobs:
           python-version: "3.13"
       - name: Validate schema, trust-model rules, artifacts and licenses
         run: ./omarchy-local-ai validate . --online
+      # The engine tests run podman, which Namespace's runners don't carry.
+      - name: Install podman
+        run: command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
       - name: Test engine
         run: ./tests/engine-test.sh

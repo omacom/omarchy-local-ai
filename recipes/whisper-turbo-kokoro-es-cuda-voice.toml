@@ -1,0 +1,50 @@
+name = "Spanish (Spain) Whisper Turbo Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda"
+voice_languages = ["es"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "es", "--tts", "kokoro", "--tts-language", "es"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/whisper-turbo-kokoro-es-cuda-voice-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/whisper-turbo-kokoro-es-cuda-voice-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+license = "mit"
+files = ["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "added_tokens.json", "normalizer.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# The Kokoro model card covers ef_dora under its permissive training-data statement.
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"
+license = "apache-2.0"
+files = ["model.onnx","tokens.txt","voices.bin"]
+dest = "voice/tts"
+
+[[variant]]
+peak_ram_gib = 6
+peak_gpu_gib = 4

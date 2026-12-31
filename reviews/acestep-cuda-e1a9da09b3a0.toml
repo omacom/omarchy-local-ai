@@ -16,4 +16,5 @@ checked = [
   "acceptance (2026-11-20): with --network none it still serves locally and outbound connections fail (DNS fails)",
   "acceptance (2026-11-20): rejects requests without the key (401) and serves them with it (200) on /props and /health; the web page it serves at / needs the key too",
   "acceptance (2026-11-20): stops on SIGTERM in about 0.2 s",
+  "acceptance (2026-12-14, GPT-6 in Codex): the license hash matched. ACE-Step wrote and rendered both songs on the capped N1x using the 0600 secret mount with no key variables in PID 1. Root and models were read-only, outbound HTTPS failed, and /props returned 401 without the key and 200 with it. The server exited 0 on SIGTERM.",
 ]

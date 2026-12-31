@@ -1,7 +1,7 @@
 # ACE Studio and StepFun's ACE-Step 1.5 on acestep.cpp's CUDA build for NVIDIA's unified-memory
 # ARM machines, with the Vulkan recipe's weights: its 4B language model writes the song out, the
 # 2B turbo diffusion transformer renders it in 8 steps, with Qwen3 Embedding 0.6B as its text
-# encoder and its own VAE. Never recommended, only offered.
+# encoder and its own VAE.
 name = "ACE-Step 1.5 Turbo"
 vendor = "ace-step"
 kind = "music"
@@ -22,7 +22,7 @@ files = ["acestep-5Hz-lm-4B-Q8_0.gguf", "acestep-v15-turbo-Q8_0.gguf", "Qwen3-Em
 dest = "acestep"
 model = "."
 
-# Measured: 6.8 GiB of GPU memory at its peak, making a 180 s song in 31 s; none between songs.
+# Measured on the capped N1x: 6.8 GiB peak GPU memory, about 29 s for a 180 s song.
 [[variant]]
-peak_ram_gib = 8
+peak_ram_gib = 9
 peak_gpu_gib = 8

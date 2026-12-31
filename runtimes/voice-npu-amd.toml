@@ -1,0 +1,21 @@
+# The voice server built by Omacom from images/voice-npu-amd (MIT), which transcribes with Parakeet
+# TDT 0.6B v3 on AMD's NPU. Powered by FastFlowLM. Kokoro-82M (TTS), Silero VAD v5 and Smart Turn
+# v3.2 run on the CPU, as in voice-lite.
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-amd@sha256:00957d36a04d72c39fdf5f088b76d91e7deb922287b3253c3f82892b0516eabc"
+tier = "third-party"
+review = "reviews/voice-npu-amd-00957d36a04d.toml"
+api = "voice"
+port = 8086
+command = ["voice-server", "--host", "0.0.0.0", "--port", "8086"]
+health = { probe = ["voice-server", "--health-check", "http://127.0.0.1:8086/health", "--api-key-file", "/tmp/omarchy-local-api-key"] }
+# Writes nothing outside /tmp (read-only root and model mounts).
+# The NPU works in locked memory; with less of it FastFlowLM falls back to the CPU without saying so.
+run = { devices = ["accel"], memlock = "2g", tmpfs = "/tmp" }
+gpus = ["npu-amd-xdna2"]
+arch = "x86_64"
+reserved = ["--host", "--port", "VOICE_API_KEY"]
+
+[inputs]
+model = { arg = "--models" }
+key = { file_arg = "--api-key-file" }
+alias = { arg = "--alias" }

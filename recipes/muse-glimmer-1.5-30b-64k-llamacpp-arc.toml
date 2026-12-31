@@ -1,0 +1,44 @@
+name = "Muse Glimmer 1.5 30B (64K)"
+runtime = "llamacpp-b13468"
+vendor = "meta"
+architecture = "dense"
+input = ["text", "image"]
+# Its chat template refuses any other effort with a 400, and has no way to turn thinking off.
+reasoning_efforts = ["low", "medium", "high", "xhigh"]
+
+[[hardware]]
+gpu = "intel-arc-b390"
+measured = "measurements/muse-glimmer-1.5-30b-64k-llamacpp-arc-b390.toml"
+
+# Meta's quantization-aware INT4 build: the trained 4-bit codes kept losslessly in Q4_K (14.6 GiB),
+# its DFlash 2 drafter (1.8 GiB) and vision projector (1.5 GiB).
+[[artifacts]]
+repo = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+revision = "916bf4e6737f6e99751310a7d4c569f21da516aa"
+license = "apache-2.0"
+files = [
+  "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+]
+model = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+draft = "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+
+[[variant]]
+ctx = 65536
+peak_ram_gib = 22.5
+peak_gpu_gib = 22
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[server]
+# Three drafted tokens match seven on short prompts and beat them after a long one. Omit the host
+# prompt cache to leave room for the desktop.
+args = ["--parallel", "1", "--ubatch-size", "1024", "--flash-attn", "on", "--jinja", "--cache-ram", "0",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--spec-type", "draft-dflash", "--spec-draft-n-max", "3",
+        "--mmproj", "/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", "--mmproj-offload",
+        "--image-max-tokens", "4096"]

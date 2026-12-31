@@ -6,7 +6,7 @@
 # /v1/audio/turn, /props and /health.
 
 ARG BASE=docker.io/library/python@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39
-ARG BUILD=voice-lite-1
+ARG BUILD=voice-lite-2
 
 FROM ${BASE} AS build
 RUN python3 -m venv /opt/venv \
@@ -44,7 +44,7 @@ RUN python3 -m venv /opt/venv \
  && find /opt/venv -type d -name __pycache__ -exec rm -rf {} + \
  && find /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '*.a' \) -delete
 
-FROM ${BASE}
+FROM ${BASE} AS cpu
 # espeak-ng phonemizes text to IPA for Kokoro. Health probes use `voice-server --health-check`.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends espeak-ng \
@@ -62,3 +62,16 @@ LABEL org.opencontainers.image.licenses="MIT"
 
 EXPOSE 8086
 CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models"]
+
+# Build the optional CUDA Kokoro image with --target cuda.
+FROM cpu AS cuda
+COPY requirements-cuda.txt /tmp/requirements-cuda.txt
+RUN /usr/local/bin/python -m pip install --no-cache-dir --no-deps \
+      --target /opt/ort-gpu -r /tmp/requirements-cuda.txt \
+ && rm -rf /opt/ort-gpu/nvidia/cu13/include /opt/ort-gpu/nvidia/cudnn/include
+ENV PYTHONPATH="/opt/ort-gpu"
+LABEL org.opencontainers.image.description="Voice Lite speech server with CUDA Kokoro TTS"
+LABEL org.opencontainers.image.licenses="MIT AND LicenseRef-NVIDIA-CUDA AND LicenseRef-NVIDIA-cuDNN"
+CMD ["voice-server", "--host", "0.0.0.0", "--port", "8086", "--models", "/models", "--tts-device", "cuda"]
+
+FROM cpu

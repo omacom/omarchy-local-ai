@@ -1,0 +1,58 @@
+recipe = "whisper-small-kokoro-zh-tw-cpu-voice"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:7892aa9541578c7178a88b37530cb3f224eac3e65111e7fdd3a880da2f5acc59"
+load_seconds = 1.163
+fileset = "0a95aefd46797b9b"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete cmn_hans_cn.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "cpu"
+ram_class = 32
+system = "Dell Inc. XPS 16 DA16260"
+kernel = "7.3.6-17-omarchy"
+cpu = "Intel(R) Core(TM) Ultra X7 358H"
+
+[memory]
+peak_cgroup_gib = 1.508
+min_available_during_bench_gib = 23.5
+total_gib = 30.9
+
+[voice]
+listening_note = "The maintainer listened to the wave 1 default voice on 2026-12-15."
+language = "zh-TW"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 686.0
+first_audio_p90_ms = 967.0
+tts_rtf = 0.1644
+stt_samples = 945
+stt_split = "cmn_hans_cn"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "87c0aebbe183f3a36ac87b5c3421b6ab57036824744ff695029a3f858e7622fd"
+stt_metric = "cer"
+stt_error = 0.122339
+stt_p50_ms = 901.5
+stt_p90_ms = 1079.4
+roundtrip_metric = "cer"
+roundtrip_error = 0.116246
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "Systran/faster-whisper-small"
+revision = "536b0662742c02347bc0e980a01041f333bce120"
+
+[[artifacts]]
+repo = "csukuangfj/kokoro-multi-lang-v1_0"
+revision = "f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b"

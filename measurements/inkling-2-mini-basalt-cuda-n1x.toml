@@ -1,0 +1,49 @@
+recipe = "inkling-2-mini-basalt-cuda"
+measured_at = "2026-12-20"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda@sha256:1f2c66690f68d8829a1aac1ba3fa31059d65fa5efbf511c2769fb39f2f3cc0fb"
+ctx = 262144
+load_seconds = 12.0
+fileset = "5a9d70c1837d4573"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-n1x"
+gpu = "nvidia-n1x"
+ram_class = 64
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 20.9
+min_available_during_bench_gib = 27.7
+total_gib = 57.5
+
+[short]
+prompt_tokens = 44
+completion_tokens = 324
+ttft_s = 0.76
+prefill_tok_s = 57.8
+decode_tok_s = 76.9
+total_s = 4.96
+
+[long]
+prompt_tokens = 38585
+completion_tokens = 512
+ttft_s = 11.12
+prefill_tok_s = 3469.7
+decode_tok_s = 83.2
+total_s = 17.26
+
+[edit]
+prompt_tokens = 2889
+completion_tokens = 512
+ttft_s = 2.69
+prefill_tok_s = 1072.2
+decode_tok_s = 131.0
+total_s = 6.6
+
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"

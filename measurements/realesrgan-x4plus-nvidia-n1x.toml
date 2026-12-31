@@ -1,0 +1,28 @@
+recipe = "realesrgan-x4plus-nvidia"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/upscale@sha256:4575b6a18e155bfd611973789902db52fe3dfc674818e2f67055895e44d26ef6"
+load_seconds = 0.5
+fileset = "3e6139fa67cfb7dc"
+method = "the upscale image with this recipe's arguments, run beside the engine: 1 warmup, then tools/bench's 512x512 picture 3 times through /v1/images/upscale, the median kept"
+
+[machine]
+platform = "aarch64-n1x"
+gpu = "nvidia-n1x"
+ram_class = 64
+system = "Dell Inc. XPS 16 DX16263"
+kernel = "7.3.8-13-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+min_available_during_bench_gib = 48.3
+total_gib = 57.5
+peak_gpu_gib = 1.9
+
+[upscale]
+size = 512
+seconds = 4.96
+
+[[artifacts]]
+repo = "edgetools/realesrgan"
+revision = "b8b8b5de432a09da4ef74279243dcdd66c82d484"

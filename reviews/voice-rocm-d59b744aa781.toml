@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-rocm@sha256:d59b744aa78150121d30c2428d25aed56ca72fc70573c92630185cab6ec8ad11"
+publisher = "Omacom"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "voice-rocm-2-190"
+source = "https://github.com/omacom/omarchy-local-ai/tree/e4e89029951403c4e853e3401d24addde846f492/images/voice-rocm"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/e4e89029951403c4e853e3401d24addde846f492/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: Voice is MIT. Edda weights are Apache-2.0, based on MIT-licensed Whisper Turbo. Supertonic 3 INT8 uses BigScience Open RAIL-M. The PyTorch wheel retains its notices. AMD ROCm lists its component licenses at https://rocmdocs.amd.com/en/latest/about/license.html.",
+  "CI published this native x86_64 digest in https://github.com/omacom/omarchy-local-ai/actions/runs/49347234666. Acceptance used the exact image on a 64 GB Strix Halo.",
+  "The container ran with a read-only root and internal network. Public TCP egress failed. Missing and wrong keys got 401, the file-mounted key got 200, and the key was absent from PID 1's environment. SIGTERM stopped the recorded process with exit status 0.",
+  "Edda ran on ROCm with FP16 weights. Supertonic ran on CPU and advertised woman first and man second. VoxLingua107 identified all 24 complete F1 replies as Danish.",
+]

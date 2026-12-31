@@ -104,6 +104,8 @@ class TestMirrorWeights(unittest.TestCase):
           seen_auth["mirror"].append(auth)
           if mode["mirror"] == "corrupt":
             body = b"X" * len(payload)
+          elif mode["mirror"] == "oversized":
+            body = b"X" * 8 * len(payload)
           elif mode["mirror"] == "404":
             self.send_response(404)
             self.end_headers()
@@ -172,6 +174,16 @@ class TestMirrorWeights(unittest.TestCase):
       pathlib.Path(part).write_bytes(payload[:100])
       with patch.object(a, "weight_urls", return_value=urls):
         a.download(record, _DummyProgress())
+      self.assertEqual(pathlib.Path(a.blob_path(record)).read_bytes(), payload)
+
+      # 4. A mirror sending more than the published size -> none of the excess is written, falls over to origin
+      os.unlink(a.blob_path(record))
+      mode["mirror"] = "oversized"
+      mode["bad_cr"] = False
+      prog = _DummyProgress()
+      with patch.object(a, "weight_urls", return_value=urls), patch.object(a.time, "sleep"):
+        a.download(record, prog)
+      self.assertEqual(prog.added, len(payload))
       self.assertEqual(pathlib.Path(a.blob_path(record)).read_bytes(), payload)
     finally:
       srv.shutdown()

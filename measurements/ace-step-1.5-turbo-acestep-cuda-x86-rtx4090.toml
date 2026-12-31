@@ -1,0 +1,32 @@
+recipe = "ace-step-1.5-turbo-acestep-cuda-x86"
+measured_at = "2026-12-13"
+image = "ghcr.io/omacom/omarchy-local-ai/acestep-cuda-x86@sha256:7e5bdcc416f9c5cbd4f6d4a7a566b36c6c5a94641f7895f85d06a046babfbd29"
+load_seconds = 4.6
+fileset = "75ca030f848772d4"
+method = "60 s and 180 s songs with the same supplied lyrics and seed through /lm and /synth, 8 diffusion steps, MP3 duration verified with ffprobe; sampled the server's driver memory and MemAvailable every half second with the desktop active"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4090"
+ram_class = 64
+vram_class = 24
+system = "Micro-Star International Co., Ltd. MS-7D75"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 9 7950X 16-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.0
+min_available_during_bench_gib = 52.6
+total_gib = 62.4
+peak_gpu_gib = 7.0
+
+[music]
+song_60s_written_s = 5.53
+song_60s_rendered_s = 3.52
+song_180s_written_s = 9.53
+song_180s_rendered_s = 4.27
+
+[[artifacts]]
+repo = "Serveurperso/ACE-Step-1.5-GGUF"
+revision = "666ac70204440867d8c01ba4b119cc79c95b370a"

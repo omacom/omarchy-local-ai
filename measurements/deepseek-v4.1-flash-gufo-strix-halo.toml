@@ -1,0 +1,52 @@
+recipe = "deepseek-v4.1-flash-gufo"
+measured_at = "2026-12-24"
+image = "ghcr.io/omacom/omarchy-local-ai/gufo@sha256:011a4f3b88f28fb105e975bcbfccc3d845d7e180f2ede194fd3d235e2e903704"
+ctx = 1048576
+load_seconds = 30.0
+fileset = "e1b275b97663b746"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "amd-strix-halo"
+ram_class = 192
+system = "HP HP ZBook Ultra G3a 16 inch Mobile Workstation PC"
+kernel = "7.3.6-13-omarchy"
+cpu = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+
+[memory]
+observed_at_load_gib = 165.8
+min_available_during_bench_gib = 12.0
+total_gib = 188.0
+
+[short]
+prompt_tokens = 32
+completion_tokens = 66
+ttft_s = 0.29
+prefill_tok_s = 108.7
+decode_tok_s = 47.6
+total_s = 1.66
+
+[long]
+prompt_tokens = 32823
+completion_tokens = 512
+ttft_s = 23.49
+prefill_tok_s = 1397.1
+decode_tok_s = 28.9
+total_s = 41.2
+
+[edit]
+prompt_tokens = 2247
+completion_tokens = 512
+ttft_s = 2.29
+prefill_tok_s = 979.2
+decode_tok_s = 82.1
+total_s = 8.52
+
+[[artifacts]]
+repo = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
+revision = "d84dcdef7b153330554f89c54070152486b12b8f"
+
+[[artifacts]]
+repo = "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF"
+revision = "8b218357ba980f6f20a235683ab4084b402a58a3"

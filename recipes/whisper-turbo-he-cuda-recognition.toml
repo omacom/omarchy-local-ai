@@ -1,0 +1,42 @@
+name = "Hebrew Whisper Turbo Recognition"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda-recognition"
+voice_languages = ["he"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "he", "--tts", "none", "--tts-language", "he"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/whisper-turbo-he-cuda-recognition-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/whisper-turbo-he-cuda-recognition-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "openai/whisper-large-v3-turbo"
+revision = "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"
+license = "mit"
+files = ["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.json", "merges.txt", "added_tokens.json", "normalizer.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

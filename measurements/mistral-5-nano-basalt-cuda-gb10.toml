@@ -1,0 +1,49 @@
+recipe = "mistral-5-nano-basalt-cuda"
+measured_at = "2026-12-19"
+image = "ghcr.io/omacom/omarchy-local-ai/basalt-cuda@sha256:1f2c66690f68d8829a1aac1ba3fa31059d65fa5efbf511c2769fb39f2f3cc0fb"
+ctx = 262144
+load_seconds = 14.0
+fileset = "eeefd557dfb299fb"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-2-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 57.4
+min_available_during_bench_gib = 53.6
+total_gib = 121.9
+
+[short]
+prompt_tokens = 43
+completion_tokens = 370
+ttft_s = 0.35
+prefill_tok_s = 122.6
+decode_tok_s = 64.9
+total_s = 6.03
+
+[long]
+prompt_tokens = 30974
+completion_tokens = 512
+ttft_s = 10.53
+prefill_tok_s = 2940.4
+decode_tok_s = 51.6
+total_s = 20.44
+
+[edit]
+prompt_tokens = 2162
+completion_tokens = 512
+ttft_s = 1.53
+prefill_tok_s = 1416.5
+decode_tok_s = 69.7
+total_s = 8.86
+
+[[artifacts]]
+repo = "jesdga/Mistral-5-Nano-Basalt"
+revision = "3a5683425369909fd2b9cb48fb8793567c6e156b"

@@ -1,0 +1,54 @@
+# Black Forest Labs' FLUX.2 [klein] 4B on stable-diffusion.cpp's Vulkan build for discrete NVIDIA GPUs
+# the CUDA build leaves out (Pascal to Turing): the same weights and settings as flux2-klein-4b-sdcpp.
+# It makes new images and changes one by an instruction, given the picture as a reference image.
+name = "FLUX.2 Klein 4B"
+vendor = "bfl"
+kind = "image"
+edit = true
+runtime = "sdcpp-nvidia"
+# What a setup downloads: the files the artifacts below pin, not the runtime image.
+download_gib = 8.3
+
+# The runtime is for older cards than this one, measured with the runtime's image and settings.
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/flux2-klein-4b-sdcpp-nvidia-rtx4090.toml"
+
+[[artifacts]]
+repo = "leejet/FLUX.2-klein-4B-GGUF"
+revision = "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd"
+license = "apache-2.0"
+files = ["flux-2-klein-4b-Q8_0.gguf"]
+model = "flux-2-klein-4b-Q8_0.gguf"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-GGUF"
+revision = "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
+license = "apache-2.0"
+files = ["Qwen3-4B-Q8_0.gguf"]
+text_encoder = "Qwen3-4B-Q8_0.gguf"
+
+[[artifacts]]
+repo = "Comfy-Org/flux2-klein-4B"
+revision = "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
+license = "apache-2.0"
+files = ["split_files/vae/flux2-vae.safetensors"]
+vae = "split_files/vae/flux2-vae.safetensors"
+
+# Measured on an RTX 4090 at 1024x1024: 8.4 GiB of VRAM at its peak, and 9.3 GiB with fp16, bf16 and
+# cooperative matrices off, as on Pascal.
+[[variant]]
+peak_ram_gib = 6
+peak_gpu_gib = 10
+
+# For an 8 GB card: --offload-to-cpu keeps the weights in RAM and loads each onto the card when it's
+# needed, and --max-vram leaves room for the desktop. Measured the same way: 5.7 GiB of VRAM, and
+# about 8 GiB of RAM.
+[[variant]]
+peak_ram_gib = 8
+peak_gpu_gib = 6.5
+args = ["--offload-to-cpu", "--max-vram", "5"]
+
+# Tiled VAE decoding, as in flux2-klein-4b-sdcpp.
+[server]
+args = ["--cfg-scale", "1.0", "--steps", "4", "--sampling-method", "euler", "--vae-tiling", "--vae-tile-size", "512"]

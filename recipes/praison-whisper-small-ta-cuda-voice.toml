@@ -1,0 +1,58 @@
+name = "Tamil PraisonAI Whisper Small + Piper Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cuda"
+voice_languages = ["ta"]
+
+[server]
+args = ["--stt", "whisper-gpu", "--stt-language", "ta", "--tts", "piper-native", "--tts-language", "ta"]
+
+[[hardware]]
+gpu = "nvidia-rtx4090"
+measured = "measurements/praison-whisper-small-ta-cuda-voice-rtx4090.toml"
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/praison-whisper-small-ta-cuda-voice-gb10.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "mervinpraison/whisper-small-tamil-fleurs"
+revision = "d820a4b3d87062ec29447a6db2ee323c63b653c2"
+license = "apache-2.0"
+files = ["config.json", "generation_config.json", "model.safetensors", "processor_config.json", "tokenizer.json", "README.md"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Compatible tokenizer settings from the original Whisper Small model.
+repo = "openai/whisper-small"
+revision = "973afd24965f72e36ca33b3055d56a652f456b4d"
+license = "apache-2.0"
+files = ["tokenizer_config.json"]
+dest = "voice/stt/whisper-gpu"
+
+[[artifacts]]
+# Tamil OpenSLR recordings CC BY-SA 4.0, Hi-Fi TTS reader 92 base CC BY 4.0. MODEL_CARD accompanies the voice.
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"
+license = "mit"
+files = ["ta/ta_IN/google/medium/ta_IN-google-medium.onnx", "ta/ta_IN/google/medium/ta_IN-google-medium.onnx.json", "ta/ta_IN/google/medium/MODEL_CARD"]
+dest = "voice/tts/piper-native"
+
+[[variant]]
+peak_ram_gib = 7
+peak_gpu_gib = 5

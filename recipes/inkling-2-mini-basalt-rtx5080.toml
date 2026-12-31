@@ -1,0 +1,31 @@
+name = "Inkling 2 Mini (Basalt, RTX 5080)"
+runtime = "basalt-cuda-x86"
+vendor = "thinkingmachines"
+architecture = "moe"
+download_gib = 18
+input = ["text", "image"]
+
+[[hardware]]
+gpu = "nvidia-rtx5080"
+measured = "measurements/inkling-2-mini-basalt-rtx5080.toml"
+
+[[artifacts]]
+repo = "jesdga/Inkling-2-Mini-Basalt"
+revision = "9a5ef396a53796613dac88d671324d4d987e349c"
+license = "apache-2.0"
+files = ["Inkling-2-Mini-NVFP4-MX8.basalt"]
+model = "Inkling-2-Mini-NVFP4-MX8.basalt"
+
+[[variant]]
+ctx = 131072
+peak_ram_gib = 22
+peak_gpu_gib = 12.75
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+
+# The 2,304 MiB VRAM reserve suits an idle to light desktop.
+[server]
+args = ["--kv", "int8", "--vision", "dynamic", "--vram-reserve-mib", "2304", "--ram-reserve-mib", "8192", "--fit-max-tokens"]

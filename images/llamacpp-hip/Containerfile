@@ -1,0 +1,156 @@
+# llama.cpp's llama-server, built with HIP/ROCm for AMD Strix Halo (gfx1151),
+# published as ghcr.io/omacom/omarchy-local-ai/llamacpp-hip.
+# Built from ggml-org/llama.cpp at a pinned commit with no patches, using the
+# ROCm 10.2 toolchain and runtime libraries pulled from Arch Linux repositories
+# at build time on top of the pinned base image. Arch's rocblas package is not
+# built with hipBLASLt support, so hipblaslt is intentionally omitted. A single
+# x86-64-v3 (AVX2/FMA/F16C/BMI2) CPU backend is built alongside HIP so layers or
+# experts can run from system RAM when needed. The README's "Build a runtime
+# image" says how to rebuild, publish and pin it.
+
+ARG BASE=docker.io/library/archlinux@sha256:fcee73ea1b96e236248f53a213f71276cc9072d9025b58bce9915e32f19963ae
+
+FROM ${BASE} AS build
+RUN pacman -Syu --noconfirm --needed base-devel cmake ninja git \
+      hip-runtime-amd hipblas rocblas rocm-cmake rocm-llvm curl busybox
+# git describe for COMMIT, which names the published image (<BUILD>-<n>).
+ARG BUILD=b13741
+ARG COMMIT=96585a55b40f7262bffabb0093e13ed3de24f4e7
+RUN git init /src \
+ && git -C /src remote add origin https://github.com/ggml-org/llama.cpp \
+ && git -C /src fetch --depth 1 origin "$COMMIT" \
+ && git -C /src checkout --quiet FETCH_HEAD
+# Native HIP backend targeting AMD Strix Halo (gfx1151, RDNA 3.5 with built-in
+# LLVM WMMA Flash Attention). GGML_HIP_NO_VMM=ON avoids HSA VMM issues on
+# unified-memory APUs; default GGML_CUDA_FA=ON / GGML_CUDA_FA_ALL_QUANTS=OFF
+# compiles the standard FlashAttention KV quant kernels (f16, bf16, q4_0, q8_0,
+# f8_e4m3) without the ~100 MB bloat of all 64 mixed combinations. Host code
+# and a single dynamic CPU backend (loaded from /usr/bin) target x86-64-v3
+# (AVX2/FMA/F16C/BMI2) without -ffast-math so IEEE NaN/Inf handling stays intact.
+ARG AMDGPU_TARGETS=gfx1151
+RUN HIPCXX="$(/opt/rocm/bin/hipconfig -l)/clang" \
+    HIP_PATH="$(/opt/rocm/bin/hipconfig -R)" \
+    ROCM_PATH=/opt/rocm \
+    cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+      -DCMAKE_C_FLAGS="-march=x86-64-v3" -DCMAKE_CXX_FLAGS="-march=x86-64-v3" \
+      -DGGML_HIP=ON -DAMDGPU_TARGETS="$AMDGPU_TARGETS" -DGPU_TARGETS="$AMDGPU_TARGETS" \
+      -DGGML_HIP_NO_VMM=ON -DGGML_HIP_GRAPHS=ON \
+      -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=OFF \
+      -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_F16C=ON -DGGML_FMA=ON -DGGML_AVX2=ON -DGGML_BMI2=ON \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_OPENSSL=OFF \
+ && cmake --build /build -j"$(nproc)" \
+ && DESTDIR=/out cmake --install /build --strip \
+ && find /out/usr/bin -type f ! -name llama-server ! -name 'libggml-*.so' -delete \
+ && rm -rf /out/usr/lib/cmake /out/usr/lib/pkgconfig \
+ && find /out/usr/lib -maxdepth 1 -type f -name 'libllama-*-impl.so*' ! -name 'libllama-server-impl.so*' -delete
+# The licenses of llama.cpp, ggml and the third-party code built in.
+RUN mkdir -p /licenses \
+ && cd /src \
+ && find . -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) -print \
+    | while read -r file; do install -Dm644 "$file" "/licenses/${file#./}"; done
+# Stage a minimal runtime rootfs carrying only the ROCm runtime libraries,
+# gfx1151/gfx11-generic and common rocBLAS Tensile kernels, rocm-device-libs
+# bitcode, libgomp, curl, busybox (sh/ls/grep/env/awk/sed/cat for health probes
+# and CI), ldd, their exact shared library dependencies, and the Arch package
+# and SPDX license texts for every staged file.
+RUN set -euo pipefail \
+ && mkdir -p /rootfs/usr/bin /rootfs/usr/lib /rootfs/etc /rootfs/tmp \
+             /rootfs/opt/rocm/lib/rocblas/library /rootfs/opt/rocm/lib/llvm/lib \
+             /rootfs/usr/share/libdrm /rootfs/usr/share/licenses/spdx \
+ && chmod 1777 /rootfs/tmp \
+ && ln -s usr/bin /rootfs/bin \
+ && ln -s usr/bin /rootfs/sbin \
+ && ln -s usr/lib /rootfs/lib \
+ && ln -s usr/lib /rootfs/lib64 \
+ && printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nvideo:x:986:\nrender:x:989:\nnobody:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && printf '/usr/lib\n/opt/rocm/lib\n/opt/rocm/lib/llvm/lib\n' > /rootfs/etc/ld.so.conf \
+ && install -Dm755 /usr/bin/busybox /rootfs/usr/bin/busybox \
+ && for cmd in sh ls grep env awk sed cat; do ln -s busybox "/rootfs/usr/bin/$cmd"; done \
+ && printf '#!/bin/sh\nLD_TRACE_LOADED_OBJECTS=1 exec /usr/lib/ld-linux-x86-64.so.2 "$@"\n' > /rootfs/usr/bin/ldd \
+ && chmod 0755 /rootfs/usr/bin/ldd \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && install -Dm644 /usr/share/libdrm/amdgpu.ids /rootfs/usr/share/libdrm/amdgpu.ids \
+ && cp -a /opt/rocm/.info /rootfs/opt/rocm/.info \
+ && mkdir -p /rootfs/opt/rocm/amdgcn && cp -a /opt/rocm/amdgcn/bitcode /rootfs/opt/rocm/amdgcn/bitcode \
+ && find /opt/rocm/lib/rocblas/library -maxdepth 1 -type f \
+      \( -name '*gfx1151*' -o -name '*gfx11-generic*' -o ! -name '*gfx*' \) \
+      -exec cp -a -t /rootfs/opt/rocm/lib/rocblas/library/ {} + \
+ && for f in /opt/rocm/lib/libamdhip64.so* /opt/rocm/lib/libhsa-runtime64.so* \
+             /opt/rocm/lib/librocblas.so* /opt/rocm/lib/libhipblas.so* \
+             /opt/rocm/lib/libamd_comgr.so*; do \
+      if [ -e "$f" ]; then cp -a "$f" /rootfs/opt/rocm/lib/; fi; \
+    done \
+ && LD_LIBRARY_PATH=/out/usr/lib:/opt/rocm/lib:/opt/rocm/lib/llvm/lib \
+    ldd /out/usr/bin/llama-server /out/usr/bin/libggml-*.so /out/usr/lib/*.so* \
+        /usr/bin/curl /usr/lib/libgomp.so.1 \
+        /opt/rocm/lib/libamdhip64.so /opt/rocm/lib/libhsa-runtime64.so.1 \
+        /opt/rocm/lib/librocblas.so /opt/rocm/lib/libhipblas.so \
+        /opt/rocm/lib/libamd_comgr.so \
+    | awk '/=> \// { print $3 } /^\t\// { print $1 }' | grep -v '^/out/' | sort -u \
+    | while read -r lib; do \
+        real=$(readlink -f "$lib"); \
+        base=$(basename "$lib"); rbase=$(basename "$real"); \
+        case "$real" in \
+          /opt/rocm/*) \
+            ldir=$(cd "$(dirname "$lib")" && pwd); \
+            rdir=$(dirname "$real"); \
+            mkdir -p "/rootfs$rdir" "/rootfs$ldir"; \
+            [ -e "/rootfs$real" ] || cp -a "$real" "/rootfs$real"; \
+            if [ "$ldir/$base" != "$real" ] && [ ! -L "/rootfs$ldir/$base" ] && [ ! -e "/rootfs$ldir/$base" ]; then \
+              if [ "$ldir" = "$rdir" ]; then ln -s "$rbase" "/rootfs$ldir/$base"; else ln -s "$real" "/rootfs$ldir/$base"; fi; \
+            fi ;; \
+          *) \
+            [ -e "/rootfs/usr/lib/$rbase" ] || cp -a "$real" "/rootfs/usr/lib/$rbase"; \
+            [ "$base" = "$rbase" ] || [ -L "/rootfs/usr/lib/$base" ] || ln -s "$rbase" "/rootfs/usr/lib/$base" ;; \
+        esac; \
+      done \
+ && cp -a /usr/lib/libgomp.so.1* /rootfs/usr/lib/ \
+ && find /rootfs/usr /rootfs/opt -type f | sed 's|^/rootfs||' | xargs -r pacman -Qoq | sort -u \
+    | while read -r pkg; do \
+        found=0; \
+        if [ -d "/usr/share/licenses/$pkg" ]; then \
+          cp -a "/usr/share/licenses/$pkg" /rootfs/usr/share/licenses/; \
+          found=1; \
+        fi; \
+        for tok in $(pacman -Qi "$pkg" | awk -F': ' '/^Licenses/{print $2}'); do \
+          case "$tok" in \
+            GPL)   spdx=GPL-2.0-or-later ;; \
+            GPL2)  spdx=GPL-2.0-only ;; \
+            LGPL)  spdx=LGPL-2.1-or-later ;; \
+            LGPL3) spdx=LGPL-3.0-or-later ;; \
+            *)     spdx="$tok" ;; \
+          esac; \
+          if [ -f "/usr/share/licenses/spdx/$spdx.txt" ]; then \
+            install -Dm644 "/usr/share/licenses/spdx/$spdx.txt" "/rootfs/usr/share/licenses/spdx/$spdx.txt"; \
+            found=1; \
+          fi; \
+        done; \
+        if [ "$found" -eq 0 ]; then \
+          echo "ERROR: no license files staged for package $pkg" >&2; \
+          exit 1; \
+        fi; \
+      done \
+ && cp -a /rootfs /tmp-ld && cp -a /out/usr/lib/* /tmp-ld/usr/lib/ \
+ && ldconfig -r /tmp-ld \
+ && cp -a /tmp-ld/etc/ld.so.cache /rootfs/etc/ld.so.cache \
+ && rm -rf /tmp-ld \
+ && find /rootfs -exec touch -h -d @0 {} +
+
+FROM scratch
+COPY --from=build /rootfs/ /
+COPY --from=build /out/usr/bin/ /usr/bin/
+COPY --from=build /out/usr/lib/ /usr/lib/
+COPY --from=build /licenses /usr/share/licenses/llama.cpp
+ENV PATH=/usr/bin:/bin \
+    ROCM_PATH=/opt/rocm \
+    HIP_PLATFORM=amd \
+    HOME=/tmp \
+    LD_LIBRARY_PATH=/usr/lib:/opt/rocm/lib:/opt/rocm/lib/llvm/lib
+LABEL org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai"
+LABEL org.opencontainers.image.description="llama.cpp's llama-server, built with HIP/ROCm for AMD Strix Halo (gfx1151) in omarchy-local-ai"
+LABEL org.opencontainers.image.licenses="MIT AND NCSA AND (Apache-2.0 WITH LLVM-exception) AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND GPL-2.0-only AND GPL-2.0-or-later AND (GPL-3.0-or-later WITH GCC-exception-3.1) AND LGPL-2.1-only AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND Zlib AND curl AND MIT-open-group AND Unicode-3.0 AND NAIST-2003"
+EXPOSE 8080
+CMD ["llama-server", "--host", "0.0.0.0", "--port", "8080"]

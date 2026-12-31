@@ -1,0 +1,46 @@
+name = "Hungarian Parakeet + Piper Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cpu"
+voice_languages = ["hu"]
+
+[server]
+args = ["--stt", "parakeet", "--stt-language", "hu", "--tts", "piper-native", "--tts-language", "hu"]
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/parakeet-hu-cpu-voice-panther-lake.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+revision = "ed5d745623472f97cfc2e6c2916ee248798fc5a8"
+license = "cc-by-4.0"
+files = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+dest = "voice/stt"
+
+[[artifacts]]
+# Berta recordings CC0, Hi-Fi TTS reader 92 base CC BY 4.0. MODEL_CARD accompanies the voice.
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"
+license = "mit"
+files = ["hu/hu_HU/berta/medium/hu_HU-berta-medium.onnx", "hu/hu_HU/berta/medium/hu_HU-berta-medium.onnx.json", "hu/hu_HU/berta/medium/MODEL_CARD"]
+dest = "voice/tts/piper-native"
+
+[[variant]]
+peak_ram_gib = 3
+peak_gpu_gib = 0

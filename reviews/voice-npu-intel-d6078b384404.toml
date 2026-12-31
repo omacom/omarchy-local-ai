@@ -1,0 +1,14 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-npu-intel@sha256:d6078b384404dbfd89cd088208eaa93e6caa2b601259b2831f506f9e769e8d07"
+publisher = "Omacom"
+reviewer = "Claude Opus 5.6 in Claude Code"
+date = "2026-12-27"
+version = "voice-npu-intel-1-358"
+source = "https://github.com/omacom/omarchy-local-ai/tree/0cab638108e941600dd9e418f0de2f804afae8ab/images/voice-npu-intel"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/0cab638108e941600dd9e418f0de2f804afae8ab/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: Voice Lite and ONNX Runtime are MIT, OpenVINO is Apache-2.0, sherpa-onnx is Apache-2.0, and eSpeak NG is GPL-3.0. The runtime loads the recipe's independently pinned weights.",
+  "CI published the amd64 image in https://github.com/omacom/omarchy-local-ai/actions/runs/52045927430.",
+  "On an XPS 16 DA16260 with a Core Ultra X7 358H, the engine ran the published image rootless with a read-only root, all capabilities dropped and NoNewPrivileges. External TCP egress failed. The API replied 401 without a key and 200 with the mounted key, which was absent from the arguments and environment. Stopping it exited with code 0.",
+  "The pinned Parakeet, Kokoro, Silero and Smart Turn weights loaded, the encoder from the copy compiled at setup. 40 clips were transcribed at 2.2% word errors, a median 126 ms each. After 12 s idle a transcript took 125 ms.",
+]

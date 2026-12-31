@@ -1,7 +1,5 @@
 # Tongyi-MAI's Z-Image Turbo, a diffusion transformer distilled to 8 steps, on stable-diffusion.cpp's
-# CUDA build for NVIDIA's unified-memory ARM machines. The transformer is Comfy-Org's INT8 file,
-# which the CUDA build runs on its integer kernels: 10 s an image on the N1x, where the Q8_0 GGUF
-# the Vulkan recipe uses takes 17 s and the bf16 file 19 s.
+# CUDA build for NVIDIA's unified-memory ARM machines. Its integer kernels run Comfy-Org's INT8 transformer.
 name = "Z-Image Turbo"
 kind = "image"
 runtime = "sdcpp-cuda"
@@ -29,9 +27,9 @@ license = "apache-2.0"
 files = ["Qwen3-4B-Instruct-2507-Q8_0.gguf"]
 text_encoder = "Qwen3-4B-Instruct-2507-Q8_0.gguf"
 
-# Measured: 13.3 GiB of GPU memory at its peak, generating at 1024x1024 in 10.0 s.
+# The 48 GB capped N1x run measured a 15.65 GiB model peak.
 [[variant]]
-peak_ram_gib = 15
+peak_ram_gib = 16
 peak_gpu_gib = 15
 
 [server]

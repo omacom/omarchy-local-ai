@@ -2,8 +2,8 @@
 # (Ampere, Ada Lovelace, Blackwell), as omarchy-local-ai runs it. Built from
 # ServeurpersoCom/acestep.cpp at the same pinned commit and with the same
 # patches as the ARM CUDA image. The driver's libcuda arrives through CDI;
-# the image carries only the CUDA runtime libraries ace-server links, which
-# NVIDIA's CUDA EULA lists as redistributable (Attachment A).
+# the image carries only the CUDA runtime libraries the CUDA backend links,
+# which NVIDIA's CUDA EULA lists as redistributable (Attachment A).
 
 # CUDA 13.4.3, the toolkit matching the 615 driver's CUDA 13.4, on Ubuntu 24.04.
 ARG BUILD_BASE=docker.io/nvidia/cuda@sha256:5626a7d0ecafe3e7c115a452f6b05f20f214f8509346196a7835b205dc5b7fd9
@@ -12,27 +12,33 @@ FROM ${BUILD_BASE} AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl busybox-static \
  && rm -rf /var/lib/apt/lists/*
-ARG COMMIT=973517be024ff8b6bbd50e0adc9e308ab2ed71b3
+ARG COMMIT=dea01b490beb0a58dfd6d4b8d37bfb8392236176
 RUN git clone https://github.com/ServeurpersoCom/acestep.cpp /src \
  && git -C /src checkout --quiet "$COMMIT" \
  && git -C /src submodule update --quiet --init --recursive
 COPY patches/ /patches/
 # Compute capabilities 8.6 (Ampere), 8.9 (Ada Lovelace), 12.0 (Blackwell) and 12.0 PTX for forward compatibility.
 # -real avoids embedding unused PTX for 8.6 and 8.9; --compress-mode=size --concat compresses the multi-arch fatbin with zstd.
-# The CPU side stays generic x86-64 so the build does not depend on the builder CPU.
+# Per-ISA dynamic CPU backends (GGML_BACKEND_DL=ON, GGML_CPU_ALL_VARIANTS=ON) are selected at startup, so the image runs on any x86-64.
 ARG CUDA_ARCHITECTURES="86-real;89-real;120"
 RUN git -C /src apply /patches/*.patch \
- && cmake -S /src -B /build -DGGML_CUDA=ON -DGGML_NATIVE=OFF -DGGML_CUDA_NCCL=OFF -DBUILD_SHARED_LIBS=OFF \
+ && cmake -S /src -B /build \
+      -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF \
+      -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
+      -DBUILD_SHARED_LIBS=ON \
       -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES" \
       -DCMAKE_CUDA_FLAGS="--compress-mode=size --concat" \
       -DCMAKE_BUILD_TYPE=Release \
  && cmake --build /build --target ace-server -j"$(nproc)" \
- && strip --strip-unneeded /build/ace-server
-# The CUDA libraries ace-server needs at run time, by what it links, with
+ && mkdir -p /out/usr/bin /out/usr/local/lib \
+ && cp -a /build/ace-server /build/libggml-cuda.so /build/libggml-cpu-*.so /out/usr/bin/ \
+ && cp -a /build/libggml.so* /build/libggml-base.so* /out/usr/local/lib/ \
+ && find /out/usr/bin /out/usr/local/lib -type f -exec strip --strip-unneeded {} +
+# The CUDA libraries the CUDA backend needs at run time, by what it links, with
 # cuBLASLt, which cuBLAS loads. Normalized metadata lets Podman deduplicate
 # this layer across all x86 CUDA images. Their packages' copyright files hold the EULA.
 RUN mkdir -p /cuda /licenses/nvidia \
- && ldd /build/ace-server | awk '/\/usr\/local\/cuda/ { print $3 }' \
+ && LD_LIBRARY_PATH=/build ldd /build/libggml-cuda.so | awk '/\/usr\/local\/cuda/ { print $3 }' \
     | while read -r lib; do cp -L "$lib" /cuda/; done \
  && cp -L /usr/local/cuda/lib64/libcublasLt.so.13 /cuda/ \
  && chmod 0644 /cuda/* \
@@ -63,9 +69,9 @@ RUN set -eu \
  && printf '#!/bin/sh\nLD_TRACE_LOADED_OBJECTS=1 exec /lib64/ld-linux-x86-64.so.2 "$@"\n' > /rootfs/usr/bin/ldd \
  && chmod 0755 /rootfs/usr/bin/ldd \
  && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
- && ldd /build/ace-server /usr/bin/curl /usr/lib/x86_64-linux-gnu/libgomp.so.1 2>/dev/null \
+ && LD_LIBRARY_PATH=/build ldd /build/ace-server /build/libggml*.so* /usr/bin/curl /usr/lib/x86_64-linux-gnu/libgomp.so.1 2>/dev/null \
     | awk '/=> \// { print $3 } /^\t\// { print $1 }' \
-    | grep -v '^/usr/local/cuda' | sort -u \
+    | grep -v '^/usr/local/cuda' | grep -v '^/build/' | sort -u \
     | while read -r lib; do \
         real=$(readlink -f "$lib"); \
         base=$(basename "$lib"); rbase=$(basename "$real"); \
@@ -77,7 +83,8 @@ RUN set -eu \
         esac; \
       done \
  && cp -a /usr/lib/x86_64-linux-gnu/libgomp.so.1* /rootfs/lib/x86_64-linux-gnu/ \
- && cp -a /rootfs /tmp-ld && cp -a /cuda/* /tmp-ld/usr/local/lib/ \
+ && cp -a /rootfs /tmp-ld \
+ && cp -a /cuda/* /out/usr/local/lib/* /tmp-ld/usr/local/lib/ \
  && ldconfig -r /tmp-ld \
  && cp -a /tmp-ld/etc/ld.so.cache /rootfs/etc/ld.so.cache \
  && rm -rf /tmp-ld \
@@ -87,7 +94,9 @@ FROM scratch
 # Shared CUDA runtime layer first so Podman deduplicates it across x86 CUDA images.
 COPY --from=build /cuda/ /usr/local/lib/
 COPY --from=build /rootfs/ /
-COPY --from=build /build/ace-server /usr/bin/ace-server
+COPY --from=build /out/usr/local/lib/ /usr/local/lib/
+# The backends load from beside the server, in /usr/bin.
+COPY --from=build /out/usr/bin/ /usr/bin/
 COPY --from=build /licenses /usr/share/licenses/acestep.cpp
 COPY patches/ /usr/share/doc/acestep.cpp/patches/
 ENV PATH=/usr/bin:/bin

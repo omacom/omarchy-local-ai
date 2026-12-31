@@ -3,7 +3,7 @@
 # (the architecture, its vision tower, multi-token prediction and the SPARK-4Bit kernels), which
 # upstream doesn't have yet. The image sets AngelSlim's recommended kernel switches. The driver's
 # libcuda arrives through CDI; the image carries only cudart and cuBLAS.
-# The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether
+# The key comes from a mounted secret file and covers every route but /health, which says only whether
 # the model has loaded. --offline keeps the server from fetching anything of its own accord.
 image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-hy4@sha256:b146b900da90ef4311660df4286e779e5c18acb0a0d2ee792c378d941c34860e"
 tier = "third-party"
@@ -22,7 +22,7 @@ reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--w
 model = { arg = "--model" }
 ctx = { arg = "--ctx-size" }
 alias = { arg = "--alias" }
-key = { env = "LLAMA_API_KEY" }
+key = { file_arg = "--api-key-file" }
 temperature = { arg = "--temp" }
 top_p = { arg = "--top-p" }
 top_k = { arg = "--top-k" }

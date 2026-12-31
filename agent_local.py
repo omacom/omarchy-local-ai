@@ -20,14 +20,17 @@ import itertools
 import json
 import math
 import os
+import platform
 import posixpath
 import pty
 import random
 import re
+import secrets
 import select
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -46,9 +49,12 @@ UNIT_PREFIX = "omarchy-agent-local-model-"
 NETWORK_UNIT = "omarchy-agent-local.network"
 NETWORK_NAME = "omarchy-agent-local"
 SECRET = "omarchy-agent-local-key"
+KEY_FILE = "/tmp/omarchy-local-api-key"
 KEY_ENV = "OMARCHY_LOCAL_KEY"
 KEY_PLACEHOLDER = "@OMARCHY_LOCAL_KEY@"
 RESERVE_GIB = 8
+N1X_MIN_RESERVE_GIB = 6
+TINY_RESERVE_GIB = 6
 # Recipes left out of the listings and the recommendations: kept for trying by name, or no longer offered.
 HIDDEN_FLAGS = ("experimental", "retired")
 # This engine's own entry script, which the units and detached setups it writes run by path.
@@ -56,6 +62,14 @@ ENGINE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "omarchy-loca
 # How often a setup rewrites its progress for the panel, and the window its speed is averaged over.
 PROGRESS_PUBLISH_SECONDS = 0.5
 PROGRESS_WINDOW_SECONDS = 4
+# How long a model's unit may take to stop before systemd kills what is left of it. A unit that
+# sets none takes the user manager's default, which Omarchy lowers to 2s (DefaultTimeoutStopSec
+# in user.conf.d/10-faster-shutdown.conf): less than a server holding tens of GiB needs to let
+# them go, so a stop that was asked for ended as a timeout and read as a crash. The stop is
+# podman rm, which gives the server podman's own stop timeout, 10s by default, between SIGTERM
+# and SIGKILL, then removes the container. 30s holds that and the removal after it, so at
+# podman's default the unit needs no StopTimeout= of its own.
+STOP_TIMEOUT_SECONDS = 30
 # Share of a pulled image's compressed size reserved on the bar for unpacking its layers to disk,
 # and the typical wchar-to-compressed ratio used to pace writes within large layers.
 IMAGE_EXTRACT_WEIGHT = 0.4
@@ -93,23 +107,76 @@ if ! log=$(limine-mkinitcpio 2>&1) || grep -q 'mkinitcpio failed for kernel' <<<
   exit 1
 fi
 """
-RAM_CLASSES = (32, 64, 96, 128, 192, 256, 512)
+RAM_CLASSES = (32, 48, 64, 96, 128, 192, 256, 512)
 VRAM_CLASSES = (8, 10, 12, 16, 24, 32, 48, 80, 96)
 STANDARD_INPUTS = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora", "ctx", "alias", "key", "temperature", "top_p", "top_k")
 # The files a recipe's artifacts can name, each reaching the server through the runtime input of
 # the same name: the model, and a draft for speculative decoding (text) or the text encoder and
 # VAE a diffusion model needs beside it (image).
 ROLES = ("model", "draft", "text_encoder", "vae", "audio_vae", "lora")
-# What a recipe serves: text (chat completions, for the agents), images, video, music or voice.
-# Agents, overlays, the default model and tailnet sharing only ever see text models.
-KINDS = ("text", "image", "video", "music", "voice")
+# What a recipe serves: text (chat completions, for the agents), images, video, music, voice or upscale.
+# Agents, overlays and the default model only ever see text models.
+KINDS = ("text", "image", "video", "music", "voice", "upscale")
 # Where best.toml lists each kind's recommendations, in order of preference: the agents' text
-# models, and the models that make pictures, clips, music and speech beside them.
-BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice"}
+# models, and the models that make pictures, clips, music, speech and upscales beside them.
+BEST_FIELDS = {"text": "recipes", "image": "images", "video": "videos", "music": "music", "voice": "voice", "upscale": "upscalers"}
+BEST_USES = {**BEST_FIELDS, "voice-brain": "voice_brains"}
+VOICE_LANGUAGE_RE = re.compile(r"[a-z]{2,3}(?:-[A-Z]{2})?")
+# FLEURS parquet configuration, test row count, and LFS SHA-256 at the pinned revision.
+VOICE_FLEURS_TEST = {
+  "ar": ("ar_eg", 428, "3386d58ff9619c2b1395dcaed0a476363fae15420bc68b7ca4870cffdff9936d"),
+  "bg": ("bg_bg", 658, "add62dde8f667a27f31043d2cae4930e2ea70784783cf61dc271c6b18444c78d"),
+  "bn": ("bn_in", 920, "7193d9b9c3c28add1e4c5ceac84805dba57d6fcd34772e16a76e26a5309443a7"),
+  "ca": ("ca_es", 940, "f2498800706a5c3420058d37db51f3ccc63d5f8486f475d08c847af8b110041b"),
+  "cs": ("cs_cz", 723, "c1ee814b2a5461cd5f87e0a68c522968447b0a5f358ee87d4d149f0434311456"),
+  "el": ("el_gr", 650, "11000f96d937817a47de27343ee0fa816302ed11c3b3329b11137fce0c086d0a"),
+  "et": ("et_ee", 893, "e96286608c13c469a7045d0db2e91a3ebf325ae1e0f47243862fd1b581a530a7"),
+  "fa": ("fa_ir", 871, "e8982e2e5bb7c505c90aed9c5dde5c533076f6b74d1104d250cfc1ae7cb02a36"),
+  "fi": ("fi_fi", 918, "1ebca1177f39a6b5a476ab36b4a250ba29ec0edc32d4737293fc3510ae88d859"),
+  "fil": ("fil_ph", 964, "cf89a30f324ca7c10dcc3d768d24c21966d7c9d66e1e9bc687237413e1cd88e8"),
+  "ga": ("ga_ie", 842, "eeaeba91133348775c1cb93898948cdb07c48343689cf30149ed68054cffa11c"),
+  "he": ("he_il", 792, "a02a744c016aa48289cfc50368e88ed3762df12ccfb330a3b53668db718fdace"),
+  "hi": ("hi_in", 418, "8a0be26c5584c1478233a6f47fb90275c713f72565327ea1da76c9f1cd5dd38b"),
+  "hr": ("hr_hr", 914, "637904a6c94ff0486accffaac28a757a5f5a4d22dbf797be23efb11f92c18251"),
+  "hu": ("hu_hu", 905, "6917a16373dcddd900aebe82e93a49ad3d4548b170d9c714f6f6914fcad34723"),
+  "id": ("id_id", 687, "910017ff324772fdd6fac9c859255b867d90066f098d2b5db6dbab6c530dd7d8"),
+  "is": ("is_is", 46, "e99b8cb31b8cd77b61f1e0e9f7d1f632b13f6c0067dfb54d966fb66be864968c"),
+  "lt": ("lt_lt", 986, "2675b6ad121384ff1a6e913937b9f6dcb2fa275058f4c788d33a3670909bb95d"),
+  "lv": ("lv_lv", 851, "ec808603d8be00cf6cfcea9b55b85a6a28e7724041945692083596a2c39196b4"),
+  "ms": ("ms_my", 749, "e5ed76b594a003367c1999b58217c63d94620eb4bd7493b25179e995d7f534a8"),
+  "ro": ("ro_ro", 883, "7261a11a2aff1ddb2c447b4512eed3368b973ad92ffd586ef38b0c0529e63aef"),
+  "ru": ("ru_ru", 775, "1e5bbee150c05a219c6c318e95d765886d34b4d179e8ab06dbecdb2791ac9a5d"),
+  "sk": ("sk_sk", 792, "8265c95f508b86af5bc225863c592526045a077afad0522e202577860b32e262"),
+  "sl": ("sl_si", 834, "31762cee19d49e36d13ac0b70ebe2dc9ef240b9aea0f80d870d1e75ea1036707"),
+  "sr": ("sr_rs", 700, "f571e333eb716705f4ecabae363c0190a85814c52b4b782a9b9c36c5d98ff9db"),
+  "sw": ("sw_ke", 487, "259850cf7924563885fe8dd7ed459b231b63b65e5f8d63f7cfb37d73d9341293"),
+  "ta": ("ta_in", 591, "6a0ca70812792cb075e20ecef7b69aac173af5f1f4ae37d3a42c58e219ea4bb6"),
+  "th": ("th_th", 1021, "9a7223b0678bf9ce9bf0a716a0e703cceecb0bbb7fe6093c84a1a046b723a802"),
+  "tr": ("tr_tr", 743, "ced63953ed29a51ae618fffb03125c04bdf2b14ea461ccea503406cc61f94d3d"),
+  "uk": ("uk_ua", 750, "6b495a04bc8c630f978f6e3ec071bd08d00958ea7bce524eec90a0b5105b1049"),
+  "ur": ("ur_pk", 299, "0f91bf4eff7ab888a26b6a439b3571ed7422afdba308882eccde940fcacf938b"),
+  "uz": ("uz_uz", 862, "4772b17310b5cd0494d9f33a19140288ea13bad1c44fd8833aca4069b1e8ec07"),
+  "vi": ("vi_vn", 857, "65325be18bef84bb97b5bad1145958ae752919bb0b6696e7cfa8409ef5c46c77"),
+  "de": ("de_de", 862, "3b40c214cabd603f1ddbf3da0499f7780975d6c56b75240f07a8990dbb7a6c07"),
+  "en": ("en_us", 647, "6428a4d04d3aac29e16b45e039bb1470a8bd7aa334cf92f7984c9c520d1f234d"),
+  "es": ("es_419", 908, "f1e8b7f6eecb91d16b79d91bc1838d8b0e5ebc0b37b317e2b58eb8694c64d3c0"),
+  "fr": ("fr_fr", 676, "99a08ff00edbc7b6f040e23b33e49bc4a1fce38f364d50c603227d612fd797ef"),
+  "it": ("it_it", 865, "6b648b2851cd0d0cf50254c9a7ecf8d91d7e41ecdb536f5614b10ef33b6b11a8"),
+  "ja": ("ja_jp", 650, "e954b67e934b9a31d7a74a070a75225379660d50c8d1aacdb755852c57f23e6b"),
+  "ko": ("ko_kr", 382, "1a8319fc61c7996e8c15acde633786de97054e28ae1e463eb13901716176a7ec"),
+  "nl": ("nl_nl", 364, "a89456e5219b9cd311d1fedc9088a8fcaa4724c840de6db32df613a7968b15a1"),
+  "no": ("nb_no", 357, "2f632d6d98efe7500c4cff5932478fefbdd3070cc24a69eb68628f7760bdc00f"),
+  "pl": ("pl_pl", 758, "99b9ac3c34e21290bf1c7cc97715bf448f4bd30275d96b2056b18540b51a1757"),
+  "pt": ("pt_br", 919, "dde5da617c30a9c88703f1095077bc1e263c31190f76d613ba31bdc57602ff49"),
+  "sv": ("sv_se", 759, "efaddda3e8460662b26d07c9fa1e52cbf57fb18365acf5bc232ea1bcf43ed935"),
+  "zh": ("cmn_hans_cn", 945, "87c0aebbe183f3a36ac87b5c3421b6ab57036824744ff695029a3f858e7622fd"),
+  "da": ("da_dk", 930, "0588b3da249eb8e668fa8eee17cf8727a4169fe4359a75bf2919035eea93d5f6"),
+}
+VOICE_FLEURS_REVISION = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
 # How the engine checks a server it just started answers only with the key: an OpenAI-compatible
 # /v1/models that lists the recipe id, stable-diffusion.cpp's model status reporting ready, or
-# acestep.cpp's / sa3-server's / voice-server's list of the models it found.
-APIS = ("openai", "sdcpp", "acestep", "sa3", "voice")
+# acestep.cpp's / sa3-server's / voice-server's / upscale-server's list of the models it found.
+APIS = ("openai", "sdcpp", "acestep", "sa3", "voice", "voice-recognition", "upscale")
 GFX_FAMILIES = {"gfx1151": "amd-strix-halo", "gfx1150": "amd-strix-point"}
 # Linux UAPI constants from <drm/amdgpu_drm.h> for DRM_IOCTL_AMDGPU_INFO / AMDGPU_INFO_DEV_INFO.
 # DRM_IOCTL_AMDGPU_INFO = _IOW('d', 0x45, struct drm_amdgpu_info [32 bytes]) per asm-generic/ioctl.h
@@ -134,7 +201,23 @@ MIN_AMD_UNIFIED_CU = 8
 # named by PCI device id keep that name; any other is intel-xe-<device id>.
 INTEL_FAMILIES = {"0xb080": "intel-arc-b390", "0x64a0": "intel-arc-140v", "0xe20b": "intel-arc-b580"}
 # What a runtime's `gpus` may name besides a GPU class: every GPU of a vendor.
-VENDORS = ("amd", "intel", "nvidia")
+VENDORS = ("amd", "intel", "npu", "nvidia", "qualcomm")
+# The NPUs in x86 processors, by PCI vendor and device (None for any). Their GPUs are other devices,
+# with runtimes of their own.
+NPU_FAMILIES = {("0x1022", "0x17f0"): "npu-amd-xdna2", ("0x8086", None): "npu-intel"}
+# AMD's driver counts an NPU's buffers as locked memory, and runtimes fall back to the CPU without it.
+NPU_MEMLOCK_GIB = 2
+# The device tree names the Snapdragon SoC. On Hexagon v81 each CDSP user process
+# has a 32-bit address space, of which 3.7 GiB is available for model buffers.
+QUALCOMM_NPU_FAMILIES = {"qcom,glymur": "qualcomm-x2-elite"}
+QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x2-elite": 3.7}
+FASTRPC_NODE = "/dev/fastrpc-cdsp"
+DMA_HEAP_NODE = "/dev/dma_heap/system"
+# Firmware packages map each device tree model to its DSP folder in conf.d.
+QCOM_CONFIG_DIR = "/usr/share/qcom"
+# HexEngine opens an unsigned CDSP process. FastRPC cannot use the signed shell for it.
+FASTRPC_SHELL = "fastrpc_shell_unsigned_3"
+SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/+-]+$")
 # Mesa lets its Intel driver address three quarters of RAM, and the kernel's ttm.pages_limit
 # (half of RAM unless raised) caps what the driver may map of it.
 INTEL_MEMORY_SHARE = 0.75
@@ -174,15 +257,16 @@ ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 ARG_RE = re.compile(r"^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-# Run options a runtime may ask for, each mapped to exactly one Quadlet line. Read-only root,
+# Run options a runtime may ask for, mapped to fixed Quadlet directives. Read-only root,
 # capabilities and privileges are not options: every container gets the same. The network is
 # the internal one, except for runtimes whose ranks span two machines (network = "fabric"):
 # they share the host's network namespace to reach each other over the ConnectX-7 link, and
 # their API is bound to loopback by the engine.
 RUN_OPTIONS = {
-  "devices": ("render", "kfd", "cdi-nvidia", "infiniband"),
+  "devices": ("render", "kfd", "cdi-nvidia", "infiniband", "fastrpc", "accel"),
   "group_add": ("keep-groups",),
-  "memlock": ("unlimited",),
+  # The most a user's services can lock is Omarchy's to set: "2g" fits within it, "unlimited" needs `link setup`.
+  "memlock": ("unlimited", f"{NPU_MEMLOCK_GIB}g"),
   "network": ("fabric",),
   # A writable tmpfs at /tmp under the read-only root, for servers that write scratch files there.
   "tmpfs": ("/tmp",),
@@ -261,6 +345,11 @@ def gib(value):
   return value / 2**30
 
 
+def floor_gib(value):
+  """GiB to one decimal, rounded down, so a shortfall never reads as enough: 7.96 is 7.9, not 8.0."""
+  return f"{int(value * 10) / 10:.1f}"
+
+
 def say(message):
   print(message, flush=True)
 
@@ -272,7 +361,7 @@ def _read(path, default=""):
   try:
     with open(path) as handle:
       return handle.read().strip()
-  except OSError:
+  except (OSError, UnicodeDecodeError):
     return default
 
 
@@ -516,13 +605,161 @@ def _nvidia_smi(query, device=None):
   return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def _yaml_pair(text):
+  """Read one block YAML key and value, ignoring a trailing comment. FastRPC's machine
+  files use plain or quoted scalars without escapes."""
+  def scalar(text):
+    if text.startswith(("'", '"')):
+      end = text.find(text[0], 1)
+      if end < 0 or "\\" in text[1:end]:
+        return None, ""
+      return text[1:end], text[end + 1:]
+    end = len(text)
+    for mark in (": ", " #"):
+      if mark in text:
+        end = min(end, text.index(mark))
+    if text[:end].endswith(":"):
+      end -= 1
+    return text[:end].strip(), text[end:]
+  key, rest = scalar(text)
+  if key is None or not rest.startswith(":"):
+    return None
+  value = rest[1:].strip()
+  if not value or value.startswith("#"):
+    return key, ""
+  value, rest = scalar(value)
+  if value is None or (rest.strip() and not rest.strip().startswith("#")):
+    return None
+  return key, value
+
+
+def qualcomm_machines(text):
+  """Map device tree models to DSP_LIBRARY_PATH under the top-level machines key.
+  Only the indented block mappings used in FastRPC's conf.d files are supported."""
+  machines, in_machines, machine, machine_indent = {}, False, None, None
+  for line in text.splitlines():
+    body = line.lstrip(" ")
+    if not body or body.startswith("#"):
+      continue
+    if body.startswith("\t"):
+      return {}
+    indent = len(line) - len(body)
+    pair = _yaml_pair(body)
+    if indent == 0:
+      in_machines, machine = pair == ("machines", ""), None
+    elif in_machines and pair:
+      key, value = pair
+      if machine_indent is None or indent <= machine_indent:
+        machine_indent, machine = indent, (key if not value else None)
+      elif machine is not None and key == "DSP_LIBRARY_PATH":
+        machines[machine] = value
+  return machines
+
+
+def qualcomm_dsp_dir(model, config_dir=QCOM_CONFIG_DIR):
+  """Find the DSP folder selected by the last conf.d file naming this model in filename
+  order. The folder will be bind mounted, so resolve symlinks before checking containment."""
+  root = os.path.realpath(config_dir)
+  conf = os.path.join(root, "conf.d")
+  try:
+    names = sorted(os.listdir(conf), reverse=True)
+  except OSError:
+    return None
+  value = None
+  for name in names:
+    if not name.endswith((".yaml", ".yml")):
+      continue
+    value = qualcomm_machines(_read(os.path.join(conf, name))).get(model)
+    # An explicit empty path clears a mapping from an earlier file.
+    if value is not None:
+      break
+  if not value or os.path.isabs(value):
+    return None
+  folder = os.path.realpath(os.path.join(root, value))
+  if (SAFE_PATH_RE.fullmatch(folder) and folder.startswith(root.rstrip("/") + "/")
+      and os.path.isfile(os.path.join(folder, "cdsp", FASTRPC_SHELL))):
+    return folder
+  return None
+
+
+def qualcomm_npus(dt_root="/sys/firmware/devicetree/base", config_dir=QCOM_CONFIG_DIR):
+  """Keep a supported NPU in the profile even when it lacks device access or firmware,
+  so setup and start can report the problem."""
+  compatible = _read(os.path.join(dt_root, "compatible")).split("\0")
+  family = next((QUALCOMM_NPU_FAMILIES[c] for c in compatible if c in QUALCOMM_NPU_FAMILIES), None)
+  if not family:
+    return []
+  model = _read(os.path.join(dt_root, "model")).rstrip("\0")
+  dsp_dir = qualcomm_dsp_dir(model, config_dir)
+  nodes = (FASTRPC_NODE, DMA_HEAP_NODE)
+  missing = [node for node in nodes if not os.path.exists(node)]
+  closed = [node for node in nodes if node not in missing and not os.access(node, os.R_OK)]
+  if missing:
+    issue = (f"Missing {' and '.join(missing)}. Check the FastRPC and DMA heap drivers "
+             "and the DSP firmware if the compute DSP hasn't started.")
+  elif closed:
+    issue = (f"Cannot read {' and '.join(closed)}. Omarchy's NPU udev rule grants access to the user "
+             "logged in at the machine. Check permissions with getfacl.")
+  elif not dsp_dir:
+    issue = (f"No DSP firmware found for {model or 'unknown model'}. Check the machine's firmware "
+             f"package and its FastRPC mapping in {config_dir}/conf.d.")
+  else:
+    issue = ""
+  memory = QUALCOMM_NPU_MEMORY_GIB[family]
+  return [{
+    "vendor": "qualcomm",
+    "family": family,
+    "render_node": "",
+    "vram_gib": 0,
+    "gtt_gib": 0,
+    "unified": True,
+    "memory_gib": memory,
+    "max_memory_gib": memory,
+    "dsp_dir": dsp_dir or "",
+    "issue": issue,
+    "sysfs": "",
+  }]
+
+
+def npus(accel_root="/sys/class/accel", dev_accel="/dev/accel"):
+  """The NPU in an AMD or Intel processor. Its memory is the machine's own RAM."""
+  found = []
+  for name in sorted(os.listdir(accel_root)) if os.path.isdir(accel_root) else []:
+    vendor, device = (_read(os.path.join(accel_root, name, "device", part)).strip() for part in ("vendor", "device"))
+    family = NPU_FAMILIES.get((vendor, device)) or NPU_FAMILIES.get((vendor, None))
+    if not family:
+      continue
+    node = os.path.join(dev_accel, name)
+    issue = "" if os.access(node, os.R_OK | os.W_OK) else f"Cannot open {node}. Check its permissions with ls -l."
+    if not issue and family.startswith("npu-amd") and user_memlock_bytes() < NPU_MEMLOCK_GIB * 2**30:
+      issue = f"The NPU needs to lock {NPU_MEMLOCK_GIB} GiB of memory, more than this session may. Update Omarchy and restart."
+    memory = round(gib(meminfo().get("MemTotal", 0)) / 2, 2)
+    found.append({"vendor": "npu", "family": family, "render_node": "", "accel_node": node, "vram_gib": 0, "gtt_gib": 0,
+                  "unified": True, "memory_gib": memory, "max_memory_gib": memory, "issue": issue, "sysfs": ""})
+  return found
+
+
+def user_memlock_bytes():
+  """The most memory this user's services can lock: the hard limit of the systemd that starts them."""
+  for pid in filter(str.isdigit, os.listdir("/proc")):
+    folder = f"/proc/{pid}"
+    # Processes come and go meanwhile.
+    with contextlib.suppress(OSError):
+      if _read(f"{folder}/comm").strip() == "systemd" and os.stat(folder).st_uid == os.getuid():
+        match = re.search(r"^Max locked memory\s+\S+\s+(\S+)", _read(f"{folder}/limits"), re.M)
+        if match:
+          return float("inf") if match.group(1) == "unlimited" else int(match.group(1))
+  return 0
+
+
 def nvidia_gpus():
   gpus = []
-  for line in _nvidia_smi("index,name,memory.total,compute_cap,uuid"):
+  for line in _nvidia_smi("index,name,memory.total,compute_cap,uuid,driver_version"):
     parts = [part.strip() for part in line.split(",")]
     if len(parts) < 5:
       continue
     index, name, total_mib, compute_cap, uuid = parts[:5]
+    driver = parts[5] if len(parts) > 5 else ""
     try:
       vram_gib = round(float(total_mib) / 1024, 2)
     except ValueError:
@@ -540,6 +777,7 @@ def nvidia_gpus():
       "max_memory_gib": vram_gib,
       "vram_class": vram_class(vram_gib),
       "compute_cap": compute_cap,
+      "driver_version": driver,
       "nvidia_index": index,
       "nvidia_uuid": uuid,
       "sysfs": "",
@@ -549,9 +787,9 @@ def nvidia_gpus():
 
 def gpu_rank(gpu):
   """Ordering key for GPU selection: pairs outrank single nodes, discrete GPUs outrank
-  integrated ones (whose GTT share of system RAM can exceed a card's VRAM), and larger
-  memory wins ties."""
-  return (gpu.get("nodes", 1), 0 if gpu.get("unified") else 1, gpu["memory_gib"])
+  integrated ones (whose GTT share of system RAM can exceed a card's VRAM), those outrank
+  the NPU beside them, and larger memory wins ties."""
+  return (gpu.get("nodes", 1), -1 if gpu.get("vendor") == "npu" else 0 if gpu.get("unified") else 1, gpu["memory_gib"])
 
 
 def discrete_gpu(gpu):
@@ -596,21 +834,26 @@ def _uma_vram_gib(gpu):
   return 0
 
 
-def gpu_memory_ceiling_gib(gpu, ram_gib):
+def desktop_reserve_gib(tiny):
+  """The RAM no model may count on: less in Tiny, which runs Hyprland alone."""
+  return TINY_RESERVE_GIB if tiny else RESERVE_GIB
+
+
+def gpu_memory_ceiling_gib(gpu, ram_gib, tiny=False):
   """The most memory this GPU can be given to address: a unified AMD GPU's cap can rise to its
   BIOS UMA carve-out plus all of Linux-visible RAM but the desktop's reserve (since BIOS carves
   UMA VRAM out before Linux computes MemTotal, so vram_gib and GTT are disjoint), an Intel one's
   to the three quarters Mesa lets it address (xe sizes its own share at all of RAM, so the
   kernel's page limit is all that holds it lower), any other GPU has what it has."""
   if gpu["vendor"] == "amd" and gpu.get("unified"):
-    return round(max(gpu["memory_gib"], _uma_vram_gib(gpu) + max(0, ram_gib - RESERVE_GIB)), 2)
+    return round(max(gpu["memory_gib"], _uma_vram_gib(gpu) + max(0, ram_gib - desktop_reserve_gib(tiny))), 2)
   if gpu["vendor"] == "intel" and gpu.get("unified"):
-    return round(max(gpu["memory_gib"], min(ram_gib * INTEL_MEMORY_SHARE, ram_gib - RESERVE_GIB)), 2)
+    return round(max(gpu["memory_gib"], min(ram_gib * INTEL_MEMORY_SHARE, ram_gib - desktop_reserve_gib(tiny))), 2)
   return gpu["memory_gib"]
 
 
-def gpu_pages_limit(ram_bytes):
-  return max(0, ram_bytes - RESERVE_GIB * 2**30) // os.sysconf("SC_PAGE_SIZE")
+def gpu_pages_limit(ram_bytes, tiny=False):
+  return max(0, ram_bytes - desktop_reserve_gib(tiny) * 2**30) // os.sysconf("SC_PAGE_SIZE")
 
 
 def pending_pages_limit():
@@ -630,11 +873,12 @@ def gpu_memory_pending(variant, gpu):
 def gpu_short_error(variant, gpu):
   """Why a variant can't start on what the GPU addresses now: a reboot when a raised cap is
   waiting for it, otherwise the shortfall, and that use raises the cap where it can."""
+  have = floor_gib(gpu["memory_gib"])
   if gpu_memory_pending(variant, gpu):
-    return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}, until a reboot raises its memory limit",
+    return LocalError(f"the GPU addresses {have} GiB and the model needs {variant['peak_gpu_gib']:g}, until a reboot raises its memory limit",
                       short=REBOOT_FOR_GPU_MEMORY)
   hint = "; omarchy models use raises its memory limit" if variant["peak_gpu_gib"] <= gpu.get("max_memory_gib", gpu["memory_gib"]) else ""
-  return LocalError(f"the GPU addresses {gpu['memory_gib']:.1f} GiB and the model needs {variant['peak_gpu_gib']:g}{hint}", short=GPU_TOO_SMALL)
+  return LocalError(f"the GPU addresses {have} GiB and the model needs {variant['peak_gpu_gib']:g}{hint}", short=GPU_TOO_SMALL)
 
 
 def raise_gpu_memory(variant, gpu, detach=False):
@@ -645,15 +889,16 @@ def raise_gpu_memory(variant, gpu, detach=False):
     return
   if variant["peak_gpu_gib"] <= gpu["memory_gib"] or variant["peak_gpu_gib"] > gpu.get("max_memory_gib", gpu["memory_gib"]):
     return
-  pages = gpu_pages_limit(meminfo().get("MemTotal", 0))
+  pages = gpu_pages_limit(meminfo().get("MemTotal", 0), tiny_session())
   limit_gib = gib(pages * os.sysconf("SC_PAGE_SIZE")) + _uma_vram_gib(gpu)
   if int(_read(TTM_PAGES_LIMIT, "0") or 0) >= pages:
     hint = ": amdgpu.gttsize on the kernel command line may be holding it lower" if gpu["vendor"] == "amd" else ""
-    raise LocalError(f"The kernel already lets the GPU map {limit_gib:.1f} GiB, but it addresses {gpu['memory_gib']:.1f}{hint}")
+    raise LocalError(f"The kernel already lets the GPU map {limit_gib:.1f} GiB, but it addresses {floor_gib(gpu['memory_gib'])}{hint}")
   if pending_pages_limit() >= pages:
     return
   if not shutil.which("limine-mkinitcpio"):
-    raise LocalError(f"The model needs {variant['peak_gpu_gib']:g} GiB of GPU-addressable memory and the kernel lets this GPU map {gpu['memory_gib']:.1f}. "
+    have = floor_gib(gpu["memory_gib"])
+    raise LocalError(f"The model needs {variant['peak_gpu_gib']:g} GiB of GPU-addressable memory and the kernel lets this GPU map {have}. "
                      f"Add ttm.pages_limit={pages} to the kernel command line and reboot.")
   say(f"Raising the GPU memory limit to {limit_gib:.0f} GiB from the next boot, which rebuilds the boot image")
   argv = ["pkexec" if detach else "sudo", "/usr/bin/bash", "-c", GPU_MEMORY_SCRIPT, "omarchy-local-ai", GPU_MEMORY_DROP_IN, str(pages)]
@@ -664,11 +909,16 @@ def raise_gpu_memory(variant, gpu, detach=False):
     raise LocalError("Couldn't raise the GPU memory limit (see above)")
 
 
-def ram_class(ram_gib):
+def ram_class(ram_gib, *, spark=False):
   for size in RAM_CLASSES:
-    if ram_gib <= size:
+    if ram_gib <= size and (size != 48 or spark):
       return size
   return RAM_CLASSES[-1]
+
+
+def tiny_session():
+  """Whether Omarchy runs in Tiny (Hyprland alone) this boot: omarchy-system-tiny's marker."""
+  return os.path.isfile(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "omarchy-tiny"))
 
 
 def machine_profile():
@@ -677,18 +927,27 @@ def machine_profile():
   mem = meminfo()
   ram = gib(mem.get("MemTotal", 0))
   platform = platform_name()
+  tiny = tiny_session()
   gpus = amd_gpus()
   for gpu in gpus:
-    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram, tiny)
   for gpu in intel_gpus(ram):
-    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram)
+    gpu["max_memory_gib"] = gpu_memory_ceiling_gib(gpu, ram, tiny)
     gpus.append(gpu)
+  if platform == "aarch64-qualcomm":
+    gpus.extend(qualcomm_npus())
   if platform in NVIDIA_UNIFIED_FAMILIES:
-    gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": ""})
+    # CUDA runtimes need NVIDIA_DRIVER_FLOOR; a driver that can't be read is left empty and allowed.
+    driver = next(iter(_nvidia_smi("driver_version")), "")
+    gpus.append({"vendor": "nvidia", "family": NVIDIA_UNIFIED_FAMILIES[platform], "render_node": "", "vram_gib": 0, "gtt_gib": 0, "unified": True, "memory_gib": round(ram, 2), "sysfs": "", "driver_version": driver})
   else:
     gpus.extend(nvidia_gpus())
+  gpus.extend(npus())
   uma_vram = sum(_uma_vram_gib(gpu) for gpu in gpus)
-  profile = {"platform": platform, "ram_gib": round(ram, 2), "ram_class": ram_class(ram + uma_vram), "gpus": gpus}
+  profile = {"platform": platform, "ram_gib": round(ram, 2),
+             "ram_class": ram_class(ram + uma_vram, spark=platform in NVIDIA_UNIFIED_FAMILIES), "gpus": gpus}
+  if tiny:
+    profile["tiny"] = True
   pair = cached_pair(profile)
   if pair:
     local = next(gpu for gpu in gpus if gpu["family"] in PAIR_FAMILIES)
@@ -698,22 +957,29 @@ def machine_profile():
   return profile
 
 
+def gpu_selector(gpu):
+  """What `--gpu` takes to name this card: a discrete one's own id, as a machine can hold two of a family."""
+  return (discrete_gpu(gpu) and (gpu.get("nvidia_uuid") or gpu.get("pdev"))) or gpu["family"]
+
+
+def manifest_gpu(profile, manifest):
+  """The card a model was set up on, or one of its family when that card is gone."""
+  selector = manifest.get("gpu_device")
+  return next((gpu for gpu in profile.get("gpus", []) if selector and gpu_selector(gpu) == selector), None) or choose_gpu(profile, manifest.get("gpu"))
+
+
 def choose_gpu(profile, family=None):
   if family == "cpu":
     return cpu_device(profile)
   gpus = profile["gpus"]
   if family:
-    matches = [gpu for gpu in gpus if gpu["family"] == family]
+    matches = [gpu for gpu in gpus if family in (gpu["family"], gpu_selector(gpu))]
     if not matches:
       raise LocalError(f"No {family} GPU on this machine (found: {', '.join(g['family'] for g in gpus) or 'none'})")
     return max(matches, key=gpu_rank)
   if not gpus:
     raise LocalError("No supported GPU found on this machine")
-  best = max(gpus, key=gpu_rank)
-  rivals = {gpu["family"] for gpu in gpus if gpu_rank(gpu) == gpu_rank(best)}
-  if len(rivals) > 1:
-    raise LocalError(f"Several GPU families tie for the most memory ({', '.join(sorted(rivals))}); choose one with --gpu")
-  return best
+  return max(gpus, key=gpu_rank)
 
 
 def recipe_gpu(profile, recipe, family=None, runtime=None, ctx=None):
@@ -774,7 +1040,7 @@ def pair_ssh_argv(tty=False):
 # IPv4 RoCE v2 GID at the same index, the link's own first: a Spark's QSFP port is two PCIe
 # links, each its own netdev and rail. Standard library only, so it runs unchanged on the peer.
 FABRIC_SIDE = r'''
-import ipaddress, json, os, subprocess
+import ipaddress, json, os, shutil, subprocess
 def fabric_side(peer):
   route = subprocess.run(["ip", "-o", "-4", "route", "get", peer], capture_output=True, text=True).stdout.split()
   if "dev" not in route or "src" not in route:
@@ -809,6 +1075,22 @@ def fabric_side(peer):
     except OSError:
       return []
   return {"addr": src, "dev": dev, "hca": hca, "gid": gid, "hcas": hcas, "devs": [d for h in hcas for d in netdevs(h)]}
+def carry_prepared(base, fileset, folder, rank, keep):
+  """Gives a new generation's rank folder what the one before it holds at the paths in keep, as hard links: they
+  take no disk, and removing either generation leaves the other whole."""
+  others = [name for name in (os.listdir(base) if os.path.isdir(base) else [])
+            if name != folder and name.startswith(fileset + ".") and name.endswith(f".rank{rank}")]
+  carried = []
+  for path in keep:
+    dest = os.path.join(base, folder, path)
+    sources = [source for source in (os.path.join(base, name, path) for name in others) if os.path.isdir(source)]
+    if os.path.exists(dest) or not sources:
+      continue
+    shutil.rmtree(dest + ".carry", ignore_errors=True)
+    shutil.copytree(max(sources, key=os.path.getmtime), dest + ".carry", copy_function=os.link)
+    os.rename(dest + ".carry", dest)
+    carried.append(path)
+  return carried
 def drop_cache(root, marker):
   """Drops the page cache of every file under root's directories whose name holds marker."""
   for top in (os.listdir(root) if os.path.isdir(root) else []):
@@ -849,11 +1131,19 @@ def reclaim_files(size):
     return True
   except OSError:
     return False
+def gpu_reclaim(mem, counted):
+  """GPUReclaim, up to the RAM that `counted` (MemAvailable or MemFree) leaves out. It can read
+  far above MemTotal, as about 129 GiB on a 32 GiB machine with two amdgpu cards."""
+  pooled = mem.get("GPUReclaim", 0)
+  if "MemTotal" not in mem:
+    return pooled
+  return max(0, min(pooled, mem["MemTotal"] - counted))
 def node():
   name = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
   mem = {line.split(":")[0]: int(line.split()[1]) * 1024 for line in open("/proc/meminfo") if line.split()[1:2]}
   return {"gpu": name, "ram_total": mem.get("MemTotal", 0), "ram_available": mem.get("MemAvailable", 0),
-          "ram_free": mem.get("MemFree", 0) + mem.get("GPUReclaim", 0), "home": os.path.expanduser("~"), "host": os.uname().nodename}
+          "ram_free": mem.get("MemFree", 0) + gpu_reclaim(mem, mem.get("MemFree", 0)), "home": os.path.expanduser("~"), "host": os.uname().nodename,
+          "tiny": os.path.isfile(f"/run/user/{os.getuid()}/omarchy-tiny")}
 def data_dir():
   home = os.path.expanduser("~")
   share = os.path.join(home, ".local", "share", "omarchy")
@@ -861,6 +1151,12 @@ def data_dir():
     return os.path.join(home, ".local", "state", "omarchy", "agent-local", "data")
   return os.path.join(share, "agent-local")
 '''
+
+# The same copy here: node() needs it wherever it runs.
+_FABRIC_SCOPE = {}
+exec(FABRIC_SIDE, _FABRIC_SCOPE)
+gpu_reclaim = _FABRIC_SCOPE["gpu_reclaim"]
+carry_prepared = _FABRIC_SCOPE["carry_prepared"]
 
 
 def _fabric(peer):
@@ -924,7 +1220,7 @@ def record_pair(profile, peer):
   """Records the machine link setup joined to this one, as SSH reaches it over the cable, once it
   shows a GB10 of this machine's RAM class with a RoCE device on the route to it."""
   node = pair_python(peer, "node()", timeout=8)
-  if "GB10" not in node.get("gpu", "") or ram_class(gib(node["ram_total"])) != profile["ram_class"]:
+  if "GB10" not in node.get("gpu", "") or ram_class(gib(node["ram_total"]), spark=True) != profile["ram_class"]:
     raise LocalError(f"{peer} isn't a DGX Spark of this one's memory ({node.get('gpu') or 'no GPU'}, {gib(node['ram_total']):.0f} GiB)")
   side = _fabric(peer_address(peer))
   if not side or not side.get("hca"):
@@ -1004,7 +1300,7 @@ def validate_runtime(rid, runtime, root=None):
           errors.append(f"{where}.review: {error}")
   # The GPUs its image works on, each a vendor or a GPU class (or ["cpu"] for CPU-only runtimes),
   # and only what its devices reach: an NVIDIA GPU through CDI, an AMD or Intel one through the
-  # render node, CPU with no GPU devices.
+  # render node, a Qualcomm NPU through FastRPC, another NPU through accel, CPU with no GPU devices.
   gpus = runtime.get("gpus")
   devices = runtime["run"].get("devices", []) if isinstance(runtime.get("run"), dict) else []
   devices = devices if isinstance(devices, list) else []
@@ -1016,7 +1312,16 @@ def validate_runtime(rid, runtime, root=None):
   else:
     for entry in gpus:
       vendor = entry.split("-")[0]
-      if (vendor == "nvidia") != ("cdi-nvidia" in devices) or (vendor != "nvidia" and "render" not in devices) or (vendor == "intel" and "kfd" in devices):
+      if vendor == "qualcomm":
+        reachable = "fastrpc" in devices and not any(d in devices for d in ("render", "kfd", "cdi-nvidia", "accel"))
+      elif vendor == "npu":
+        reachable = devices == ["accel"]
+      elif vendor == "nvidia":
+        reachable = "cdi-nvidia" in devices and "fastrpc" not in devices and "accel" not in devices
+      else:
+        reachable = ("render" in devices and "cdi-nvidia" not in devices and "fastrpc" not in devices and "accel" not in devices
+                     and (vendor != "intel" or "kfd" not in devices))
+      if not reachable:
         errors.append(f"{where}.gpus: {entry} can't be reached through devices {devices}")
   if "compute_caps" in runtime:
     caps = runtime["compute_caps"]
@@ -1025,6 +1330,13 @@ def validate_runtime(rid, runtime, root=None):
       errors.append(f"{where}.compute_caps: must be a non-empty list of compute capabilities like '8.6' or '12.0+'")
     elif "cdi-nvidia" not in devices:
       errors.append(f"{where}.compute_caps: only applies to NVIDIA runtimes using cdi-nvidia")
+  if "nvidia_driver" in runtime:
+    if type(runtime["nvidia_driver"]) is not int or runtime["nvidia_driver"] < 1:
+      errors.append(f"{where}.nvidia_driver: must be a driver's major version, such as 580")
+    elif "cdi-nvidia" not in devices:
+      errors.append(f"{where}.nvidia_driver: only applies to NVIDIA runtimes using cdi-nvidia")
+  if "arch" in runtime and runtime["arch"] not in ("x86_64", "aarch64"):
+    errors.append(f"{where}.arch: must be x86_64 or aarch64")
   port = runtime.get("port")
   if not isinstance(port, int) or not 1 <= port <= 65535:
     errors.append(f"{where}.port: must be 1-65535")
@@ -1079,10 +1391,15 @@ def validate_runtime(rid, runtime, root=None):
     if name not in STANDARD_INPUTS:
       errors.append(f"{where}.inputs.{name}: not a standard input ({', '.join(STANDARD_INPUTS)})")
       continue
-    if not isinstance(mapping, dict) or len(mapping) != 1 or set(mapping) - {"arg", "env", "positional"}:
-      errors.append(f"{where}.inputs.{name}: must be exactly one of {{ arg = ... }}, {{ env = ... }} or {{ positional = true }}")
+    if not isinstance(mapping, dict) or len(mapping) != 1 or set(mapping) - {"arg", "env", "positional", "file_arg"}:
+      errors.append(f"{where}.inputs.{name}: must map exactly one of arg, env, positional or file_arg")
       continue
     kind, target = next(iter(mapping.items()))
+    if kind == "file_arg":
+      if name != "key":
+        errors.append(f"{where}.inputs.{name}: only the key can map a file argument")
+        continue
+      kind = "arg"
     # A server that takes its model as a bare argument (`serve <dir>`) gets it right after the command.
     if kind == "positional":
       if name != "model" or target is not True:
@@ -1121,6 +1438,8 @@ def validate_runtime(rid, runtime, root=None):
     if required not in inputs:
       errors.append(f"{where}.inputs: must map '{required}'")
   key = inputs.get("key", {})
+  if isinstance(key, dict) and "file_arg" in key and runtime.get("pair") is not None:
+    errors.append(f"{where}.inputs.key: paired runtimes do not support file_arg")
   if isinstance(key, dict) and "arg" in key:
     if runtime.get("key_on_cmdline") is not True:
       errors.append(f"{where}.inputs.key: an argument key needs key_on_cmdline = true, shown as a warning")
@@ -1128,7 +1447,29 @@ def validate_runtime(rid, runtime, root=None):
       errors.append(f"{where}: key_on_cmdline needs shell = '/bin/bash' to substitute the key inside the container")
   if runtime.get("shell") and runtime.get("shell") != "/bin/bash":
     errors.append(f"{where}.shell: only /bin/bash is supported")
+  errors += validate_prepare(where, runtime)
   errors += validate_pair_runtime(where, runtime, run)
+  return errors
+
+
+def validate_prepare(where, runtime):
+  """What a single-machine runtime makes from its file set before the first start: the command its
+  image runs, and the disk it fills."""
+  if "prepare" not in runtime:
+    return []
+  prepare, errors = runtime["prepare"], []
+  if runtime.get("pair") is not None:
+    errors.append(f"{where}.prepare: a paired runtime names its own in pair.prepare")
+  if not isinstance(prepare, dict) or set(prepare) != {"command", "gib"}:
+    return errors + [f"{where}.prepare: must be {{ command = [...], gib = <disk it fills> }}"]
+  command, size = prepare["command"], prepare["gib"]
+  if not isinstance(command, list) or not command:
+    errors.append(f"{where}.prepare.command: must be a non-empty list")
+  else:
+    for index, part in enumerate(command):
+      _safe_string(part, f"{where}.prepare.command[{index}]", errors)
+  if not isinstance(size, (int, float)) or isinstance(size, bool) or size <= 0:
+    errors.append(f"{where}.prepare.gib: must be a positive number of GiB")
   return errors
 
 
@@ -1157,10 +1498,24 @@ def validate_pair_runtime(where, runtime, run):
   state = pair.get("state")
   if state is not None and not (isinstance(state, str) and re.match(r"^/[a-z][a-z0-9_-]*$", state) and state not in ("/models", "/prepared", "/tmp")):
     errors.append(f"{where}.pair.state: must be one top-level path such as /state, not /models, /prepared or /tmp")
+  secret = pair.get("secret")
+  if secret is not None and not (isinstance(secret, str) and ENV_RE.match(secret) and secret != KEY_ENV and secret not in PAIR_NCCL
+                                 and not any(secret in pair[name] for name in ("env", "head_env", "worker_env") if isinstance(pair.get(name), dict))):
+    errors.append(f"{where}.pair.secret: must be the variable that names the ranks' key file, which no env table sets")
   # Without a worker command rank 1 runs the head's own invocation: its server compares the two.
   prepared = pair.get("prepared_gib")
   if prepared is not None and not (isinstance(prepared, (int, float)) and prepared > 0):
     errors.append(f"{where}.pair.prepared_gib: must be a positive number of GiB")
+  keep = pair.get("keep")
+  if keep is not None:
+    if not isinstance(keep, list) or not keep or "prepare" not in pair:
+      errors.append(f"{where}.pair.keep: must be a non-empty list of paths, beside a prepare command")
+    else:
+      for index, path in enumerate(keep):
+        if not isinstance(path, str) or not path:
+          errors.append(f"{where}.pair.keep[{index}]: must be a path in a rank's folder")
+        else:
+          _safe_relpath(path, f"{where}.pair.keep[{index}]", errors)
   for name in ("prepare", "worker"):
     command = pair.get(name)
     if command is None:
@@ -1209,6 +1564,12 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
   kind = recipe_kind(recipe)
   if kind not in KINDS:
     errors.append(f"{where}.kind: must be one of {', '.join(KINDS)}")
+  if "voice_languages" in recipe:
+    languages = recipe["voice_languages"]
+    if (kind != "voice" or not isinstance(languages, list) or not languages
+        or not all(isinstance(code, str) and VOICE_LANGUAGE_RE.fullmatch(code) for code in languages)
+        or len(set(languages)) != len(languages)):
+      errors.append(f"{where}.voice_languages: must list distinct language codes for a voice recipe")
   # An image model that changes a picture by an instruction, given it as a reference image,
   # rather than redrawing it from a description.
   if "edit" in recipe and (not isinstance(recipe["edit"], bool) or kind != "image"):
@@ -1256,6 +1617,8 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
       errors.append(f"{where}.hardware[{index}].ram_class: measurements are per chip, not per RAM class")
     if "vram_class" in entry:
       errors.append(f"{where}.hardware[{index}].vram_class: measurements are per chip, not per VRAM class")
+    if "opt_in_ctx" in entry and entry["opt_in_ctx"] not in [v.get("ctx") for v in recipe.get("variant", []) if isinstance(v, dict)]:
+      errors.append(f"{where}.hardware[{index}].opt_in_ctx: must be the context of a variant")
     if not _safe_string(entry.get("gpu"), f"{where}.hardware[{index}].gpu", errors):
       continue
     if "platform" in entry and not _safe_string(entry.get("platform"), f"{where}.hardware[{index}].platform", errors):
@@ -1325,6 +1688,15 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
       continue
     if not isinstance(variant.get("peak_ram_gib"), (int, float)) or isinstance(variant.get("peak_ram_gib"), bool) or variant["peak_ram_gib"] <= 0:
       errors.append(f"{at}.peak_ram_gib: must be a positive number")
+    if "n1x_desktop_reserve_gib" in variant:
+      reserve = variant["n1x_desktop_reserve_gib"]
+      if type(reserve) not in (int, float) or not 0 < reserve <= RESERVE_GIB:
+        errors.append(f"{at}.n1x_desktop_reserve_gib: must be positive and at most {RESERVE_GIB}")
+      elif not recipe.get("experimental"):
+        if reserve < N1X_MIN_RESERVE_GIB:
+          errors.append(f"{at}.n1x_desktop_reserve_gib: must be at least {N1X_MIN_RESERVE_GIB} on non-experimental recipes")
+        if not any(family == "nvidia-n1x" for family, _ in seen_hw):
+          errors.append(f"{at}.n1x_desktop_reserve_gib: requires an N1x measurement on non-experimental recipes")
     cpu_rt = runtime_is_cpu(runtime) or not runtime
     if (not isinstance(variant.get("peak_gpu_gib"), (int, float)) or isinstance(variant.get("peak_gpu_gib"), bool)
         or (variant["peak_gpu_gib"] < 0 if cpu_rt else variant["peak_gpu_gib"] <= 0)):
@@ -1360,7 +1732,7 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
     errors.append(f"{where}.server.args: must be a list")
     args = []
   reserved = set(runtime.get("reserved", []))
-  mapped = {mapping.get("arg") for mapping in inputs.values() if isinstance(mapping, dict)}
+  mapped = {mapping.get("arg", mapping.get("file_arg")) for mapping in inputs.values() if isinstance(mapping, dict)}
 
   def check_args(args, at):
     flags = set()
@@ -1393,7 +1765,90 @@ def validate_recipe(rid, recipe, runtimes, root=None, invalid_runtimes=()):
   return errors
 
 
-def validate_best(best, recipes):
+def voice_error_metric(language):
+  return "cer" if language.split("-")[0] in ("ja", "zh", "ko", "th") else "wer"
+
+
+def valid_voice_recognition_stats(error, p50, p90):
+  return (
+    type(error) in (int, float) and 0 <= error < 1
+    and type(p50) in (int, float) and type(p90) in (int, float)
+    and 0 < p50 <= p90 < float("inf")
+  )
+
+
+def verified_voice_measurement(root, hardware, rid, recipe, language, runtime):
+  measured = hardware.get("measured")
+  if not isinstance(measured, str) or not _safe_relpath(measured, "measured", []):
+    return False
+  try:
+    with open(os.path.join(root, measured), "rb") as handle:
+      record = tomllib.load(handle)
+  except (OSError, ValueError):
+    return False
+  voice = record.get("voice")
+  machine = record.get("machine")
+  if not isinstance(voice, dict) or not isinstance(machine, dict):
+    return False
+  recorded_pins = record.get("artifacts")
+  recipe_pins = recipe.get("artifacts")
+  if not isinstance(recorded_pins, list) or not isinstance(recipe_pins, list):
+    return False
+  recorded_revisions = {(str(pin.get("repo")), str(pin.get("revision"))) for pin in recorded_pins if isinstance(pin, dict)}
+  recipe_revisions = {(str(pin.get("repo")), str(pin.get("revision"))) for pin in recipe_pins if isinstance(pin, dict)}
+  verified = (
+    record.get("recipe") == rid
+    and isinstance(record.get("image"), str)
+    and record.get("image") == runtime.get("image")
+    and machine.get("gpu") == hardware.get("gpu")
+    and recorded_revisions == recipe_revisions
+    and voice.get("language") == language
+  )
+  samples, error = voice.get("stt_samples"), voice.get("stt_error")
+  p50, p90 = voice.get("stt_p50_ms"), voice.get("stt_p90_ms")
+  split = VOICE_FLEURS_TEST.get(language.split("-")[0])
+  metric = voice_error_metric(language)
+  recognized = (
+    voice.get("stt_metric") == metric
+    and voice.get("stt_revision") == VOICE_FLEURS_REVISION
+    and type(samples) is int
+    and split == (voice.get("stt_split"), samples, voice.get("stt_sha256"))
+    and valid_voice_recognition_stats(error, p50, p90)
+  )
+  if runtime.get("api") == "voice-recognition":
+    return verified and recognized and voice.get("speech_available") is False
+  # The original Danish spoken measurements keep their FLEURS evidence in a separate table.
+  original_recognition = record.get("recognition")
+  historical_danish = (
+    language == "da" and record.get("measured_at") == "2026-12-14"
+    and "stt_samples" not in voice and voice.get("speech_available") is not False
+    and isinstance(original_recognition, dict)
+    and original_recognition.get("dataset") == "google/fleurs@86d16aee3bf3cff25a23a354882b8e36a721f9b1/da_dk/test-00000-of-00001.parquet"
+    and original_recognition.get("utterances") == 930
+    and valid_voice_recognition_stats(original_recognition.get("word_error_rate"),
+                                      original_recognition.get("final_p50_ms"),
+                                      original_recognition.get("final_p90_ms"))
+  )
+  if not historical_danish:
+    roundtrip = voice.get("roundtrip_error")
+    verified = (
+      verified and recognized and voice.get("speech_available") is True
+      and voice.get("roundtrip_metric") == metric
+      and type(roundtrip) in (int, float) and 0 <= roundtrip < 1
+    )
+  classifier = voice.get("language_id_model")
+  checked = voice.get("language_id_checked")
+  return (
+    verified
+    and voice.get("language_id_unit") == "reply"
+    and classifier == "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+    and type(checked) is int and checked >= 8
+    and type(voice.get("language_id_matching")) is int
+    and voice["language_id_matching"] == checked
+  )
+
+
+def validate_best(best, recipes, root=None, runtimes=None):
   errors = []
   classes = best.get("class", [])
   if not isinstance(classes, list) or not classes:
@@ -1421,19 +1876,27 @@ def validate_best(best, recipes):
     if not isinstance(names, list):
       errors.append(f"{where}.recipes: must be a list")
       continue
-    if not any(entry.get(field) for field in BEST_FIELDS.values()):
-      errors.append(f"{where}: must recommend at least one model ({', '.join(BEST_FIELDS.values())})")
+    if not any(entry.get(field) for field in BEST_USES.values()):
+      errors.append(f"{where}: must recommend at least one model ({', '.join(BEST_USES.values())})")
       continue
     # `recipes` choose the agents' model and `use best text`; the other kinds' lists, the models
     # recommended beside it, each its own `use best <kind>`.
     listed = []
-    for kind, field in BEST_FIELDS.items():
+    for kind, field in BEST_USES.items():
       values = names if field == "recipes" else entry.get(field, [])
+      if field == "voice" and isinstance(values, dict):
+        for language, voice_recipes in values.items():
+          at = f"{field}.{language}"
+          if not VOICE_LANGUAGE_RE.fullmatch(language) or not isinstance(voice_recipes, list) or not voice_recipes:
+            errors.append(f"{where}.{at}: must be a nonempty list for a language code")
+            continue
+          listed += [(at, kind, name, language) for name in voice_recipes]
+        continue
       if not isinstance(values, list):
         errors.append(f"{where}.{field}: must be a list")
         continue
-      listed += [(field, kind, name) for name in values]
-    for field, kind, name in listed:
+      listed += [(field, "text" if kind == "voice-brain" else kind, name, "en") for name in values]
+    for field, kind, name, language in listed:
       recipe = recipes.get(name) if isinstance(name, str) else None
       if recipe is None:
         errors.append(f"{where}: unknown recipe '{name}'")
@@ -1441,16 +1904,30 @@ def validate_best(best, recipes):
       if recipe_kind(recipe) != kind:
         errors.append(f"{where}.{field}: '{name}' is of kind {recipe_kind(recipe)}, not {kind}")
         continue
+      speech_languages = recipe.get("voice_languages", ["en"])
+      if kind == "voice" and (not isinstance(speech_languages, list) or language not in speech_languages):
+        errors.append(f"{where}.{field}: '{name}' does not list {language} in voice_languages")
+        continue
       hidden = next((flag for flag in HIDDEN_FLAGS if recipe.get(flag)), None)
       if hidden:
         errors.append(f"{where}.{field}: '{name}' is {hidden}, so it can't be recommended")
         continue
-      qualified = any(
-        gpu_class(hw.get("gpu")) == gpu_class(entry.get("gpu"))
+      qualified = [
+        hw
         for hw in (recipe.get("hardware") if isinstance(recipe.get("hardware"), list) else []) if isinstance(hw, dict)
-      )
+        and gpu_class(hw.get("gpu")) == gpu_class(entry.get("gpu"))
+      ]
       if not qualified:
         errors.append(f"{where}: recipe '{name}' has no measured [[hardware]] entry for this GPU")
+      elif root is not None and kind == "voice":
+        runtime_id = recipe.get("runtime")
+        runtime = (runtimes or {}).get(runtime_id, {}) if isinstance(runtime_id, str) else {}
+        recognition_only = runtime.get("api") == "voice-recognition"
+        if (language != "en" or recognition_only) and not any(
+          verified_voice_measurement(root, hw, name, recipe, language, runtime) for hw in qualified
+        ):
+          required = "a recognition measurement" if recognition_only else "passing spoken-language and recognition evidence"
+          errors.append(f"{where}.{field}: '{name}' needs {required} for this image and GPU")
   return errors
 
 
@@ -1489,7 +1966,7 @@ class Catalog:
     valid = {rid: runtime for rid, runtime in self.runtimes.items() if rid not in invalid}
     for rid, recipe in self.recipes.items():
       errors += validate_recipe(rid, recipe, valid, self.root, invalid)
-    errors += validate_best(self.best, self.recipes)
+    errors += validate_best(self.best, self.recipes, self.root, self.runtimes)
     return errors
 
 
@@ -1540,10 +2017,28 @@ def compute_cap_supported(runtime, gpu):
   return False
 
 
+# Most CUDA images are built with CUDA 13.4, whose compressed fatbins an older driver can't read: on the 580
+# driver (CUDA 13.0) they fail to load with "no kernel image is available for execution on the device".
+# A runtime known to work on an older driver says so in `nvidia_driver`.
+NVIDIA_DRIVER_FLOOR = 615
+
+
+def driver_supported(runtime, gpu):
+  """Whether `gpu`'s NVIDIA driver can load a CUDA runtime's kernels. A driver that wasn't read gets the benefit
+  of the doubt."""
+  if "cdi-nvidia" not in (runtime.get("run") or {}).get("devices", []):
+    return True
+  major = str(gpu.get("driver_version") or "").split(".")[0]
+  return not major.isdigit() or int(major) >= runtime.get("nvidia_driver", NVIDIA_DRIVER_FLOOR)
+
+
 def runtime_supports(runtime, gpu):
   """Whether the runtime's image works on this GPU: its vendor, its class, or
-  `nvidia-discrete` for discrete NVIDIA GPUs, is in `gpus`, and its compute capability
-  matches `compute_caps` when the runtime restricts CUDA targets."""
+  `nvidia-discrete` for discrete NVIDIA GPUs, is in `gpus`, its compute capability
+  matches `compute_caps` when the runtime restricts CUDA targets, and a CUDA runtime's
+  driver is new enough. An architecture-specific image also has to match the host."""
+  if "arch" in runtime and runtime["arch"] != platform.machine():
+    return False
   if bool(runtime.get("pair")) != (gpu.get("nodes", 1) == 2):
     return False
   if runtime_is_cpu(runtime):
@@ -1556,25 +2051,48 @@ def runtime_supports(runtime, gpu):
     or gpu["vendor"] in gpus
     or gpu_class(gpu["family"]) in gpus
   )
-  return matched and compute_cap_supported(runtime, gpu)
+  return matched and compute_cap_supported(runtime, gpu) and driver_supported(runtime, gpu)
 
 
 def fits(variant, profile, gpu):
-  """Static fit of a variant on this machine: (ok, reason)."""
+  """Static fit of a variant on this machine, as Omarchy runs now: (ok, reason)."""
+  tiny = bool(profile.get("tiny"))
+  ok, reason = _fits(variant, profile, gpu, tiny)
+  if not ok and not tiny and _fits(variant, profile, gpu, True)[0]:
+    reason += "; it fits in Tiny (omarchy system tiny on)"
+  return ok, reason
+
+
+def check_tiny_only(variant, profile, gpu):
+  """Refuses a start on the full desktop of a model set up in Tiny that fits only there: what's
+  free right now doesn't tell, as the desktop grows after the model has loaded."""
+  if not profile.get("tiny"):
+    ok, reason = fits(variant, profile, gpu)
+    if not ok and _fits(variant, profile, gpu, True)[0]:
+      raise LocalError(f"The model {reason}", short="Fits only in Tiny")
+
+
+def _fits(variant, profile, gpu, tiny):
   # Judged by the most the GPU can be given: use raises a cap that's lower.
   ceiling = gpu.get("max_memory_gib", gpu["memory_gib"])
+  if tiny:
+    ceiling = max(ceiling, gpu_memory_ceiling_gib(gpu, profile["ram_gib"], True))
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > ceiling:
-    return False, f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {ceiling:.1f}"
+    return False, f"needs {variant['peak_gpu_gib']:g} GiB GPU-addressable memory, this GPU has {floor_gib(ceiling)}"
   if discrete_variant(variant) and not discrete_gpu(gpu):
     return False, f"sized for a discrete GPU's own {variant['peak_gpu_gib']:g} GiB of VRAM"
   uma = _uma_vram_gib(gpu)
   total_ram = profile["ram_gib"] + uma
-  if variant["peak_ram_gib"] + RESERVE_GIB > total_ram:
-    return False, f"needs {variant['peak_ram_gib']:g} GiB RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {total_ram:.1f}"
+  host_reserve = reserve = desktop_reserve_gib(tiny)
+  # The firmware reservation belongs to the laptop platform.
+  if profile.get("platform") == "aarch64-n1x" and gpu.get("unified") and gpu_class(gpu["family"]) == "nvidia-gb10":
+    reserve = min(reserve, variant.get("n1x_desktop_reserve_gib", reserve))
+  if variant["peak_ram_gib"] + reserve > total_ram:
+    return False, f"needs {variant['peak_ram_gib']:g} GiB RAM plus {reserve:g} GiB for the desktop, this machine has {floor_gib(total_ram)}"
   if uma > 0:
     host_ram = max(0, variant["peak_ram_gib"] - max(0, variant["peak_gpu_gib"]))
-    if host_ram + RESERVE_GIB > profile["ram_gib"]:
-      return False, f"needs {host_ram:g} GiB host RAM plus {RESERVE_GIB} GiB for the desktop, this machine has {profile['ram_gib']:.1f}"
+    if host_ram + host_reserve > profile["ram_gib"]:
+      return False, f"needs {host_ram:g} GiB host RAM plus {host_reserve} GiB for the desktop, this machine has {floor_gib(profile['ram_gib'])}"
   return True, ""
 
 
@@ -1582,6 +2100,11 @@ def ordered_variants(recipe, gpu):
   discrete = discrete_gpu(gpu)
   return sorted(recipe.get("variant", []),
                 key=lambda v: (v.get("ctx") or 0, discrete and discrete_variant(v), v["peak_ram_gib"]), reverse=True)
+
+
+def opt_in_ctx(recipe, gpu):
+  """The context a recipe gives this chip only when `--ctx` asks for it, or 0."""
+  return next((hw["opt_in_ctx"] for hw in recipe.get("hardware", []) if hw.get("gpu") == gpu["family"] and "opt_in_ctx" in hw), 0)
 
 
 def pick_variant(recipe, profile, gpu, ctx=None):
@@ -1595,6 +2118,10 @@ def pick_variant(recipe, profile, gpu, ctx=None):
     variants = [v for v in variants if v.get("ctx") == ctx]
     if not variants:
       raise LocalError(f"No measured variant with ctx {ctx} (have: {', '.join(str(v['ctx']) for v in recipe.get('variant', []) if v.get('ctx')) or 'none'})")
+  else:
+    variants = [v for v in variants if v.get("ctx") != opt_in_ctx(recipe, gpu)]
+  if not discrete_gpu(gpu):
+    variants = [v for v in variants if not discrete_variant(v)] or variants
   reasons = []
   for variant in variants:
     ok, reason = fits(variant, profile, gpu)
@@ -1609,7 +2136,12 @@ def compatibility(catalog, rid, profile, gpu, ctx=None):
   runtime = catalog.runtimes.get(recipe.get("runtime"), {})
   # Whether it works here and whether it fits: measurements decide only what best.toml recommends.
   if not runtime_supports(runtime, gpu):
+    if not driver_supported(runtime, gpu):
+      return None, (f"runtime {recipe.get('runtime')} needs NVIDIA driver {runtime.get('nvidia_driver', NVIDIA_DRIVER_FLOOR)} or newer, "
+                    f"this machine has {gpu['driver_version']}")
     return None, f"runtime {recipe.get('runtime')} can't run on {gpu['family']}"
+  if gpu.get("issue"):
+    return None, gpu["issue"]
   return pick_variant(recipe, profile, gpu, ctx)
 
 
@@ -1623,25 +2155,69 @@ def local_held_vram_gib(gpu):
   return gib(held)
 
 
-def roomy_variant(recipe, variant, profile, gpu):
+def vram_room_gib(gpu):
+  """What a discrete card could give a model: its free VRAM and what stopping every local model would free."""
+  return free_memory(gpu)[1] + local_held_vram_gib(gpu)
+
+
+def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
   """The variant to set up on a discrete card that something besides local models shares, such
   as the desktop it drives. Fit goes by the card's size, so the largest variant can fit a card
   and never what the desktop leaves of it: a 15 GiB variant on a 16 GB card whose desktop holds
-  2. Stopping every local model wouldn't make that room, so the next variant at the same context
-  that fits what the card can give is the one to set up, and the first stays where none does."""
+  2. Stopping every local model wouldn't make that room, so use the largest variant the card
+  can give. An explicitly requested context can only use variants at that context."""
   if not discrete_gpu(gpu) or variant["peak_gpu_gib"] <= 0:
     return variant
-  room = free_memory(gpu)[1] + local_held_vram_gib(gpu)
+  room = vram_room_gib(gpu)
   if variant["peak_gpu_gib"] <= room:
     return variant
+  ctx = variant.get("ctx")
   for other in ordered_variants(recipe, gpu):
-    if (other is not variant and other.get("ctx") == variant.get("ctx") and 0 < other["peak_gpu_gib"] <= room
+    other_ctx = other.get("ctx")
+    context_fits = other_ctx == ctx or (allow_shorter and ctx and other_ctx and other_ctx < ctx)
+    if (other is not variant and context_fits and 0 < other["peak_gpu_gib"] <= room
         and fits(other, profile, gpu)[0]):
       return other
   return variant
 
 
-def match_class(best, profile, gpu, field="recipes"):
+def roomiest_card(catalog, rid, profile, gpu, ctx=None):
+  """Where a recipe set up without `--gpu` goes when several discrete cards can run it: the card
+  it is on already, else one that can start it now, then one that could once local models stop,
+  each with the largest setup that has room. The card that drives the desktop may have none."""
+  cards = [card for card in profile["gpus"] if discrete_gpu(card) and compatibility(catalog, rid, profile, card, ctx)[0]]
+  if gpu not in cards or len(cards) < 2:
+    return gpu
+  manifest = load_model(rid)
+  try:
+    if manifest and (current := manifest_gpu(profile, manifest)) in cards:
+      return current
+  except LocalError:
+    pass  # That card is gone, and no other of its family is here.
+  variants = [v for v in ordered_variants(catalog.recipes[rid], gpu) if not ctx or v.get("ctx") == ctx]
+
+  def room(card):
+    free = free_memory(card)[1]
+    for now, vram in ((True, free), (False, free + local_held_vram_gib(card))):
+      for index, variant in enumerate(variants):
+        if variant["peak_gpu_gib"] <= vram and fits(variant, profile, card)[0]:
+          return now, -index, gpu_rank(card)
+    return False, -len(variants), gpu_rank(card)
+
+  return max(cards, key=room)
+
+
+def class_recipes(entry, field, language="en"):
+  values = entry.get(field, [])
+  if field == "voice":
+    if isinstance(values, dict):
+      return values.get(language) or values.get(language.split("-")[0], [])
+    if language.split("-")[0] != "en":
+      return []
+  return values
+
+
+def match_class(best, profile, gpu, field="recipes", language="en"):
   """The class this machine takes its `field` list from: its own GPU class at its memory class
   (ram_class for unified GPUs, vram_class for discrete GPUs), or, where that lists none,
   the nearest smaller memory class of the same GPU that does. A bigger machine recommends what
@@ -1649,45 +2225,57 @@ def match_class(best, profile, gpu, field="recipes"):
   on the smallest machine that makes it."""
   want_kind, want_size = gpu_memory_class(profile, gpu)
   same = []
-  for entry in best["class"]:
-    if gpu_class(entry["gpu"]) != gpu_class(gpu["family"]) or not entry.get(field):
+  for entry in best.get("class", []):
+    if gpu_class(entry["gpu"]) != gpu_class(gpu["family"]) or field not in entry:
+      continue
+    if field == "voice" and entry[field] and not class_recipes(entry, field, language):
       continue
     mem = entry_memory_class(entry)
     if mem and mem[0] == want_kind and mem[1] <= want_size:
       same.append((mem[1], entry))
-  return max(same, key=lambda pair: pair[0], default=(0, None))[1]
+  match = max(same, key=lambda pair: pair[0], default=(0, {}))[1]
+  return match if class_recipes(match, field, language) else None
 
 
-def resolve_best(catalog, profile, gpu=None, ctx=None, field="recipes"):
+def resolve_best(catalog, profile, gpu=None, ctx=None, field="recipes", language="en"):
   """The first fitting recipe of the class of `gpu`, or, with none named, of this machine's
   GPUs from the strongest down (a pair's class first, then discrete GPUs, then integrated ones),
   falling back to the CPU class when best.toml recommends one for `field`.
   `field` is the class's list to choose from: its text recipes, or another kind's list (BEST_FIELDS)."""
   if gpu is not None:
-    return _resolve_class(catalog, profile, gpu, ctx, field)
-  candidates = sorted(profile["gpus"], key=gpu_rank, reverse=True)
-  cpu = cpu_device(profile)
-  if match_class(catalog.best, profile, cpu, field) is not None:
-    candidates.append(cpu)
+    return _resolve_class(catalog, profile, gpu, ctx, field, language)
+  candidates = best_devices(catalog, profile, field, language)
   if not candidates:
+    if field == "voice":
+      raise LocalError(f"No voice model is recommended for {language} on this machine yet")
     raise LocalError("No supported GPU found on this machine")
   failures = []
   for candidate in candidates:
     try:
-      return _resolve_class(catalog, profile, candidate, ctx, field)
+      return _resolve_class(catalog, profile, candidate, ctx, field, language)
     except LocalError as error:
       failures.append((candidate, error))
   # The most telling failure: the first candidate that has a recommendation for this field (else any).
-  classed = [error for candidate, error in failures if match_class(catalog.best, profile, candidate, field)]
+  classed = [error for candidate, error in failures if match_class(catalog.best, profile, candidate, field, language)]
   if not classed:
     classed = [error for candidate, error in failures if match_class(catalog.best, profile, candidate)]
   raise classed[0] if classed else failures[0][1]
 
 
-def _resolve_class(catalog, profile, gpu, ctx=None, field="recipes"):
-  entry = match_class(catalog.best, profile, gpu, field)
+def best_devices(catalog, profile, field, language="en"):
+  devices = sorted(profile["gpus"], key=gpu_rank, reverse=True)
+  cpu = cpu_device(profile)
+  if match_class(catalog.best, profile, cpu, field, language) is not None:
+    devices.append(cpu)
+  return devices
+
+
+def _resolve_class(catalog, profile, gpu, ctx=None, field="recipes", language="en"):
+  entry = match_class(catalog.best, profile, gpu, field, language)
+  if entry is None and field == "voice":
+    raise LocalError(f"No voice model is recommended for {language} on {gpu['family']} yet")
   if entry is None and match_class(catalog.best, profile, gpu) is not None:
-    kind = next((name for name, listed in BEST_FIELDS.items() if listed == field), field)
+    kind = next((name for name, listed in BEST_USES.items() if listed == field), field)
     raise LocalError(f"No {kind} model is recommended for this machine yet ({gpu['family']}, {gpu_memory_label(profile, gpu)})")
   if entry is None:
     near = [rid for rid, recipe in catalog.recipes.items() if any(gpu_class(hw.get("gpu")) == gpu_class(gpu["family"]) for hw in recipe.get("hardware", []))]
@@ -1696,7 +2284,16 @@ def _resolve_class(catalog, profile, gpu, ctx=None, field="recipes"):
       + (f"Recipes measured on the same GPU family: {', '.join(near)}" if near else "No recipes are measured on this GPU family yet.")
     )
   skipped = []
-  for rid in entry.get(field, []):
+  for rid, variant, reason in class_variants(catalog, profile, gpu, entry, ctx, field, language):
+    if variant:
+      return rid, variant, skipped, gpu
+    skipped.append((rid, reason))
+  details = "; ".join(f"{rid}: {reason}" for rid, reason in skipped)
+  raise LocalError(f"No recommended recipe fits this machine: {details}")
+
+
+def class_variants(catalog, profile, gpu, entry, ctx, field, language="en"):
+  for rid in class_recipes(entry, field, language):
     if rid not in catalog.recipes:
       continue
     try:
@@ -1704,11 +2301,19 @@ def _resolve_class(catalog, profile, gpu, ctx=None, field="recipes"):
     except LocalError as error:
       # A requested context this recipe has no variant for passes to the next recommendation.
       variant, reason = None, str(error)
-    if variant:
-      return rid, variant, skipped, gpu
-    skipped.append((rid, reason))
-  details = "; ".join(f"{rid}: {reason}" for rid, reason in skipped)
-  raise LocalError(f"No recommended recipe fits this machine: {details}")
+    yield rid, variant, reason
+
+
+def voice_brain_recommendations(catalog, profile):
+  field = BEST_USES["voice-brain"]
+  ordered = {}
+  for gpu in best_devices(catalog, profile, field):
+    entry = match_class(catalog.best, profile, gpu, field)
+    if entry:
+      for rid, variant, _ in class_variants(catalog, profile, gpu, entry, None, field):
+        if variant:
+          ordered[rid] = None
+  return list(ordered)
 
 
 def recipe_listing(catalog, profile, running=(), experimental=False, retired=False):
@@ -1743,7 +2348,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     kind = recipe_kind(recipe)
     field = BEST_FIELDS.get(kind, "recipes")
     cls = match_class(catalog.best, profile, own, field) if own else None
-    cls_list = cls.get(field, []) if cls else []
+    cls_list = class_recipes(cls, field) if cls else []
     cls_rank = len(cls_list) - cls_list.index(rid) if rid in cls_list else 0
     specific_gpu = own is not None and not runtime_is_cpu(runtime) and gpu_class(own["family"]) in runtime.get("gpus", [])
     ranks[rid] = (
@@ -1752,6 +2357,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
       rid in best_ids,
       cls_rank,
       specific_gpu,
+      own is gpu,
       bool(measured),
       (variant.get("ctx") or 0) if variant else 0,
       variant_memory_gib(variant) or 0,
@@ -1760,6 +2366,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     rows.append({
       "id": rid,
       "kind": kind,
+      **({"voice_languages": recipe.get("voice_languages", ["en"])} if kind == "voice" else {}),
       "edit": bool(recipe.get("edit")),
       **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
       "name": recipe.get("name", rid),
@@ -1778,7 +2385,7 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
       "active": rid in running,
       # What the card shows: the measured footprint (VRAM on discrete GPUs, RAM on unified/CPU),
       # host RAM needed, context and speed at a long prompt on this chip.
-      "memory_gib": variant_memory_gib(variant),
+      "memory_gib": variant["peak_gpu_gib"] if discrete_vram else variant_memory_gib(variant),
       "ram_gib": variant["peak_ram_gib"] if variant else None,
       "memory_kind": ("vram" if discrete_vram else "ram") if variant else None,
       # What its setup downloads, when the recipe says.
@@ -1789,8 +2396,8 @@ def recipe_listing(catalog, profile, running=(), experimental=False, retired=Fal
     })
   # Only offer one build of each (kind, name) on a machine: keep the strongest fitting recipe
   # (non-hidden over experimental/retired, GPU over CPU, recommended over not, chip-specific
-  # runtime over vendor-wide, measured on this chip over unmeasured, then larger context and
-  # memory footprint) and hide the smaller/fallback builds unless already installed.
+  # runtime over vendor-wide, the strongest GPU over another, measured on this chip over
+  # unmeasured, then larger context and memory footprint) and hide the smaller/fallback builds unless already installed.
   winners = {}
   for row in rows:
     if not row["available"]:
@@ -2019,6 +2626,21 @@ def blob_path(record):
   return os.path.join(data_dir(), "blobs", "sha256", record["sha256"])
 
 
+def partial_path(record):
+  return os.path.join(data_dir(), "staging", os.path.basename(blob_path(record)) + ".part")
+
+
+def saved_weight_bytes(path, size):
+  try:
+    info = os.lstat(path)
+  except FileNotFoundError:
+    return 0
+  if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > size:
+    return 0
+  # A sparse or compressed prefix can occupy fewer blocks than its resume offset.
+  return min(info.st_size, info.st_blocks * 512)
+
+
 def _hasher(record):
   if "sha256" in record:
     return hashlib.sha256(), record["sha256"]
@@ -2148,16 +2770,24 @@ def _promote_part(part, record):
   os.replace(part, target)
 
 
-def download(record, progress, cancel=None):
+def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
   if cancel and cancel.is_set():
     raise _Cancelled()
   urls = weight_urls(record)
-  staging = ensure_dir(os.path.join(data_dir(), "staging"))
-  part = os.path.join(staging, os.path.basename(blob_path(record)) + ".part")
+  part = partial_path(record)
+  ensure_dir(os.path.dirname(part))
   counted = 0
+  restart_cost = credit
+
+  def require_restart_space():
+    nonlocal restart_cost
+    if reserve_restart and not reserve_restart(restart_cost):
+      raise LocalError(f"Could not resume {record['path']}. Free space for a full download and try again")
+    restart_cost = 0
 
   def reset_part():
     nonlocal counted
+    require_restart_space()
     if os.path.exists(part):
       os.unlink(part)
     if counted:
@@ -2173,7 +2803,7 @@ def download(record, progress, cancel=None):
         progress.resumed(part_size)
         _promote_part(part, record)
         return
-      os.unlink(part)
+      reset_part()
     elif part_size > 0:
       progress.resumed(part_size)
       counted = part_size
@@ -2187,9 +2817,6 @@ def download(record, progress, cancel=None):
       if cancel and cancel.is_set():
         raise _Cancelled()
       offset = os.path.getsize(part) if os.path.exists(part) else 0
-      if offset > record["size"]:
-        reset_part()
-        offset = 0
       if offset == record["size"] and record["size"] > 0:
         source_ok = True
         break
@@ -2197,12 +2824,16 @@ def download(record, progress, cancel=None):
       try:
         with _SAFE_OPENER.open(urllib.request.Request(url, headers=headers), timeout=120) as response:
           if offset:
+            valid_range = response.status == 206 and _valid_content_range(response.headers.get("Content-Range"), offset, record["size"])
+            if reserve_restart and not is_last and not valid_range:
+              break
             if response.status == 206:
-              if not _valid_content_range(response.headers.get("Content-Range"), offset, record["size"]):
+              if not valid_range:
                 reset_part()
                 raise OSError(f"Invalid Content-Range {response.headers.get('Content-Range')!r} for offset {offset}")
               mode = "ab"
             elif response.status == 200:
+              require_restart_space()
               if counted:
                 progress.resumed(-counted)
                 counted = 0
@@ -2218,15 +2849,17 @@ def download(record, progress, cancel=None):
             while chunk := response.read(2 * 2**20):
               if cancel and cancel.is_set():
                 raise _Cancelled()
+              if handle.tell() + len(chunk) > record["size"]:
+                if not reserve_restart:
+                  reset_part()
+                raise OSError(f"Response exceeds the published size of {record['size']} bytes")
+              restart_cost += len(chunk)
               handle.write(chunk)
               progress.add(len(chunk))
               counted += len(chunk)
         got = os.path.getsize(part) if os.path.exists(part) else 0
         if got < record["size"]:
           raise OSError(f"Short read ({got} of {record['size']} bytes)")
-        if got > record["size"]:
-          reset_part()
-          raise OSError(f"Oversized read ({got} of {record['size']} bytes)")
         source_ok = True
         break
       except _Cancelled:
@@ -2238,6 +2871,8 @@ def download(record, progress, cancel=None):
         code = error.code
         error.close()
         if code == 416 and os.path.exists(part):
+          if reserve_restart and not is_last:
+            break
           reset_part()
           continue
         if not is_last and code in (403, 404, 410):
@@ -2266,7 +2901,8 @@ def download(record, progress, cancel=None):
       reset_part()
       last_error = LocalError(f"{record['repo']}/{record['path']} doesn't match its published hash; discarded")
     if not is_last:
-      reset_part()
+      if not reserve_restart:
+        reset_part()
       host = urllib.parse.urlparse(url).hostname or url
       next_host = urllib.parse.urlparse(urls[url_idx + 1]).hostname or urls[url_idx + 1]
       say(f"  mirror {host} failed for {record['path']}, retrying via {next_host}")
@@ -2374,20 +3010,61 @@ def prune_filesets(rid, keep):
       pass
 
 
-def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None):
-  """Fetch a run's files and link them into their own file-set directory.
+def prune_image(previous):
+  """After a setup commits, drop the image it replaced, here and on the peer, unless another
+  recipe is set up with it. Podman keeps one that a container still uses."""
+  models = [load_model(rid) or {} for rid in known_models()]
+  if previous.get("image") not in {model.get("image") for model in models}:
+    subprocess.run(["podman", "rmi", previous["image"]], capture_output=True)
+  setup = previous.get("pair")
+  if setup and setup["image_id"] not in {(model.get("pair") or {}).get("image_id") for model in models}:
+    try:
+      pair_ssh(setup["peer"], f"podman rmi {shlex.quote(setup['image_id'])}", check=False, timeout=600)
+    except LocalError:
+      pass
+
+
+def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None, after=0):
+  """Fetch a run's files and link them into their own file-set directory. after is the bytes the
+  setup writes once they're here, which must fit too before anything is downloaded.
   Returns the file set id the unit mounts."""
   validate_files(files, roles)
-  missing = [record for record in files if not os.path.isfile(blob_path(record))]
-  missing = [record for record in missing if not adopt_seed(record, seed_dir)]
+  # Destinations sharing a digest use the same blob and staging file.
+  missing_by_blob = {}
+  for record in files:
+    target = blob_path(record)
+    if os.path.isfile(target) or adopt_seed(record, seed_dir):
+      missing_by_blob.pop(target, None)
+    else:
+      missing_by_blob.setdefault(target, record)
+  missing = list(missing_by_blob.values())
   if missing and load_installing(rid) is not None:
-    update_installing(rid, partials=[os.path.basename(blob_path(record)) + ".part" for record in missing])
+    update_installing(rid, partials=[os.path.basename(partial_path(record)) for record in missing])
   need = sum(record["size"] for record in missing)
   if need:
     ensure_dir(data_dir())
     free = shutil.disk_usage(data_dir()).free
-    if need + 2 * 2**30 > free:
-      raise LocalError(f"Need {gib(need):.1f} GiB free for downloads, {gib(free):.1f} GiB available in {data_dir()}")
+    reserve = 2 * 2**30 + after
+    credits = {}
+    if need + reserve > free:
+      partials = {partial_path(record): record["size"] for record in missing}
+      if len(partials) == len(missing):
+        credits = {path: saved_weight_bytes(path, size) for path, size in partials.items()}
+    remaining = need - sum(credits.values())
+    restart_room = free - remaining - reserve
+    if restart_room < 0:
+      raise LocalError(f"Need {gib(remaining):.1f} GiB for downloads plus {f'{gib(after):.1f} GiB to prepare them and ' if after else ''}2 GiB reserve, {gib(free):.1f} GiB available in {data_dir()}")
+    restart_lock = threading.Lock()
+
+    def reserve_restart(size):
+      # Snapshots can retain discarded blocks, so resets share only the space left over.
+      nonlocal restart_room
+      with restart_lock:
+        if size > restart_room:
+          return False
+        restart_room -= size
+        return True
+
     say(f"Downloading {len(missing)} file(s), {gib(need):.1f} GiB, from Hugging Face")
     progress = progress or Progress()
     progress.grow(need)
@@ -2407,7 +3084,9 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None):
     first_error = None
     cancelled_externally = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-      futures = [pool.submit(download, record, progress, worker_cancel) for record in missing]
+      futures = [pool.submit(download, record, progress, worker_cancel,
+                             credit=credits.get(partial_path(record), 0), reserve_restart=reserve_restart if credits else None)
+                 for record in missing]
       for future in concurrent.futures.as_completed(futures):
         try:
           future.result()
@@ -2492,7 +3171,9 @@ def server_invocation(runtime, recipe, variant, roles, rid):
       if name in ("draft", "text_encoder", "vae", "audio_vae", "lora", "ctx"):
         raise LocalError(f"Runtime has no mapping for {name}")
       continue
-    if "arg" in mapping:
+    if "file_arg" in mapping:
+      argv += [mapping["file_arg"], KEY_FILE]
+    elif "arg" in mapping:
       argv += [mapping["arg"], value]
     elif "positional" in mapping:
       argv.insert(len(runtime.get("command", [])), value)
@@ -2508,6 +3189,13 @@ def server_invocation(runtime, recipe, variant, roles, rid):
   return entrypoint, argv, env, skipped
 
 
+def dsp_volume(gpu):
+  dsp_dir = gpu.get("dsp_dir") or ""
+  if not SAFE_PATH_RE.fullmatch(dsp_dir):
+    raise LocalError("No DSP firmware folder for the NPU on this machine")
+  return f"Volume={dsp_dir}:/vendor/dsp:ro"
+
+
 def device_lines(runtime, gpu):
   lines = []
   for device in runtime.get("run", {}).get("devices", []):
@@ -2520,6 +3208,10 @@ def device_lines(runtime, gpu):
       lines.append(f"AddDevice=nvidia.com/gpu={target}")
     elif device == "infiniband":
       lines.append("AddDevice=/dev/infiniband")
+    elif device == "fastrpc":
+      lines += [f"AddDevice={FASTRPC_NODE}", f"AddDevice={DMA_HEAP_NODE}", dsp_volume(gpu)]
+    elif device == "accel":
+      lines.append(f"AddDevice={gpu['accel_node']}")
   return lines
 
 
@@ -2575,6 +3267,8 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
       "Ulimit=stack=67108864:67108864",
       "Tmpfs=/tmp",
     ]
+    if runtime["pair"].get("secret"):
+      lines.append(f"Secret={pair_secret_name(rid)},type=mount,target={PAIR_SECRET_FILE},mode=0400")
     entrypoint, argv, env, _ = head_argv(runtime, recipe, variant, roles, rid)
   else:
     lines += [
@@ -2582,9 +3276,14 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
       f"PublishPort=127.0.0.1:{port}:{runtime['port']}",
       f"Volume={model_base}/{fileset}:/models:ro",
     ]
-  lines.append(f"Secret={SECRET},type=env,target={KEY_ENV}")
-  if "env" in key_mapping:
-    lines.append(f"Secret={SECRET},type=env,target={key_mapping['env']}")
+    if runtime.get("prepare"):
+      lines.append(f"Volume={model_base}/{rank_folder(fileset, 0, runtime)}:/prepared:ro")
+  if "file_arg" in key_mapping:
+    lines.append(f"Secret={SECRET},type=mount,target={KEY_FILE},mode=0600")
+  else:
+    lines.append(f"Secret={SECRET},type=env,target={KEY_ENV}")
+    if "env" in key_mapping:
+      lines.append(f"Secret={SECRET},type=env,target={key_mapping['env']}")
   lines += device_lines(runtime, gpu)
   if run.get("group_add") == "keep-groups":
     lines.append("GroupAdd=keep-groups")
@@ -2606,12 +3305,15 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
   for part in probe:
     _systemd_escape(part)
   probe_json = _systemd_escape(json.dumps(probe))
+  start_minutes = 20 if pair else 12
+  probe_seconds = 2
   lines += [
     # While loading, probe every 2s so the unit goes active as soon as the model
     # is ready; once it passes, the regular check takes over every 30s.
     "HealthStartupCmd=" + probe_json,
-    "HealthStartupInterval=2s",
-    "HealthStartupRetries=300",
+    f"HealthStartupInterval={probe_seconds}s",
+    # Even a probe refused immediately must give a pair the full 20 minutes to write its weights.
+    f"HealthStartupRetries={start_minutes * 60 // probe_seconds if pair else 300}",
     "HealthStartupSuccess=1",
     "HealthCmd=" + probe_json,
     "HealthInterval=30s",
@@ -2622,10 +3324,15 @@ def render_container(rid, recipe, runtime, variant, roles, gpu, fileset):
     "Notify=healthy",
     "",
     "[Service]",
-    f"TimeoutStartSec={20 if pair else 12}m",
+    f"TimeoutStartSec={start_minutes}m",
+    f"TimeoutStopSec={STOP_TIMEOUT_SECONDS}s",
     "Restart=on-failure",
     "RestartSec=10s",
   ]
+  if run.get("memlock") not in (None, "unlimited"):
+    # The container inherits it. Declared on the container, it would also apply to each health check,
+    # which systemd runs with the usual 8 MiB, and which then couldn't enter the container.
+    lines.append(f"LimitMEMLOCK={NPU_MEMLOCK_GIB}G")
   # The hooks run this engine by its own path: the systemd user manager's PATH needn't hold
   # Omarchy's bin, and the engine that wrote the unit is the one that knows it.
   engine = _quote(ENGINE)
@@ -2734,7 +3441,10 @@ def stop_unit(rid):
     systemctl("reset-failed", unit_name(rid))
     return result
   systemctl("stop", "--no-block", unit_name(rid))
-  subprocess.run(["podman", "rm", "-v", "-f", "-i", "-t", "0", unit_base(rid)], capture_output=True)
+  # Killed while it holds a Qualcomm NPU, a server can leave it unusable until a reboot.
+  devices = (load_model(rid) or {}).get("runtime", {}).get("run", {}).get("devices", [])
+  grace = "10" if "fastrpc" in devices else "0"
+  subprocess.run(["podman", "rm", "-v", "-f", "-i", "-t", grace, unit_base(rid)], capture_output=True)
   result = systemctl("stop", unit_name(rid))
   systemctl("reset-failed", unit_name(rid))
   return result
@@ -3076,11 +3786,19 @@ def preflight(runtime, gpu):
   for path in ("/etc/subuid", "/etc/subgid"):
     if not any(line.split(":", 1)[0] == user for line in _read(path).splitlines()):
       raise LocalError(f"{path} has no range for {user}; rootless Podman needs one (sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {user})")
+  if gpu.get("issue"):
+    raise LocalError(gpu["issue"])
+  if "fastrpc" in runtime.get("run", {}).get("devices", []):
+    dsp_dir = gpu.get("dsp_dir") or ""
+    if not os.path.isdir(dsp_dir):
+      raise LocalError(f"The NPU's DSP firmware folder {dsp_dir} is gone. Reinstall the machine's firmware package.")
   for line in device_lines(runtime, gpu):
-    device = line.split("=", 1)[1]
+    device = line.removeprefix("AddDevice=")
     if device == "/dev/infiniband":
       continue
-    if device.startswith("/dev/") and not os.access(device, os.R_OK | os.W_OK):
+    # FastRPC opens both nodes read-only.
+    mode = os.R_OK if device in (FASTRPC_NODE, DMA_HEAP_NODE) else os.R_OK | os.W_OK
+    if device.startswith("/dev/") and not os.access(device, mode):
       raise LocalError(f"{device} isn't accessible to {user}; add the user to its group (ls -l {device}) and log in again")
   if runtime.get("pair"):
     if not os.path.isdir("/dev/infiniband"):
@@ -3111,8 +3829,8 @@ def pair_limits(peer):
 HTTP_MAX_BYTES = 1 << 20
 
 
-def http_status(url, key=None, timeout=10):
-  request = urllib.request.Request(url, headers={"User-Agent": "omarchy-agent-local"})
+def http_status(url, key=None, timeout=10, data=None):
+  request = urllib.request.Request(url, data=data, headers={"User-Agent": "omarchy-agent-local"})
   if key:
     # Never sent on to wherever a redirect points.
     request.add_unredirected_header("Authorization", f"Bearer {key}")
@@ -3128,19 +3846,21 @@ def http_status(url, key=None, timeout=10):
 # stable-diffusion.cpp's sd-server lists itself as sd-cpp-local, never the recipe, so it is
 # checked by the state of the model it loaded instead. acestep.cpp's ace-server, sa3-server and
 # voice-server are checked by the models they discovered under /models.
-STATUS_PATHS = {"sdcpp": "/sdcpp/v1/models/status", "acestep": "/props", "sa3": "/props", "voice": "/props"}
 PROPS_PARTS = {
   "acestep": ("lm", "embedding", "dit", "vae"),
   "sa3": ("dit", "decoder", "text_encoder", "tokenizer"),
   "voice": ("stt", "tts", "vad", "turn"),
+  "voice-recognition": ("stt", "vad", "turn"),
+  "upscale": ("upscaler",),
 }
+STATUS_PATHS = {"sdcpp": "/sdcpp/v1/models/status", **dict.fromkeys(PROPS_PARTS, "/props")}
 
 
 def post_start_checks(rid, key, runtime=None):
   """The server just started must refuse a request without the key, accept the key and serve
-  this recipe: by its OpenAI model list naming the recipe id, for sd-server by its loaded
-  model reporting ready, or for ace-server / sa3-server / voice-server by its finding every
-  model its kind requires."""
+  this recipe: by its OpenAI model list naming the recipe id, for sd-server by reporting
+  a ready model or accepting the startup model for on-demand loading, or for ace-server /
+  sa3-server / voice-server by its finding every model its kind requires."""
   api = (runtime or {}).get("api", "openai")
   sdcpp = api == "sdcpp"
   base = f"http://127.0.0.1:{port_for(rid)}{STATUS_PATHS[api]}" if api in STATUS_PATHS else f"{endpoint(rid)}/models"
@@ -3152,10 +3872,12 @@ def post_start_checks(rid, key, runtime=None):
     raise LocalError(f"The server answered {status or 'nothing'} with the key")
   if sdcpp:
     try:
-      state = json.loads(body).get("state")
+      model_status = json.loads(body)
+      state = model_status.get("state")
+      configured = state == "configured" and model_status.get("origin") == "command_line"
     except (ValueError, AttributeError):
-      state = None
-    if state != "ready":
+      state, configured = None, False
+    if state != "ready" and not configured:
       raise LocalError(f"Port {port_for(rid)} reports its image model {state or 'in an unknown state'}, not ready")
     return
   if api in PROPS_PARTS:
@@ -3168,9 +3890,17 @@ def post_start_checks(rid, key, runtime=None):
       found = {}
     missing = [part for part in PROPS_PARTS[api] if not found.get(part)]
     if missing:
-      if api == "voice":
+      if api in ("voice", "voice-recognition"):
         raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model for voice")
+      if api == "upscale":
+        raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model for upscaling")
       raise LocalError(f"Port {port_for(rid)} found no {', '.join(missing)} model to make music with")
+    if api == "voice-recognition":
+      if found.get("tts") or parsed.get("tts_languages") != []:
+        raise LocalError(f"Port {port_for(rid)} exposed speech for a recognition-only recipe")
+      status, _ = http_status(f"{endpoint(rid)}/audio/speech", key, data=b'{"input":"Hello."}')
+      if status not in (404, 503):
+        raise LocalError(f"Port {port_for(rid)} did not reject speech for a recognition-only recipe")
     return
   try:
     ids = [entry.get("id") for entry in json.loads(body).get("data", [])]
@@ -3297,7 +4027,7 @@ def free_memory(gpu):
   mem = meminfo()
   # Pages a GPU driver has freed wait in its pool (GPUReclaim), which MemAvailable leaves out:
   # the kernel gives them back under pressure, and the next model loads into them.
-  available = gib(mem.get("MemAvailable", 0) + mem.get("GPUReclaim", 0))
+  available = gib(mem.get("MemAvailable", 0) + gpu_reclaim(mem, mem.get("MemAvailable", 0)))
   gpu_free = gpu["memory_gib"]
   if gpu.get("sysfs"):
     vram_used = _amd_vram_used_bytes(gpu)
@@ -3392,7 +4122,7 @@ def reclaim_page_cache(need_gib):
   if need_gib <= 0:
     return
   mem = meminfo()
-  short = need_gib + RECLAIM_MARGIN_GIB - gib(mem.get("MemFree", 0) + mem.get("GPUReclaim", 0))
+  short = need_gib + RECLAIM_MARGIN_GIB - gib(mem.get("MemFree", 0) + gpu_reclaim(mem, mem.get("MemFree", 0)))
   if short <= 0:
     return
   scope = {}
@@ -3425,8 +4155,8 @@ def make_room(variant, gpu, profile, keep):
   peer_gap = 0.0
   if gpu.get("nodes") == 2:
     pair_limits(gpu["peer"])
-    peer_avail = gib(pair_python(gpu["peer"], "node()", timeout=10)["ram_available"])
-    peer_gap = max(0.0, variant["peak_ram_gib"] + RESERVE_GIB - peer_avail)
+    node = pair_python(gpu["peer"], "node()", timeout=10)
+    peer_gap = max(0.0, variant["peak_ram_gib"] + desktop_reserve_gib(node.get("tiny")) - gib(node["ram_available"]))
   available, gpu_free = free_memory(gpu)
   uma_free = _uma_vram_free_gib(gpu)
   ram_gap = max(0.0, start_needs_gib(variant) - available)
@@ -3447,7 +4177,7 @@ def make_room(variant, gpu, profile, keep):
     cgroup = props["ControlGroup"]
     manifest = load_model(rid) or {}
     try:
-      model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+      model_gpu = manifest_gpu(profile, manifest)
     except LocalError:
       model_gpu = {}
     need_ram_measure = ram_gap > 0 or peer_gap > 0 or (not discrete_vram and gpu_gap > 0)
@@ -3512,11 +4242,12 @@ def check_headroom(variant, gpu):
   if uma_free > 0 and available >= need and host_available < host_need:
     short = f"{NOT_ENOUGH_MEMORY} (needs {host_need:g} GiB host RAM)"
     headline = (f"Not enough free host RAM right now: the model needs {host_need:g} GiB host RAM "
-                f"outside UMA VRAM; {host_available:.1f} GiB host RAM is free.\n")
+                f"outside UMA VRAM; {floor_gib(host_available)} GiB host RAM is free.\n")
   else:
     short = f"{NOT_ENOUGH_MEMORY} (needs {need:g} GiB)"
-    gpu_detail = (f" and {variant['peak_gpu_gib']:g} GiB GPU-addressable; {available:.1f} GiB RAM and {gpu_free:.1f} GiB GPU are free.\n"
-                  if variant["peak_gpu_gib"] > 0 else f"; {available:.1f} GiB RAM is free.\n")
+    ram_free = floor_gib(available)
+    gpu_detail = (f" and {variant['peak_gpu_gib']:g} GiB GPU-addressable; {ram_free} GiB RAM and {floor_gib(gpu_free)} GiB GPU are free.\n"
+                  if variant["peak_gpu_gib"] > 0 else f"; {ram_free} GiB RAM is free.\n")
     headline = f"Not enough free memory right now: the model needs {need:g} GiB RAM{gpu_detail}"
   raise LocalError(
     headline
@@ -3524,6 +4255,30 @@ def check_headroom(variant, gpu):
     + f"Largest memory users: {top_memory_users()}",
     short=short,
   )
+
+
+def voice_variant(recipe, variant, profile, gpu, ctx):
+  """Choose the largest setup that fits beside existing workloads."""
+  available, gpu_free = free_memory(gpu)
+  uma_free = _uma_vram_free_gib(gpu)
+  skipped = opt_in_ctx(recipe, gpu)
+  for candidate in ordered_variants(recipe, gpu):
+    if ((candidate.get("ctx") == ctx if ctx else candidate.get("ctx") != skipped) and fits(candidate, profile, gpu)[0]
+        and candidate["peak_gpu_gib"] <= gpu["memory_gib"]
+        and _has_headroom(candidate, available, gpu_free, uma_free)):
+      return candidate
+  return variant
+
+
+def admit_voice_variant(recipe, variant, profile, gpu, ctx):
+  choice = voice_variant(recipe, variant, profile, gpu, ctx)
+  try:
+    return choice, check_headroom(choice, gpu)
+  except LocalError:
+    ready = voice_variant(recipe, variant, profile, gpu, ctx)
+    if ready is choice:
+      raise
+    return ready, check_headroom(ready, gpu)
 
 
 # ---------------------------------------------------------------- ranks on two machines
@@ -3552,6 +4307,28 @@ def head_argv(runtime, recipe, variant, roles, rid):
   return entrypoint, argv + [runtime["listen"]["host"], "127.0.0.1", runtime["listen"]["port"], str(port_for(rid))], env, skipped
 
 
+# On each rank's own tmpfs: Podman 4.9 can't make a mountpoint in /run/secrets on a read-only root.
+PAIR_SECRET_FILE = "/tmp/omarchy-pair-key"
+
+
+def pair_secret_name(rid):
+  return f"{SECRET}-pair-{rid}"
+
+
+def renew_pair_secret(rid, peer):
+  """A new key for this start, which both ranks prove to each other: in each machine's Podman
+  secret store, passed on stdin, so it's in no command line, unit or environment file."""
+  key = secrets.token_hex(32)
+  # Not --replace: Podman 4.9 fails it when there's no secret of that name yet.
+  name = pair_secret_name(rid)
+  create = ["podman", "secret", "create", name, "-"]
+  subprocess.run(["podman", "secret", "rm", name], capture_output=True)
+  result = subprocess.run(create, input=key, capture_output=True, text=True)
+  if result.returncode != 0:
+    raise LocalError(f"Couldn't store the pair's key: {result.stderr.strip()}")
+  pair_ssh(peer, f"podman secret rm {shlex.quote(name)} >/dev/null 2>&1; {shlex.join(create)}", input=key)
+
+
 def worker_name(rid):
   return f"{UNIT_PREFIX}{rid}-rank1"
 
@@ -3560,7 +4337,8 @@ def rank_generation(runtime):
   """A runtime with a prepare step keeps each rank's prepared files per image and prepare command:
   an update prepares a new generation while the running setup keeps reading its own, and the old
   one goes only once the new setup has started (prune_filesets)."""
-  prepare = (runtime or {}).get("pair", {}).get("prepare")
+  runtime = runtime or {}
+  prepare = runtime.get("pair", {}).get("prepare") or runtime.get("prepare", {}).get("command")
   if not prepare:
     return ""
   return hashlib.sha256(json.dumps([runtime["image"], prepare]).encode()).hexdigest()[:12]
@@ -3611,10 +4389,11 @@ def peer_headroom(peer, variant):
   # Fit counts the reserve against this machine's RAM only, so the peer's is kept here.
   node = pair_python(peer, "node()", timeout=10)
   available = gib(node["ram_available"])
-  need = variant["peak_ram_gib"] + RESERVE_GIB
+  reserve = desktop_reserve_gib(node.get("tiny"))
+  need = variant["peak_ram_gib"] + reserve
   if available < need:
     raise LocalError(
-      f"Not enough free memory on the peer {node['host']}: rank 1 needs {variant['peak_ram_gib']:g} GiB plus {RESERVE_GIB} GiB, {available:.1f} GiB are free there.",
+      f"Not enough free memory on the peer {node['host']}: rank 1 needs {variant['peak_ram_gib']:g} GiB plus {reserve} GiB, {floor_gib(available)} GiB are free there.",
       short=f"{NOT_ENOUGH_MEMORY} on {node['host']} (needs {need:g} GiB)",
     )
   # Rank 1 loads through CUDA too, so the peer's cache goes the same way, as best it can.
@@ -3637,7 +4416,8 @@ def stream(argv, what):
 
 def prepare_name(rid, rank):
   """A prepare container's name, so remove can stop one a cancelled setup left running."""
-  return f"{UNIT_PREFIX}{rid}-prepare{rank}"
+  # No recipe ID holds a double dash, so this is never another recipe's server.
+  return f"{UNIT_PREFIX}{rid}--prepare{rank}"
 
 
 def need_disk(where, free, need):
@@ -3723,9 +4503,65 @@ def nodes_ram_gib(manifest, profile):
   return round(total, 1)
 
 
+def prepared_shortfall(folder, size_gib):
+  """The bytes a prepare step still has to write into folder."""
+  # lstat: the served model folder links into /models, which only resolves inside the container.
+  have = sum(os.lstat(os.path.join(d, f)).st_size for d, _, names in os.walk(folder) for f in names)
+  return size_gib * 2**30 - have
+
+
+def run_prepare(rid, models, folder, runtime, command, what, devices=()):
+  """Runs a prepare command here: the file set read-only, its own folder writable, no network. An
+  NPU's compiler needs the NPU."""
+  stream(["podman", "run", "--rm", "--name", prepare_name(rid, 0), "--network", "none", *RANK_CONTAINER, *devices,
+          "-v", f"{models}:/models:ro", "-v", f"{folder}:/prepared", runtime["image"], *command], what)
+
+
+def prepare_setup(rid, fileset, runtime, gpu):
+  """What a single-machine runtime reads besides the file set, made before the first start and kept
+  like a pair's rank 0 folder: per image and command, dropped with its file set (prune_filesets)."""
+  prepare = runtime["prepare"]
+  folder = rank_dir(rid, fileset, 0, runtime=runtime)
+  ensure_dir(folder)
+  need_disk("this machine", shutil.disk_usage(folder).free, prepared_shortfall(folder, prepare["gib"]))
+  # One a cancelled setup left running would write the same files.
+  subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
+  say(f"Preparing the model's files (up to {prepare['gib']:g} GiB, minutes the first time)")
+  run_prepare(rid, fileset_dir(rid, fileset), folder, runtime, prepare["command"], "Preparing the model's files",
+              ["--device", gpu["accel_node"]] if "accel" in runtime.get("run", {}).get("devices", []) else [])
+
+
+def check_pair_disk(rid, manifest, runtime, pair, peer_data):
+  fileset = manifest["fileset"]
+  local_rank = rank_dir(rid, fileset, 0, runtime=runtime)
+  ensure_dir(local_rank)
+  peer = pair["peer"]
+  q = shlex.quote
+  prepared_gib = runtime["pair"].get("prepared_gib", 0)
+  need_disk("this machine", shutil.disk_usage(local_rank).free, prepared_shortfall(local_rank, prepared_gib))
+  # Only what this setup reuses counts as already there: its file set and its generation's rank
+  # folder, not an older generation that stays until the new setup has started.
+  target, peer_rank = peer_fileset_dir(pair, rid, fileset, peer_data), rank_dir(rid, fileset, 1, peer_data, runtime)
+  base = os.path.dirname(target)
+  free, present = (pair_ssh(peer, f"mkdir -p {q(base)} && df -B1 --output=avail {q(base)} | tail -1 && du -sbc {q(target)} {q(peer_rank)} 2>/dev/null | tail -1 | cut -f1").stdout.split() + ["0", "0"])[:2]
+  need_disk(pair["host"], int(free), sum(record["size"] for record in manifest.get("files", [])) + prepared_gib * 2**30 - int(present))
+  return local_rank, target, peer_rank
+
+
+def carry_pair(rid, fileset, runtime, peer, peer_data):
+  """An update's first setup starts from what the setup before it prepared, on both machines."""
+  keep = runtime["pair"].get("keep")
+  if not keep:
+    return
+  here = carry_prepared(os.path.join(data_dir(), "models", rid), fileset, rank_folder(fileset, 0, runtime), 0, keep)
+  there = pair_python(peer, f"carry_prepared({os.path.join(peer_data, 'models', rid)!r}, {fileset!r}, {rank_folder(fileset, 1, runtime)!r}, 1, {list(keep)!r})", timeout=120)
+  if here or there:
+    say("Keeping what the current setup already prepared")
+
+
 def pair_setup(rid, manifest, runtime, pair):
-  """Everything both ranks read before the first start: rank 0's prepared inputs here, then the
-  image, the file set and rank 1's prepared inputs on the peer."""
+  """Everything both ranks read before the first start: the image and the file set on the peer, and
+  each rank's prepared inputs, made on both machines at once."""
   fileset = manifest["fileset"]
   models = fileset_dir(rid, fileset)
   inspect = subprocess.run(["podman", "image", "inspect", "--format", "{{.Id}}", runtime["image"]], capture_output=True, text=True)
@@ -3736,27 +4572,32 @@ def pair_setup(rid, manifest, runtime, pair):
   # A first setup cancelled from here on still knows where its copies went.
   if load_installing(rid) is not None:
     update_installing(rid, pair=manifest["pair"])
-  local_rank = rank_dir(rid, fileset, 0, runtime=runtime)
-  ensure_dir(local_rank)
   peer = pair["peer"]
   peer_data = peer_data_dir(pair)
+  carry_pair(rid, fileset, runtime, peer, peer_data)
+  local_rank, target, peer_rank = check_pair_disk(rid, manifest, runtime, pair, peer_data)
+  if not runtime["pair"].get("prepare"):
+    pair_copy(runtime, pair, ident, models, target, peer_rank)
+    return
+  say("Preparing rank 0's inputs here, while the peer gets its files (minutes the first time)")
+  with concurrent.futures.ThreadPoolExecutor(1) as pool:
+    head = pool.submit(run_prepare, rid, models, local_rank, runtime, prepare_command(runtime, 0), "Preparing rank 0")
+    try:
+      pair_copy(runtime, pair, ident, models, target, peer_rank)
+      say(f"Preparing rank 1's inputs on {pair['host']}")
+      command = shlex.join(["podman", "run", "--rm", "--name", prepare_name(rid, 1), "--network", "none", *RANK_CONTAINER,
+                            "-v", f"{target}:/models:ro", "-v", f"{peer_rank}:/prepared", ident, *prepare_command(runtime, 1)])
+      stream(pair_ssh_argv() + [peer, command], f"Preparing rank 1 on {pair['host']}")
+    except BaseException:
+      subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
+      raise
+    head.result()
+
+
+def pair_copy(runtime, pair, ident, models, target, peer_rank):
+  """The image and the file set on the peer, over the link, and an empty folder for its rank."""
+  peer = pair["peer"]
   q = shlex.quote
-  # Before writing anything: the prepared files on each Spark, and the file set on the peer.
-  prepared = runtime["pair"].get("prepared_gib", 0) * 2**30
-  # lstat: the served model folder links into /models, which only resolves inside the container.
-  have = sum(os.lstat(os.path.join(d, f)).st_size for d, _, names in os.walk(local_rank) for f in names)
-  need_disk("this machine", shutil.disk_usage(local_rank).free, prepared - have)
-  # Only what this setup reuses counts as already there: its file set and its generation's rank
-  # folder, not an older generation that stays until the new setup has started.
-  target, peer_rank = peer_fileset_dir(pair, rid, fileset, peer_data), rank_dir(rid, fileset, 1, peer_data, runtime)
-  base = os.path.dirname(target)
-  free, present = (pair_ssh(peer, f"mkdir -p {q(base)} && df -B1 --output=avail {q(base)} | tail -1 && du -sbc {q(target)} {q(peer_rank)} 2>/dev/null | tail -1 | cut -f1").stdout.split() + ["0", "0"])[:2]
-  need_disk(pair["host"], int(free), sum(record["size"] for record in manifest.get("files", [])) + prepared - int(present))
-  if runtime["pair"].get("prepare"):
-    say("Preparing rank 0's inputs here (minutes the first time)")
-    stream(["podman", "run", "--rm", "--name", prepare_name(rid, 0), "--network", "none", *RANK_CONTAINER,
-            "-v", f"{models}:/models:ro", "-v", f"{local_rank}:/prepared", runtime["image"], *prepare_command(runtime, 0)],
-           "Preparing rank 0")
   if pair_ssh(peer, f"podman image exists {q(ident)}", check=False).returncode != 0:
     say(f"Copying the runtime image to {pair['host']} over the link")
     save = subprocess.Popen(["podman", "save", runtime["image"]], stdout=subprocess.PIPE)
@@ -3767,15 +4608,15 @@ def pair_setup(rid, manifest, runtime, pair):
     pair_ssh(peer, f"podman image exists {q(ident)}")
   say(f"Copying the model files to {pair['host']} over the link (only what it lacks)")
   pair_ssh(peer, f"mkdir -p {q(target)}")
-  stream(["rsync", "-a", "--partial", "--delete", "--info=progress2", "--no-inc-recursive",
-          "-e", shlex.join(pair_ssh_argv() + ["-o", "Compression=no", "-c", "aes128-gcm@openssh.com"]),
+  ssh = shlex.join(pair_ssh_argv() + ["-o", "Compression=no", "-c", "aes128-gcm@openssh.com"])
+  # The large files eight at a time, as one SSH stream encrypts only about 1 GB/s. The rsync after it copies the
+  # rest, anything that failed here, and removes what the file set doesn't hold.
+  subprocess.run(["bash", "-c", """cd "$1" && find . -type f -size +256M -print0 |
+    xargs -0 -P 8 -I{} rsync -a --partial --relative --omit-dir-times --out-format="  sending %n" -e "$2" {} "$3" """,
+                  "copy", models, ssh, f"{peer}:{target}/"], stdin=subprocess.DEVNULL)
+  stream(["rsync", "-a", "--partial", "--delete", "--info=progress2", "--no-inc-recursive", "-e", ssh,
           f"{models}/", f"{peer}:{target}/"], f"Copying the model files to {pair['host']}")
   pair_ssh(peer, f"mkdir -p {q(peer_rank)}")
-  if runtime["pair"].get("prepare"):
-    say(f"Preparing rank 1's inputs on {pair['host']}")
-    command = shlex.join(["podman", "run", "--rm", "--name", prepare_name(rid, 1), "--network", "none", *RANK_CONTAINER,
-                          "-v", f"{target}:/models:ro", "-v", f"{peer_rank}:/prepared", ident, *prepare_command(runtime, 1)])
-    stream(pair_ssh_argv() + [peer, command], f"Preparing rank 1 on {pair['host']}")
 
 
 def _placeholders(text, values):
@@ -3796,18 +4637,23 @@ def pair_worker_start(rid):
   # Also here: systemd's restarts after a failure don't pass admission.
   pair_limits(pair["peer"])
   peer_data = peer_data_dir(pair)
+  spec = runtime["pair"]
+  # A writable rank may first fill its cache long after setup, including on a systemd restart.
+  if spec.get("state") and spec.get("prepared_gib"):
+    check_pair_disk(rid, manifest, runtime, pair, peer_data)
   peer_models = os.path.join(peer_data, "models", rid)
   # The copied file set as well as rank 1's inputs: the SSH sessions that wrote them are charged
   # outside the user manager's cgroup, so peer_headroom's reclaim doesn't reach their cache.
   pair_python(pair["peer"], f"drop_cache({peer_models!r}, '')", timeout=60)
   peer_headroom(pair["peer"], variant)
-  spec = runtime["pair"]
   def values(rank, side):
     return {"@RANK@": str(rank), "@WORLD@": str(spec["nodes"]), "@MASTER_ADDR@": here["addr"], "@MASTER_PORT@": str(spec["master_port"]),
             "@CTX@": str(variant["ctx"]), "@RDMA_DEVICES@": ",".join(side["hcas"]), "@GID_INDEX@": str(side["gid"]), "@SOCKET_IFNAME@": side["dev"]}
   def environment(rank, side, own):
     env = {**spec.get("env", {}), **spec.get(own, {})}
     env = {name: _placeholders(value, values(rank, side)) for name, value in env.items()}
+    if spec.get("secret"):
+      env[spec["secret"]] = PAIR_SECRET_FILE
     env.update(NCCL_SOCKET_IFNAME=side["dev"], NCCL_IB_HCA=",".join(side["hcas"]), NCCL_IB_GID_INDEX=str(side["gid"]))
     return env
   head = environment(0, here, "head_env")
@@ -3824,6 +4670,9 @@ def pair_worker_start(rid):
              "--network", "host", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "all", "--security-opt", "no-new-privileges", "--device", "nvidia.com/gpu=all", "--device", "/dev/infiniband",
              "--ulimit", "memlock=-1:-1", "--ulimit", "stack=67108864:67108864",
              "-v", f"{peer_fileset_dir(pair, rid, fileset, peer_data)}:/models:ro", "-v", rank_mount(runtime, rank_dir(rid, fileset, 1, peer_data, runtime))]
+  if spec.get("secret"):
+    renew_pair_secret(rid, pair["peer"])
+    command += ["--secret", f"{pair_secret_name(rid)},type=mount,target={PAIR_SECRET_FILE},mode=0400"]
   if run.get("shm_size_gib"):
     command += ["--shm-size", f"{int(run['shm_size_gib'] * 1024)}m"]
   for name, value in sorted(worker.items()):
@@ -3838,7 +4687,9 @@ def pair_worker_stop(rid):
   setup = manifest.get("pair")
   if not setup:
     return
-  pair_ssh(setup["peer"], f"podman stop -t 30 {shlex.quote(worker_name(rid))}", timeout=90, check=False)
+  # Rank 0 is gone by now, so there's nothing to finish, and a rank that's still waiting for it can ignore the
+  # signal: well within the unit's own TimeoutStopSec, or systemd calls the stop failed.
+  pair_ssh(setup["peer"], f"podman stop -t {STOP_TIMEOUT_SECONDS // 3} {shlex.quote(worker_name(rid))}", timeout=90, check=False)
 
 
 def pair_remove(manifest, local_only=False):
@@ -3855,7 +4706,8 @@ def pair_remove(manifest, local_only=False):
   subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
   try:
     base = os.path.join(peer_data_dir(setup), "models", rid)
-    command = f"podman rm -f {q(worker_name(rid))} {q(prepare_name(rid, 1))} >/dev/null 2>&1; rm -rf -- {q(base)}"
+    # One at a time: given a name that's gone, Podman 4.9 removes none of them.
+    command = f"podman rm -f {q(worker_name(rid))} >/dev/null 2>&1; podman rm -f {q(prepare_name(rid, 1))} >/dev/null 2>&1; podman secret rm {q(pair_secret_name(rid))} >/dev/null 2>&1; rm -rf -- {q(base)}"
     if setup["image_id"] not in others:
       command += f"; podman rmi {q(setup['image_id'])} >/dev/null 2>&1"
     pair_ssh(setup["peer"], command + "; true", timeout=600)
@@ -3864,6 +4716,7 @@ def pair_remove(manifest, local_only=False):
       raise LocalError(f"Can't reach {setup['host']} to remove {rid}'s copies there ({error.short}). Run remove again once it's back, "
                        f"or with --local-only if it's gone for good", short=f"{setup['host']} unreachable")
     say(f"Leaving {rid}'s copies on {setup['host']}, which can't be reached: {error.short}")
+  subprocess.run(["podman", "secret", "rm", pair_secret_name(rid)], capture_output=True)
   for path in (pair_env_path(rid), pair_setup_path(rid)):
     if os.path.exists(path):
       os.unlink(path)
@@ -4332,12 +5185,12 @@ def resolve_model(rid=None, running_only=False):
   return manifest
 
 
-def save_model(manifest, started=True):
+def save_model(manifest, started=True, keep_default=False):
   rid = manifest["recipe_id"]
   path = model_manifest_path(rid)
   text = json.dumps(manifest, indent=2) + "\n"
   write_atomic(path, text)
-  if started:
+  if started and not keep_default:
     remember_last(manifest)
   return path
 
@@ -4425,14 +5278,19 @@ UNIT_HOOK_RE = re.compile(r'^(Exec(?:StartPre|StartPost|StopPost)=-?)(?:"(?:[^"\
 # Older engines also ordered model units after graphical-session.target, which forced compositor
 # teardown to wait for container stop/removal on logout and shutdown.
 LEGACY_SESSION_ORDER_RE = re.compile(r'^After=graphical-session\.target\n?', re.M)
+# Older engines set no stop timeout either, see STOP_TIMEOUT_SECONDS. One goes in where render
+# writes it, after the start timeout that opens [Service]; a unit that sets its own keeps it,
+# whatever its value.
+STOP_TIMEOUT_SET_RE = re.compile(r'^TimeoutStopSec\s*=', re.M)
+SERVICE_HEAD_RE = re.compile(r'^(\[Service\][ \t]*\n(?:TimeoutStartSec=[^\n]*\n)?)', re.M)
 
 
 def repair_unit_hooks(wait=True):
-  """Points the hooks of every model unit at this engine and drops legacy session ordering that
-  serialized shutdown ahead of the compositor. A running model keeps its unit as it started; the
-  repaired unit applies from its next start or stop. Under the lock, so a unit that use, update or
-  remove is replacing is never written back; without wait it raises LockBusy rather than waiting.
-  Returns the models changed."""
+  """Points the hooks of every model unit at this engine, drops legacy session ordering that
+  serialized shutdown ahead of the compositor, and gives a unit without a stop timeout one. A
+  running model keeps its unit as it started; the repaired unit applies from its next start or
+  stop. Under the lock, so a unit that use, update or remove is replacing is never written back;
+  without wait it raises LockBusy rather than waiting. Returns the models changed."""
   repaired = []
   with Lock(wait=wait):
     for rid in known_models():
@@ -4444,6 +5302,15 @@ def repair_unit_hooks(wait=True):
       fixed = LEGACY_SESSION_ORDER_RE.sub("", fixed)
       if "\nPull=" not in fixed and "\nImage=" in fixed:
         fixed = re.sub(r"(\nImage=[^\n]+\n)", r"\1Pull=never\n", fixed, count=1)
+      service_head = SERVICE_HEAD_RE.search(fixed)
+      if service_head:
+        service_tail = fixed[service_head.end():].split("\n[", 1)[0]
+        if not STOP_TIMEOUT_SET_RE.search(service_tail):
+          fixed = (
+            fixed[:service_head.end()]
+            + f"TimeoutStopSec={STOP_TIMEOUT_SECONDS}s\n"
+            + fixed[service_head.end():]
+          )
       if fixed != text:
         write_atomic(path, fixed if fixed.endswith("\n") else fixed + "\n")
         repaired.append(rid)
@@ -4477,22 +5344,33 @@ def start_unit(rid):
   return time.time() - started
 
 
-def activate(manifest, recipe, runtime, gpu, key, catalog, profile):
+def require_idle_unit(rid):
+  if unit_props(rid, "ActiveState").get("ActiveState", "") not in ("", "inactive", "failed"):
+    raise LocalError(f"{rid} already has a live unit")
+
+
+def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_running=True):
   """Start a recipe from a resolved manifest. Other models keep running; a
   failure restores this recipe's previous unit, and restarts it if it ran."""
   rid = manifest["recipe_id"]
   previous_text = open(quadlet_path(rid)).read() if os.path.isfile(quadlet_path(rid)) else None
   was_running = unit_active(rid)
   container_text = render_container(rid, recipe, runtime, manifest["variant"], manifest["roles"], gpu, manifest["fileset"])
-  if was_running:
+  if not replace_running:
+    require_idle_unit(rid)
+  elif was_running:
     say(f"Restarting {rid} with the new setup (its in-flight requests are interrupted)")
     write_status(catalog, profile, {rid: "deactivating"})
     stop_unit(rid)
   clear_error(rid)
+  setting_up = replace_running
   try:
     evict_idle_weights(keep=[rid])
     before_ram, before_gpu = check_headroom(manifest["variant"], gpu)
     before_peer = peer_free_gib(manifest)
+    if not replace_running:
+      require_idle_unit(rid)
+    setting_up = True
     write_unit_files(rid, container_text)
     write_pair_setup(manifest)
     systemctl("reset-failed", unit_name(rid))
@@ -4500,12 +5378,14 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile):
     load_seconds = start_unit(rid)
     post_start_checks(rid, key, runtime)
   except (LocalError, subprocess.CalledProcessError) as error:
+    if not setting_up:
+      raise
     stop_unit(rid)
     write_unit_files(rid, previous_text)
     if os.path.exists(pair_setup_path(rid)):
       os.unlink(pair_setup_path(rid))
     write_pair_setup(load_model(rid))
-    if previous_text is not None and was_running:
+    if replace_running and previous_text is not None and was_running:
       say(f"Restoring the previous setup of {rid}")
       systemctl("start", unit_name(rid))
     short = getattr(error, "short", None) or str(error).splitlines()[0]
@@ -4534,19 +5414,29 @@ def _lookup_recipe(catalog, target):
 def cmd_use(argv):
   parser = argparse.ArgumentParser(prog="omarchy models use")
   parser.add_argument("target", help="best, or a recipe id")
-  parser.add_argument("kind", nargs="?", choices=KINDS, help="with best: the kind of model, text, image, video, music or voice")
+  parser.add_argument("kind", nargs="?", choices=BEST_USES, help="with best: which recommendation to use")
   parser.add_argument("--ctx", type=int)
   parser.add_argument("--gpu")
+  parser.add_argument("--language", help="speech language with use best voice (default: en)")
   parser.add_argument("--seed", help="reuse matching files from this directory before downloading")
   parser.add_argument("--detach", action="store_true", help="set it up in the background; the local models panel shows its progress")
+  parser.add_argument("--for-voice", action="store_true", help="reuse an existing setup and keep the agents' default text model selected")
+  parser.add_argument("--voice-requested-ms", type=int, help=argparse.SUPPRESS)
   args = parser.parse_args(argv)
+  if args.language is not None and (
+      args.target != "best" or args.kind != "voice" or not VOICE_LANGUAGE_RE.fullmatch(args.language)):
+    parser.error("--language takes a language code and goes with use best voice")
+  now_ms = time.time_ns() // 1_000_000
+  args.voice_requested_ms = min(args.voice_requested_ms or now_ms, now_ms)
+  if args.kind == "voice-brain":
+    args.for_voice = True
   catalog = load_catalog()
   profile = machine_profile()
   gpu = choose_gpu(profile, args.gpu) if args.gpu else None
   if args.target == "best" and args.kind is None:
     # Every kind has a best of its own, so best alone asks which.
-    say(f"Name the kind of model: omarchy models use best <{'|'.join(KINDS)}>")
-    for kind, field in BEST_FIELDS.items():
+    say(f"Name the kind of model: omarchy models use best <{'|'.join(BEST_USES)}>")
+    for kind, field in BEST_USES.items():
       try:
         say(f"  {kind}: {resolve_best(catalog, profile, gpu, field=field)[0]}")
       except LocalError:
@@ -4555,8 +5445,9 @@ def cmd_use(argv):
   if args.kind is not None and args.target != "best":
     raise LocalError(f"A kind goes with best: omarchy models use best {args.kind}")
   if args.target == "best":
-    best_ctx = args.ctx if args.kind == "text" else None
-    rid, variant, skipped, gpu = resolve_best(catalog, profile, gpu, best_ctx, field=BEST_FIELDS[args.kind])
+    best_ctx = args.ctx if args.kind in ("text", "voice-brain") else None
+    rid, variant, skipped, gpu = resolve_best(
+      catalog, profile, gpu, best_ctx, field=BEST_USES[args.kind], language=args.language or "en")
     for skipped_id, reason in skipped:
       say(f"Skipping {skipped_id}: {reason}")
     say(f"Best {args.kind} model for this machine ({gpu['family']}, {gpu_memory_label(profile, gpu)}): {rid}")
@@ -4571,20 +5462,30 @@ def cmd_use(argv):
       say(f"{rid} is experimental: kept for trying, and not recommended for any machine")
     elif recipe.get("retired"):
       say(f"{rid} is retired: no longer offered or recommended, and kept so a setup of it keeps working")
-  roomy = roomy_variant(catalog.recipes[rid], variant, profile, gpu)
+  if not args.gpu:
+    ctx = variant.get("ctx") if args.ctx else None
+    gpu = roomiest_card(catalog, rid, profile, gpu, ctx)
+    variant, _ = compatibility(catalog, rid, profile, gpu, ctx)
+  roomy = variant if args.for_voice else roomy_variant(catalog.recipes[rid], variant, profile, gpu, allow_shorter=args.ctx is None)
   if roomy is not variant:
-    say(f"Its largest setup needs {variant['peak_gpu_gib']:g} GiB of the GPU's memory, more than what else uses the card leaves: "
-        f"setting up the one sized for {roomy['peak_gpu_gib']:g} GiB")
+    context = f" with a {roomy['ctx']:,}-token context" if roomy.get("ctx") != variant.get("ctx") else ""
+    say(f"Its largest setup needs {variant['peak_gpu_gib']:g} GiB of GPU memory. "
+        f"Using the variant sized for {roomy['peak_gpu_gib']:g} GiB{context}.")
     variant = roomy
+  if not args.for_voice and discrete_gpu(gpu) and load_model(rid) is None and variant["peak_gpu_gib"] > (room := vram_room_gib(gpu)):
+    # Before the download: a first setup that couldn't start even with every local model stopped.
+    raise LocalError(f"{rid} needs {variant['peak_gpu_gib']:g} GiB of GPU memory, and other apps leave {floor_gib(room)} GiB. "
+                     "Close the ones using the GPU and try again.", short="Not enough GPU memory")
   measured_load = load_measurement(catalog, catalog.recipes[rid], profile, gpu).get("load_seconds")
   # Before a detached setup leaves this process, so polkit can still ask in the user's session.
-  raise_gpu_memory(variant, gpu, args.detach)
+  if not args.for_voice:
+    raise_gpu_memory(variant, gpu, args.detach)
   if args.detach:
     return detach_use(rid, args, catalog.recipes[rid], measured_load, gpu=gpu, variant=variant)
   # A first setup shows in the panel from now on: waiting for the lock, then
   # downloading, then loading once activate() writes its pending row.
   fresh = load_model(rid) is None
-  if fresh:
+  if fresh and not args.for_voice:
     if installing_idle(rid):
       begin_installing(rid, catalog.recipes[rid], measured_load)
     # The process carrying the setup is the one remove signals, from now on,
@@ -4592,11 +5493,22 @@ def cmd_use(argv):
     # of the same recipe leaves a live owner in place; a detached unit takes
     # over the record its caller wrote.
     owner = (load_installing(rid) or {}).get("pid")
-    if not (isinstance(owner, int) and owner != os.getpid() and os.path.exists(f"/proc/{owner}")):
+    if not setup_process(owner):
       update_installing(rid, pid=os.getpid())
   try:
     with Lock():
-      if fresh and load_model(rid) is None and load_installing(rid) is None:
+      if args.for_voice:
+        if load_model(rid) is not None:
+          return _start(argparse.Namespace(recipe=rid, voice_requested_ms=args.voice_requested_ms), catalog, profile)
+        require_idle_unit(rid)
+        variant, _ = admit_voice_variant(catalog.recipes[rid], variant, profile, gpu, args.ctx)
+        require_idle_unit(rid)
+        owner = (load_installing(rid) or {}).get("pid")
+        if owner != os.getpid() and setup_process(owner):
+          raise LocalError(f"{rid} is already being set up")
+        begin_installing(rid, catalog.recipes[rid], measured_load)
+        fresh = True
+      elif fresh and load_model(rid) is None and load_installing(rid) is None:
         # remove cleared its record while it waited: nothing to fetch.
         raise LocalError(f"The setup of {rid} was cancelled")
       if fresh:
@@ -4620,11 +5532,12 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
   """Run the setup as a transient user unit, so it outlives the panel or
   terminal that asked for it; its output goes to the journal."""
   unit = install_unit(rid)
+  for_voice = getattr(args, "for_voice", False)
   if systemctl("is-active", "--quiet", unit).returncode == 0:
     say(f"{rid} is already being set up; follow it with: journalctl --user -u {unit} -f")
     return 0
   systemctl("reset-failed", unit)
-  if load_model(rid) is None and installing_idle(rid):
+  if not for_voice and load_model(rid) is None and installing_idle(rid):
     begin_installing(rid, recipe, measured_load)
   entry = ENGINE
   command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}", f"--description=Set up local model {rid}"]
@@ -4638,18 +5551,20 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
     if env.get(name):
       command.append(f"--setenv={name}")
   command += [entry, "use", rid]
-  ctx = args.ctx or (variant.get("ctx") if variant else None)
+  if for_voice:
+    command.extend(["--for-voice", "--voice-requested-ms", str(args.voice_requested_ms)])
+  ctx = args.ctx or (variant.get("ctx") if variant and not for_voice else None)
   if ctx:
     command += ["--ctx", str(ctx)]
-  gpu_family = args.gpu or (gpu.get("family") if gpu and gpu.get("family") != "cpu" else None)
-  if gpu_family:
-    command += ["--gpu", gpu_family]
+  selector = args.gpu or (gpu_selector(gpu) if gpu and gpu.get("family") != "cpu" else None)
+  if selector:
+    command += ["--gpu", selector]
   if args.seed:
     command += ["--seed", os.path.abspath(args.seed)]
   result = subprocess.run(command, capture_output=True, text=True, env=env)
   if result.returncode != 0:
     reason = (result.stderr.strip().splitlines() or ["systemd-run failed"])[-1]
-    if load_model(rid) is None:
+    if not for_voice and load_model(rid) is None:
       fail_installing(rid, reason)
     raise LocalError(f"Can't start the setup of {rid}: {reason}")
   say(f"Setting up {rid} in the background; the local models panel shows its progress, or follow it with: journalctl --user -u {unit} -f")
@@ -4658,6 +5573,7 @@ def detach_use(rid, args, recipe, measured_load=None, gpu=None, variant=None):
 
 def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=None):
   recipe = catalog.recipes[rid]
+  for_voice = getattr(args, "for_voice", False)
   runtime = catalog.runtimes[recipe["runtime"]]
   if runtime.get("tier") == "third-party":
     review = load_review(catalog, runtime)
@@ -4673,6 +5589,9 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
   # A first setup's download shows on its own row, an update's on the model's (update_progress).
   progress = Progress(rid=rid)
   image_plan = None
+  after = 0
+  if runtime.get("prepare"):
+    after = max(0, prepared_shortfall(rank_dir(rid, fileset_id(files), 0, runtime=runtime), runtime["prepare"]["gib"]))
   has_missing = any(not os.path.isfile(blob_path(record)) for record in files)
   if has_missing:
     image_plan = expected_image_layers(runtime["image"])
@@ -4693,7 +5612,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as image_pool:
       image_future = image_pool.submit(_pull_image)
       try:
-        fileset = materialize(rid, files, roles, args.seed, progress, cancel=stop_weights)
+        fileset = materialize(rid, files, roles, args.seed, progress, cancel=stop_weights, after=after)
       except _Cancelled:
         # The image pull failed and cancelled the weights download; surface the pull's error.
         image_future.result()
@@ -4707,11 +5626,17 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
         raise
       image_future.result()
   else:
-    fileset = materialize(rid, files, roles, args.seed, progress)
+    fileset = materialize(rid, files, roles, args.seed, progress, after=after)
     if fresh:
       # Until the manifest exists, removal knows the image from the record.
       update_installing(rid, image=runtime["image"])
     ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid)
+  if fresh:
+    # Something else may have taken memory during the download: choose again from the setups that fit now.
+    chosen = variant
+    variant = voice_variant(recipe, chosen, profile, gpu, args.ctx) if for_voice else roomy_variant(recipe, chosen, profile, gpu)
+    if variant is not chosen:
+      say(f"Free memory changed during the download: using the variant sized for {variant['peak_gpu_gib'] or variant['peak_ram_gib']:g} GiB")
   key = ensure_key()
   if runtime.get("pair"):
     if not profile.get("pair"):
@@ -4723,6 +5648,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     "runtime_id": recipe["runtime"],
     "profile": profile,
     "gpu": gpu["family"],
+    "gpu_device": gpu_selector(gpu),
     "variant": variant,
     "recipe": recipe,
     "runtime": runtime,
@@ -4738,6 +5664,8 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     manifest["variant_for_room"] = True
   if runtime.get("pair"):
     pair_setup(rid, manifest, runtime, profile["pair"])
+  elif runtime.get("prepare"):
+    prepare_setup(rid, fileset, runtime, gpu)
   _, _, _, skipped = server_invocation(runtime, recipe, variant, roles, rid)
   if skipped:
     say(f"Note: runtime {recipe['runtime']} takes no {', '.join(skipped)} default; clients choose their own")
@@ -4747,6 +5675,8 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     try:
       check_headroom(variant, gpu)
     except LocalError as error:
+      if for_voice:
+        require_idle_unit(rid)
       write_unit_files(rid, render_container(rid, recipe, runtime, variant, roles, gpu, fileset))
       write_pair_setup(manifest)
       clear_error(rid)
@@ -4768,10 +5698,16 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
       say(f"{first} play in the local models panel or run: omarchy models start {rid}")
       say(f"Manifest: {path}")
       return 0
-  activate(manifest, recipe, runtime, gpu, key, catalog, profile)
-  path = save_model(manifest)
+  activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_running=not for_voice)
+  previous = load_model(rid)
+  path = save_model(manifest, keep_default=for_voice)
   clear_installing(rid)
   prune_filesets(rid, fileset)
+  if previous:
+    # The model runs by now: weights that can't be deleted wait for the next remove.
+    with contextlib.suppress(OSError):
+      prune_blobs({blob_path(record) for record in previous["files"]})
+    prune_image(previous)
   refresh_list_cache(catalog, profile)
   write_status(catalog, profile)
   say("")
@@ -4815,9 +5751,10 @@ def cmd_list(argv):
   except LocalError:
     primary = profile["gpus"][0] if profile["gpus"] else None
   gpu = primary["family"] if primary else "no GPU"
-  mem_desc = (f"{primary['vram_class']} GB VRAM, {profile['ram_class']} GB RAM"
+  # Measured sizes, not the classes recommendations are looked up by, which round up.
+  mem_desc = (f"{primary['vram_gib']:.0f} GB VRAM, {profile['ram_gib']:.0f} GB RAM"
               if primary and not primary.get("unified") and primary.get("vram_class") is not None
-              else f"{profile['ram_class']} GB")
+              else f"{profile['ram_gib'] + _uma_vram_gib(primary):.0f} GB")
   paired = f" · linked to {profile['pair']['host']}" if profile.get("pair") else ""
   say(f"This machine: {gpu}, {mem_desc}, {profile['platform']}{paired}")
   for row in rows:
@@ -4840,15 +5777,27 @@ def start_fit(manifest, profile):
   Rewritten with every start and stop, the moments free memory changes."""
   variant = manifest["variant"]
   try:
-    gpu = choose_gpu(profile, manifest.get("gpu"))
+    gpu = manifest_gpu(profile, manifest)
   except LocalError as error:
     return False, error.short
+  if gpu.get("issue"):
+    return False, gpu["issue"]
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > gpu["memory_gib"]:
     return False, gpu_short_error(variant, gpu).short
+  try:
+    check_tiny_only(variant, profile, gpu)
+  except LocalError as error:
+    return False, error.short
   available, gpu_free = free_memory(gpu)
-  if _has_headroom(variant, available, gpu_free, _uma_vram_free_gib(gpu)):
+  uma_free = _uma_vram_free_gib(gpu)
+  if _has_headroom(variant, available, gpu_free, uma_free):
     return True, ""
-  return False, "Not enough memory"
+  need = start_needs_gib(variant)
+  if available < need:
+    return False, f"Needs {need:g} GiB memory (only {available:.1f} GiB free)"
+  if gpu_free < variant["peak_gpu_gib"]:
+    return False, f"Needs {variant['peak_gpu_gib']:g} GiB GPU memory (only {gpu_free:.1f} GiB free)"
+  return False, f"Needs {_host_ram_need_gib(variant, uma_free):g} GiB host RAM (only {available - uma_free:.1f} GiB free)"
 
 
 def clip_seconds(video, peak_gpu_gib, room_gib):
@@ -4874,12 +5823,12 @@ def add_clip_lengths(record, catalog, profile, pending=None):
   manifest_of = lambda rid: pending.get(rid) or load_model(rid)
   def gpu_of(manifest):
     try:
-      gpu = choose_gpu(profile, manifest.get("gpu"))
+      gpu = manifest_gpu(profile, manifest)
     except LocalError:
       return None
     # A pair's entry is this machine's own GPU, with its memory per node: the same card.
     family = next((single for single, pair in PAIR_FAMILIES.items() if pair == gpu["family"]), gpu["family"])
-    return gpu, (family, gpu.get("render_node", ""), gpu.get("sysfs", ""))
+    return gpu, (family, gpu.get("render_node", ""), gpu.get("sysfs", ""), gpu.get("nvidia_uuid", ""))
   holding = {}
   for rid, model in record["models"].items():
     loaded = rid in pending or model["unit"] in ("active", "activating", "deactivating", "removing")
@@ -4897,7 +5846,7 @@ def add_clip_lengths(record, catalog, profile, pending=None):
     others = {other_id: held for other_id, held in holding.items() if other_id != rid}
     room = gpu["memory_gib"] - sum(peak_gpu for other_card, peak_gpu, _ in others.values() if other_card == card)
     if gpu.get("unified"):
-      room = min(room, profile["ram_gib"] + _uma_vram_gib(gpu) - RESERVE_GIB - sum(peak_ram for _, _, peak_ram in others.values()))
+      room = min(room, profile["ram_gib"] + _uma_vram_gib(gpu) - desktop_reserve_gib(profile.get("tiny")) - sum(peak_ram for _, _, peak_ram in others.values()))
     elif gpu.get("vendor") == "nvidia":
       _, gpu_free = free_memory(gpu)
       managed_used = sum(
@@ -4939,7 +5888,7 @@ def model_record(rid, manifest, profile):
   if not error and unit == "failed":
     error = "Stopped unexpectedly"
   try:
-    model_gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+    model_gpu = manifest_gpu(profile, manifest)
   except LocalError:
     model_gpu = {}
   memory_kind = "vram" if (discrete_gpu(model_gpu) and manifest["variant"]["peak_gpu_gib"] > 0) else "ram"
@@ -4954,6 +5903,7 @@ def model_record(rid, manifest, profile):
     "recipe": rid,
     # text, image, video or music: rows without it are text models.
     "kind": recipe_kind(recipe),
+    **({"voice_languages": recipe.get("voice_languages", ["en"])} if recipe_kind(recipe) == "voice" else {}),
     "memory_kind": memory_kind,
     # An image model that edits by instruction.
     "edit": bool(recipe.get("edit")),
@@ -4992,7 +5942,7 @@ def pending_update(manifest, catalog, profile):
     runtime = catalog.runtimes.get((recipe or {}).get("runtime"))
     if not recipe or not runtime:
       return None
-    gpu = choose_gpu(profile, manifest["gpu"])
+    gpu = manifest_gpu(profile, manifest)
     # The context it was set up with stays the user's choice.
     variant, _ = compatibility(catalog, rid, profile, gpu, manifest["variant"].get("ctx"))
     if variant is None:
@@ -5011,6 +5961,8 @@ def pending_update(manifest, catalog, profile):
       setup = (manifest["roles"], gpu, manifest["fileset"])
       # A pair's workers are started from its manifest's own pair table, not the unit.
       change["settings"] = (runtime.get("pair") != manifest["runtime"].get("pair")
+                            # What starting it asks of the machine's memory.
+                            or variant != manifest["variant"]
                             or runtime.get("warmup") != manifest["runtime"].get("warmup")
                             # What the agent overlays are written from, beside the server's own settings.
                             or recipe.get("reasoning_efforts") != manifest["recipe"].get("reasoning_efforts")
@@ -5106,7 +6058,8 @@ def update_download_bytes(manifest, recipe, runtime):
     need += sum(size for digest, size in layers.items() if digest not in have)
   if recipe.get("artifacts") != manifest["recipe"].get("artifacts"):
     files, _ = build_artifacts(recipe)
-    need += sum(record["size"] for record in files if not os.path.isfile(blob_path(record)))
+    # Destinations sharing a digest share one blob.
+    need += sum({blob_path(r): r["size"] for r in files if not os.path.isfile(blob_path(r))}.values())
   return need
 
 
@@ -5149,7 +6102,7 @@ def updating(rid):
   pid = _read(updating_path(rid)).strip()
   if not pid:
     return False
-  if pid.isdigit() and os.path.exists(f"/proc/{pid}"):
+  if pid.isdigit() and setup_process(int(pid)):
     return True
   return systemctl("is-active", "--quiet", install_unit(rid)).returncode == 0
 
@@ -5200,6 +6153,7 @@ def status_record(catalog, profile):
     "ram_total_gib": round(gib(meminfo().get("MemTotal", 0)), 1),
     **vram_fields,
     "best": None,
+    "voice_brains": voice_brain_recommendations(catalog, profile),
     # A Spark on the cable: none, available (not set up yet: address, host) or linked (host).
     "link": {"state": "linked", "host": profile["pair"]["host"]} if profile.get("pair") else link_state(),
   }
@@ -5282,8 +6236,11 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
   memory, the GPU memory mapped from system RAM (GTT) that the driver charges to no cgroup,
   counted once per GPU client however many descriptors, or processes forked after opening the
   GPU, share it, and any discrete NVIDIA VRAM held by those processes (a discrete AMD card's VRAM
-  is charged as drm-memory-vram, which this leaves out like any VRAM). The file cache they read
-  weights through isn't held: the kernel counts it as available, and frees it under pressure."""
+  is charged as drm-memory-vram, which this leaves out like any VRAM), and the buffers they
+  allocated from the system DMA heap, where FastRPC puts an NPU model's weights and caches: pinned
+  pages charged to no cgroup, counted once per buffer however many descriptors share it. The file
+  cache they read weights through isn't held: the kernel counts it as available, and frees it
+  under pressure."""
   base = os.path.join(cgroup_root, cgroup.lstrip("/"))
   held = 0
   for line in _read(os.path.join(base, "memory.stat")).splitlines():
@@ -5295,6 +6252,7 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
     if "cgroup.procs" in files:
       pids += [pid for pid in _read(os.path.join(folder, "cgroup.procs")).split() if pid.isdigit()]
   clients = {}
+  dma_bufs = {}
   for pid in pids:
     try:
       names = os.listdir(os.path.join(proc, pid, "fdinfo"))
@@ -5305,11 +6263,13 @@ def held_bytes(cgroup, cgroup_root="/sys/fs/cgroup", proc="/proc"):
       for line in _read(os.path.join(proc, pid, "fdinfo", name)).splitlines():
         key, _, value = line.partition(":")
         fields[key] = value.strip()
+      if fields.get("exp_name") == "system" and fields.get("size", "").isdigit():
+        dma_bufs[fields.get("ino") or (pid, name)] = int(fields["size"])
       client = fields.get("drm-client-id")
       gtt = fields.get("drm-memory-gtt", "").split()
       if client and gtt and gtt[0].isdigit():
         clients[(fields.get("drm-pdev", ""), client)] = int(gtt[0]) * (1024 if gtt[1:] == ["KiB"] else 2**20 if gtt[1:] == ["MiB"] else 1)
-  return held + sum(clients.values()) + _nvidia_compute_vram_bytes(pids)
+  return held + sum(clients.values()) + sum(dma_bufs.values()) + _nvidia_compute_vram_bytes(pids)
 
 
 def held_vram_bytes(cgroup, cgroup_root="/sys/fs/cgroup", device=None):
@@ -5373,7 +6333,7 @@ def cmd_memory(argv):
     if props.get("ActiveState") in ("active", "activating", "reloading") and props.get("ControlGroup"):
       manifest = load_model(rid) or {}
       try:
-        gpu = choose_gpu(profile, manifest.get("gpu")) if manifest.get("gpu") else choose_gpu(profile)
+        gpu = manifest_gpu(profile, manifest)
       except LocalError:
         gpu = {}
       if discrete_gpu(gpu):
@@ -5422,6 +6382,9 @@ def cmd_status(argv):
     say("No local model has been set up. Run: omarchy models use best text")
     return 0
   for rid, model in record["models"].items():
+    if (model.get("install") or {}).get("phase") == "failed":
+      say(f"{rid} ({model['name']}): setup failed: {model['error']}")
+      continue
     state = {"active": "running", "activating": "loading", "deactivating": "stopping"}.get(model["unit"], model["unit"])
     say(f"{rid} ({model['name']}) on {model['runtime']}: {state}")
     say(f"  endpoint {model['endpoint']} · model id {rid}" + (f" · context {model['ctx']}" if model["ctx"] else f" · {model['kind']}"))
@@ -5480,16 +6443,23 @@ def cmd_update(argv):
         if manifest is None or not pending_update(manifest, catalog, profile):
           say(f"{rid} is up to date")
           continue
+        update_installing(rid, pid=os.getpid())
         was_running = unit_active(rid)
         default = _read(os.path.join(state_dir(), "last"))
         ctx = manifest["variant"].get("ctx")
-        code = cmd_use([rid, "--gpu", manifest["gpu"]] + (["--ctx", str(ctx)] if ctx else []))
+        code = cmd_use([rid, "--gpu", gpu_selector(manifest_gpu(profile, manifest))] + (["--ctx", str(ctx)] if ctx else []))
         if code == 0 and not was_running and unit_active(rid):
           code = cmd_stop([rid])
         # An update is upkeep: the agents' default stays the model the user last started.
         if default and _read(os.path.join(state_dir(), "last")) != default:
           write_atomic(os.path.join(state_dir(), "last"), default + "\n")
         status = status or code
+    except LocalError as error:
+      # One that can't be updated doesn't keep the others from theirs.
+      if args.recipe:
+        raise
+      say(f"Couldn't update {rid}: {error}")
+      status = 1
     finally:
       # Another update of the same model that took the marker over keeps it.
       if _read(updating_path(rid)) == marker.strip():
@@ -5637,38 +6607,77 @@ def cmd_start(argv):
 def _start(args, catalog, profile):
   manifest = resolve_model(args.recipe)
   rid = manifest["recipe_id"]
+  voice_requested_ms = getattr(args, "voice_requested_ms", None)
   if unit_active(rid):
     say(f"{rid} is already running at {endpoint(rid)}")
     return 0
+  if voice_requested_ms is not None:
+    if unit_props(rid, "ActiveState").get("ActiveState") == "deactivating" or stop_requested(rid, voice_requested_ms):
+      raise LocalError(f"{rid} is stopping")
   # Here too, not only at refresh: refresh may be what the old hooks failed to run.
   repair_unit_hooks()
-  gpu = choose_gpu(profile, manifest["gpu"])
+  gpu = manifest_gpu(profile, manifest)
   # Shown as loading from the click on; the memory checks below take seconds.
   clear_error(rid)
-  with contextlib.suppress(FileNotFoundError):
-    os.unlink(stop_requested_path(rid))
+  if voice_requested_ms is None:
+    with contextlib.suppress(FileNotFoundError):
+      os.unlink(stop_requested_path(rid))
   started = time.time()
+  requested_ms = voice_requested_ms if voice_requested_ms is not None else started * 1000
   write_status(catalog, profile, {rid: "activating"})
   evict_idle_weights(keep=[rid])
+  runtime = manifest.get("runtime") or {}
+  variant = manifest["variant"]
   try:
-    if getattr(args, "make_room", False) and make_room(manifest["variant"], gpu, profile, keep=rid):
-      write_status(catalog, profile, {rid: "activating"})
-    before_ram, before_gpu = check_headroom(manifest["variant"], gpu)
+    # Firmware or device access may have changed since setup.
+    if gpu.get("issue"):
+      raise LocalError(gpu["issue"])
+    if voice_requested_ms is not None:
+      variant, (before_ram, before_gpu) = admit_voice_variant(manifest["recipe"], variant, profile, gpu, variant.get("ctx"))
+      check_tiny_only(variant, profile, gpu)
+    else:
+      check_tiny_only(variant, profile, gpu)
+      if getattr(args, "make_room", False) and make_room(variant, gpu, profile, keep=rid):
+        write_status(catalog, profile, {rid: "activating"})
+      before_ram, before_gpu = check_headroom(variant, gpu)
     if manifest.get("image"):
       ensure_image(manifest["image"])
+    saved_unit = _read(quadlet_path(rid))
+    # A firmware update can move the DSP folder without changing the model's setup.
+    devices = runtime.get("run", {}).get("devices", [])
+    dsp_moved = "fastrpc" in devices and dsp_volume(gpu) not in saved_unit.splitlines()
+    voice_setup = "# Running a Voice memory variant\n"
+    variant_changed = variant != manifest["variant"]
+    if variant_changed or saved_unit.startswith(voice_setup) or dsp_moved:
+      require_idle_unit(rid)
+      container = render_container(rid, manifest["recipe"], runtime, variant, manifest["roles"], gpu, manifest["fileset"])
+      # Keep the live unit's variant for systemd restarts. The next text start restores the saved setup.
+      write_unit_files(rid, (voice_setup if variant_changed else "") + container)
+    write_pair_setup(dict(manifest, variant=variant))
   except LocalError as error:
     record_error(rid, error.short)
     write_status(catalog, profile)
     raise
-  if stop_requested(rid, started * 1000):
+  if stop_requested(rid, requested_ms):
     write_status(catalog, profile)
     say(f"{rid} was stopped before it finished loading")
     return 1
   before_peer = peer_free_gib(manifest)
   systemctl("reset-failed", unit_name(rid))
-  result = systemctl("start", unit_name(rid))
-  remember_last(manifest)
-  if result.returncode != 0 and stop_requested(rid, started * 1000):
+  if voice_requested_ms is not None and stop_requested(rid, requested_ms):
+    write_status(catalog, profile)
+    say(f"{rid} was stopped before it finished loading")
+    return 1
+  start_args = ["--job-mode=fail"] if voice_requested_ms is not None else []
+  result = systemctl("start", *start_args, unit_name(rid))
+  if voice_requested_ms is None:
+    remember_last(manifest)
+  elif result.returncode == 0 and stop_requested(rid, requested_ms):
+    stop_unit(rid)
+    write_status(catalog, profile)
+    say(f"{rid} was stopped before it finished loading")
+    return 1
+  if result.returncode != 0 and stop_requested(rid, requested_ms):
     write_status(catalog, profile)
     say(f"{rid} was stopped before it finished loading")
     return 1
@@ -5678,13 +6687,13 @@ def _start(args, catalog, profile):
     # Timed from the same moment the panel's bar starts from, the click.
     write_atomic(load_seconds_path(rid), f"{time.time() - started:.1f}\n")
     # Still shown as starting while it warms up.
-    warm_up(rid, manifest["fileset"], ensure_key(), manifest.get("runtime") or {}, publish=lambda: write_status(catalog, profile))
+    warm_up(rid, manifest["fileset"], ensure_key(), runtime, publish=lambda: write_status(catalog, profile))
   write_status(catalog, profile)
   if result.returncode != 0:
     raise LocalError(f"{rid} didn't start: {result.stderr.strip()}\n{journal_tail(rid)}")
   if manifest.get("unchecked"):
     try:
-      post_start_checks(rid, ensure_key(), manifest.get("runtime"))
+      post_start_checks(rid, ensure_key(), runtime)
     except LocalError as error:
       stop_unit(rid)
       record_error(rid, error.short)
@@ -5720,11 +6729,18 @@ def _remove_pull_tmp(setting_up):
 
 def cmd_remove(argv):
   parser = argparse.ArgumentParser(prog="omarchy models remove")
-  parser.add_argument("recipe")
+  target = parser.add_mutually_exclusive_group(required=True)
+  target.add_argument("recipe", nargs="?")
+  target.add_argument("--switch-voice-language", nargs=2, metavar=("FROM", "TO"),
+                      help="remove the old language's voice setups, preserving the new language's assets")
   parser.add_argument("--local-only", action="store_true", help="for a model across two machines: remove it here even if the other can't be reached")
   args = parser.parse_args(argv)
   catalog = load_catalog()
   profile = machine_profile()
+  if args.switch_voice_language:
+    if args.local_only or not all(VOICE_LANGUAGE_RE.fullmatch(code) for code in args.switch_voice_language):
+      parser.error("--switch-voice-language requires two language codes")
+    return remove_old_voices(catalog, profile, *args.switch_voice_language)
   rid = args.recipe
   if not ID_RE.match(rid):
     raise LocalError("Not a recipe id")
@@ -5743,6 +6759,9 @@ def cmd_remove(argv):
       setting_up = load_installing(rid) or setting_up
       if setting_up.get("pair"):
         pair_remove({"recipe_id": rid, "pair": setting_up["pair"]}, args.local_only)
+      else:
+        # A prepare step outlives the setup that ran it, and writes into the folder removed next.
+        subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
       clear_installing(rid)
       freed, _ = _remove_files(rid, setting_up.get("image"))
       # Only this setup's half-downloaded files: others resume from theirs.
@@ -5757,58 +6776,115 @@ def cmd_remove(argv):
       refresh_list_cache(catalog, profile)
       say(f"Cancelled the setup of {rid}" + (f", freeing {gib(freed):.1f} GiB" if freed else ""))
       return 0
-    running = unit_active(rid)
-    size_gib = gib(sum(record.get("size", 0) for record in (manifest or {}).get("files", [])))
-    # Shown as removing until it's gone: the marker outlasts the stop below,
-    # whose hook would otherwise report the model as merely stopped.
-    expected = (expected_stop_seconds(rid) or 10 if running else 0) + size_gib * removal_rate()
-    if manifest:
-      write_atomic(removing_path(rid), f"{expected:.1f}\n")
-      write_status(catalog, profile)
-    started = time.time()
-    try:
-      if running:
-        say(f"Stopping {rid}")
-        stop_unit(rid)
-      deleting = time.time()
-      if manifest:
-        pair_remove(manifest, args.local_only)
-      result = _remove_files(rid)
-      # An update cancelled above leaves its progress and pull staging behind.
-      _remove_pull_tmp(load_installing(rid) or setting_up)
-      clear_installing(rid)
-      if size_gib > 1:
-        write_atomic(os.path.join(state_dir(), "removal_rate"), f"{(time.time() - deleting) / size_gib:.4f}\n")
-      # Only once everything else is gone: an interrupted removal leaves a
-      # model that status still lists and remove can finish.
-      if os.path.exists(model_manifest_path(rid)):
-        os.unlink(model_manifest_path(rid))
-      # A model set up again later starts out private.
-      if rid in shared_recipes():
-        save_shares(set(shared_recipes()) - {rid})
-    finally:
-      if os.path.exists(removing_path(rid)):
-        os.unlink(removing_path(rid))
-        # Also when interrupted: the panel would otherwise stay on Removing.
-        write_status(catalog, profile)
+    remove_model(catalog, profile, rid, manifest, setting_up, args.local_only)
   refresh_list_cache(catalog, profile)
   write_status(catalog, profile)
-  freed, images = result
-  say(f"Removed {rid} in {time.time() - started:.0f}s: {gib(freed):.1f} GiB of weights no other recipe uses" + (f", {len(images)} image(s)" if images else ""))
   return 0
+
+
+def _voice_matches(recipe, language):
+  base, _, region = language.partition("-")
+  codes = recipe.get("voice_languages", ["en"])
+  return (language in codes or base in codes
+          or (not region and any(code.startswith(base + "-") for code in codes)))
+
+
+def remove_old_voices(catalog, profile, previous, language):
+  with Lock(), contextlib.ExitStack() as stack:
+    targets = {}
+    shared = shared_recipes()
+    handles = []
+    voices = {rid: manifest for rid in known_models()
+              if manifest_kind(manifest := load_model(rid)) == "voice"}
+    has_replacement = any(_voice_matches(manifest["recipe"], language) for manifest in voices.values())
+    for rid, manifest in voices.items():
+      recipe = manifest["recipe"]
+      if not _voice_matches(recipe, previous) or _voice_matches(recipe, language):
+        continue
+      if _voice_matches(recipe, "en") and not has_replacement:
+        say(f"Keeping {rid} as an English fallback until a voice for {language} is installed")
+        continue
+      if unit_active(rid):
+        raise LocalError(f"{rid} is running. Stop it with 'omarchy models stop {rid}' before switching the Voice language.")
+      if rid in shared or not hold_exclusively(rid, handles):
+        raise LocalError(f"{rid} is shared or in use. Stop using or sharing it before switching the Voice language.")
+      stack.callback(handles[-1].close)
+      targets[rid] = manifest
+    if not targets:
+      return 0
+
+    keep_blobs, keep_images = set(), set()
+    try:
+      next_rid, _, _, _ = resolve_best(catalog, profile, field="voice", language=language)
+    except LocalError:
+      next_rid = None
+    if next_rid:
+      # Use the installed catalog's pins even when the next voice has not been set up.
+      recipe = catalog.recipes[next_rid]
+      files, _ = build_artifacts(recipe, lock=load_weight_lock(catalog.root), allow_hf=False)
+      keep_blobs = {blob_path(record) for record in files}
+      keep_images.add(catalog.runtimes[recipe["runtime"]]["image"])
+    for rid, manifest in targets.items():
+      remove_model(catalog, profile, rid, manifest, keep_blobs=keep_blobs, keep_images=keep_images)
+  refresh_list_cache(catalog, profile)
+  write_status(catalog, profile)
+  return 0
+
+
+def remove_model(catalog, profile, rid, manifest, setting_up=None, local_only=False, *,
+                 keep_blobs=None, keep_images=()):
+  running = unit_active(rid)
+  size_gib = gib(sum(record.get("size", 0) for record in (manifest or {}).get("files", [])))
+  # The marker outlasts the stop hook, which would otherwise report the model as stopped.
+  expected = (expected_stop_seconds(rid) or 10 if running else 0) + size_gib * removal_rate()
+  if manifest:
+    write_atomic(removing_path(rid), f"{expected:.1f}\n")
+    write_status(catalog, profile)
+  started = time.time()
+  try:
+    if running:
+      say(f"Stopping {rid}")
+      stopped = stop_unit(rid)
+      if stopped.returncode != 0:
+        raise LocalError(f"Couldn't stop {rid}: {stopped.stderr.strip()}")
+    deleting = time.time()
+    if manifest:
+      pair_remove(manifest, local_only)
+    result = _remove_files(rid, keep_blobs=keep_blobs, keep_images=keep_images)
+    # Clear setup state before unlinking the manifest so status cannot show a ghost install.
+    _remove_pull_tmp(load_installing(rid) or setting_up)
+    clear_installing(rid)
+    if size_gib > 1:
+      write_atomic(os.path.join(state_dir(), "removal_rate"), f"{(time.time() - deleting) / size_gib:.4f}\n")
+    if os.path.exists(model_manifest_path(rid)):
+      os.unlink(model_manifest_path(rid))
+    if rid in shared_recipes():
+      save_shares(set(shared_recipes()) - {rid})
+  finally:
+    if os.path.exists(removing_path(rid)):
+      os.unlink(removing_path(rid))
+      write_status(catalog, profile)
+  freed, images = result
+  say(f"Removed {rid} in {time.time() - started:.0f}s: {freed:,} bytes of weights freed" + (f", {len(images)} image(s)" if images else ""))
 
 
 def removing_path(rid):
   return os.path.join(state_dir(), "removing", rid)
 
 
+def setup_process(pid, commands=("use", "update")):
+  """Whether `pid` is this process or another of the engine's, setting a model up: a crash or
+  reboot leaves pids behind that other programs reuse."""
+  if pid == os.getpid():
+    return True
+  cmdline = _read(f"/proc/{pid}/cmdline").split("\0")
+  return any(command in cmdline for command in commands) and any(part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline)
+
+
 def stop_setup_process(pid):
   """A setup run from a terminal, which has no unit to stop: ends it if the
   pid still belongs to this engine's use command."""
-  if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
-    return
-  cmdline = _read(f"/proc/{pid}/cmdline").split("\0")
-  if "use" not in cmdline or not any(part.endswith(("omarchy-local-ai", "agent_local.py")) for part in cmdline):
+  if not isinstance(pid, int) or pid <= 1 or pid == os.getpid() or not setup_process(pid, ("use",)):
     return
   try:
     os.kill(pid, signal.SIGTERM)
@@ -5840,12 +6916,19 @@ def install_unit(rid):
 
 
 def load_installing(rid):
+  """The record of a setup, read as failed when a crash or reboot ended it: its process is gone, and
+  so is the unit of a detached one. A retry resumes its partial files, and `remove` drops them."""
   try:
     with open(installing_path(rid)) as handle:
       record = json.load(handle)
   except (OSError, ValueError):
     return None
-  return record if isinstance(record, dict) and record.get("phase") in INSTALL_PHASES else None
+  if not isinstance(record, dict) or record.get("phase") not in INSTALL_PHASES:
+    return None
+  if (record["phase"] != "failed" and not setup_process(record.get("pid"))
+      and systemctl("is-active", "--quiet", install_unit(rid)).returncode != 0):
+    record.update(phase="failed", rate_bytes_s=0, error="Download interrupted")
+  return record
 
 
 def installing_models():
@@ -5867,8 +6950,12 @@ def begin_installing(rid, recipe, load_seconds=None):
   record = {"name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
             **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
             "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
-            "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds}
+            "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds, "pid": os.getpid()}
   with _INSTALLING_LOCK:
+    # What the attempt before it left behind, for `remove` to find if this one fails early.
+    previous = load_installing(rid) or {}
+    _remove_pull_tmp(previous)
+    record.update({key: previous[key] for key in ("partials", "image", "pair") if key in previous})
     write_atomic(installing_path(rid), json.dumps(record) + "\n")
     publish_installing(rid, record)
   return record
@@ -5965,7 +7052,7 @@ def removal_rate():
     return 0.1
 
 
-def _remove_files(rid, setup_image=None):
+def _remove_files(rid, setup_image=None, *, keep_blobs=None, keep_images=()):
   write_unit_files(rid, None)
   for path in (error_path(rid), stop_seconds_path(rid), load_seconds_path(rid)):
     if os.path.exists(path):
@@ -5976,10 +7063,28 @@ def _remove_files(rid, setup_image=None):
   if ports.pop(rid, None) is not None:
     write_atomic(ports_path(), json.dumps(ports, indent=2, sort_keys=True) + "\n")
   manifest = load_model(rid)
+  survivors = [load_model(other) or {} for other in known_models() if other != rid]
+  candidates = None
+  if keep_blobs is not None:
+    referenced = {blob_path(record) for other in survivors for record in other.get("files", [])}
+    candidates = {blob_path(record) for record in manifest["files"]} - keep_blobs - referenced
   removed_images = {manifest["image"]} if manifest else set()
   if isinstance(setup_image, str) and IMAGE_RE.match(setup_image):
     removed_images.add(setup_image)
-  shutil.rmtree(os.path.join(data_dir(), "models", rid), ignore_errors=True)
+  model_dir = os.path.join(data_dir(), "models", rid)
+  if os.path.isdir(model_dir):
+    shutil.rmtree(model_dir)
+  freed = prune_blobs(candidates)
+  kept_images = {other.get("image") for other in survivors}.union(keep_images)
+  images = []
+  for image in sorted(removed_images - kept_images):
+    if subprocess.run(["podman", "rmi", image], capture_output=True).returncode == 0:
+      images.append(image)
+  return freed, images
+
+
+def prune_blobs(candidates):
+  """Drop the weights no file set links any more, of `candidates`, or of them all with None."""
   freed = 0
   # A blob stays only while another recipe's files link it. A link from
   # outside the store, like the --seed copy it was set up from, isn't a
@@ -5995,22 +7100,21 @@ def _remove_files(rid, setup_image=None):
   for directory, _, names in os.walk(os.path.join(data_dir(), "blobs")):
     for name in names:
       path = os.path.join(directory, name)
+      if candidates is not None and path not in candidates:
+        continue
       info = os.stat(path)
       if (info.st_dev, info.st_ino) in used:
         continue
       if info.st_nlink == 1:
         freed += info.st_size
       os.unlink(path)
-  kept_images = {load_model(other)["image"] for other in known_models() if other != rid}
-  images = []
-  for image in sorted(removed_images - kept_images):
-    if subprocess.run(["podman", "rmi", image], capture_output=True).returncode == 0:
-      images.append(image)
-  return freed, images
+  return freed
 
 
 def cmd_profile(argv):
-  argparse.ArgumentParser(prog="omarchy models profile").parse_args(argv)
+  parser = argparse.ArgumentParser(prog="omarchy models profile")
+  parser.add_argument("--json", action="store_true", help="print the machine profile as JSON (the default)")
+  parser.parse_args(argv)
   profile = machine_profile()
   print(json.dumps(profile, indent=2))
   return 0
@@ -6048,6 +7152,7 @@ def cmd_validate(argv):
   errors = catalog.errors()
   if args.online and not errors:
     cache = {}
+    declared_licenses = {}
     lock = load_weight_lock(args.catalog_dir)
     for rid, recipe in catalog.recipes.items():
       try:
@@ -6066,10 +7171,14 @@ def cmd_validate(argv):
       except LocalError as error:
         errors.append(f"recipes/{rid}: {error}")
       for artifact in recipe["artifacts"]:
-        info = http_json(f"https://huggingface.co/api/models/{artifact['repo']}/revision/{artifact['revision']}")
-        declared = (info.get("cardData") or {}).get("license")
+        repo, revision = artifact["repo"], artifact["revision"]
+        pin = (repo, revision)
+        if pin not in declared_licenses:
+          info = http_json(f"https://huggingface.co/api/models/{repo}/revision/{revision}")
+          declared_licenses[pin] = (info.get("cardData") or {}).get("license")
+        declared = declared_licenses[pin]
         if declared and not artifact["license"].startswith(str(declared)):
-          errors.append(f"recipes/{rid}: {artifact['repo']} declares license '{declared}', recipe says '{artifact['license']}'")
+          errors.append(f"recipes/{rid}: {repo} declares license '{declared}', recipe says '{artifact['license']}'")
   for error in errors:
     print(error)
   if errors:
@@ -6236,6 +7345,7 @@ def shared_listing(record, catalog, profile, dns):
       # text or image, and whether an image model edits by instruction: an
       # image model is for Fantasi, never for an agent.
       "kind": model.get("kind", "text"),
+      **({"voice_languages": model["voice_languages"]} if "voice_languages" in model else {}),
       "edit": bool(model.get("edit")),
       **({"vocals": bool(model["vocals"])} if "vocals" in model else {}),
       # A video model's longest clip on the host.
@@ -6911,17 +8021,24 @@ def clean_listing(listing, dns):
     ctx = _number(model.get("ctx"))
     tokens = _number(model.get("max_tokens"))
     efforts = list(dict.fromkeys(value for value in model.get("reasoning_efforts") if value in REASONING_EFFORTS)) if isinstance(model.get("reasoning_efforts"), list) else []
+    languages = model.get("voice_languages")
+    languages = list(dict.fromkeys(code for code in languages[:64]
+                                   if isinstance(code, str) and VOICE_LANGUAGE_RE.fullmatch(code))) if isinstance(languages, list) else []
+    raw_kind = model.get("kind")
+    if raw_kind is not None and raw_kind not in KINDS:
+      continue
     models.append({
       "recipe": model["recipe"],
       "name": _clean(model.get("name") or model["recipe"]),
       "vendor": model.get("vendor") if ID_RE.match(str(model.get("vendor", ""))) else "",
-      "kind": model.get("kind") if model.get("kind") in KINDS else "text",
+      "kind": raw_kind if raw_kind in KINDS else "text",
+      **({"voice_languages": languages} if model.get("kind") == "voice" and languages else {}),
       "edit": model.get("edit") is True,
       **({"vocals": model["vocals"] is not False} if model.get("kind") == "music" and "vocals" in model else {}),
       **({"max_seconds": int(model["max_seconds"])} if isinstance(model.get("max_seconds"), int) and not isinstance(model.get("max_seconds"), bool) and 0 <= model["max_seconds"] <= 600 else {}),
       "architecture": model.get("architecture") if model.get("architecture") in ARCHITECTURES else "",
       "ctx": int(ctx) if ctx and ctx > 0 else 0,
-      "max_tokens": int(min(tokens, ctx or tokens)) if tokens and tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS,
+      "max_tokens": int(min(tokens if tokens and tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS, ctx if ctx and ctx > 0 else float("inf"))),
       "input": inputs or ["text"],
       **({"reasoning_efforts": efforts} if efforts else {}),
       "unit": model.get("unit") if model.get("unit") in REMOTE_UNITS else "inactive",
@@ -7351,7 +8468,7 @@ def remote_target(model):
     "name": model["name"],
     "ctx": model["ctx"],
     # A host that doesn't publish its cap yet gets the old default.
-    "max_tokens": model.get("max_tokens") or DEFAULT_MAX_OUTPUT_TOKENS,
+    "max_tokens": model.get("max_tokens") or min(DEFAULT_MAX_OUTPUT_TOKENS, model["ctx"] or DEFAULT_MAX_OUTPUT_TOKENS),
     "input": model["input"],
     "reasoning_efforts": model.get("reasoning_efforts"),
     "file": f"{model['host']}--{model['recipe']}",
@@ -7497,7 +8614,11 @@ def pi_overlay(rid=None):
   return path, target["provider"], target["model"]
 
 
-DEFAULT_MAX_OUTPUT_TOKENS = 16384
+# llama.cpp and other servers without a --max-tokens of their own put no cap on a reply, so this
+# is the agent's alone. Every model is set up to think, and at high effort a thinking model can
+# spend more than 16k tokens before its first word of answer: a smaller cap cuts the turn off
+# mid-thought. 64k matches the cap the shipped tensorfold recipes enforce.
+DEFAULT_MAX_OUTPUT_TOKENS = 65536
 
 
 def max_output_tokens(manifest):
@@ -7512,8 +8633,10 @@ def max_output_tokens(manifest):
   try:
     tokens = int(value)
   except (TypeError, ValueError):
-    return DEFAULT_MAX_OUTPUT_TOKENS
-  return min(tokens, manifest["variant"]["ctx"]) if tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS
+    tokens = 0
+  tokens = tokens if tokens > 0 else DEFAULT_MAX_OUTPUT_TOKENS
+  ctx = manifest["variant"].get("ctx")
+  return min(tokens, ctx) if ctx else tokens
 
 
 def model_inputs(manifest):
@@ -7621,6 +8744,37 @@ def cmd_dismiss(argv):
   return 0
 
 
+def cmd_resolve(argv):
+  parser = argparse.ArgumentParser(
+    prog="omarchy-local-ai resolve",
+    description="Print the endpoint of a model on this machine as JSON, starting the model if it isn't running",
+  )
+  parser.add_argument("kind", choices=KINDS)
+  parser.add_argument("--model", help="the model to use (default: a running one, else the first set up)")
+  args = parser.parse_args(argv)
+
+  def running(rid):
+    return unit_props(rid, "ActiveState").get("ActiveState") == "active"
+
+  rids = [rid for rid in known_models() if manifest_kind(load_model(rid)) == args.kind and args.model in (None, rid)]
+  if not rids:
+    if args.model:
+      raise LocalError(f"{args.model} is not an installed {args.kind} model. Set one up with: omarchy models use {args.model}")
+    raise LocalError(f"No {args.kind} model is set up. Run: omarchy models use best {args.kind}")
+  rid = next(filter(running, rids), rids[0])
+  if not running(rid):
+    # What the start says goes to stderr: stdout is the endpoint's.
+    with contextlib.redirect_stdout(sys.stderr):
+      say(f"Starting {rid}")
+      if cmd_start([rid]) == 0:
+        # Waits for a start systemd was already making, which cmd_start leaves to it.
+        systemctl("start", unit_name(rid))
+    if not running(rid):
+      raise LocalError(f"{rid} didn't start. See why with: omarchy models logs {rid}")
+  print(json.dumps({"label": rid, "endpoint": endpoint(rid), "key_file": key_path()}))
+  return 0
+
+
 COMMANDS = {
   "use": cmd_use,
   "list": cmd_list,
@@ -7635,7 +8789,7 @@ COMMANDS = {
   "pair": cmd_pair,
   "forget": cmd_forget,
   "logs": cmd_logs,
-  # Plumbing for the panel, omarchy agent, omarchy update and catalog
+  # Plumbing for the panel, omarchy agent, omarchy media, omarchy update and catalog
   # maintainers; they run but aren't listed.
   "profile": cmd_profile,
   "memory": cmd_memory,
@@ -7645,6 +8799,7 @@ COMMANDS = {
   "lock": cmd_lock,
   "mirror-check": cmd_mirror_check,
   "overlay": cmd_overlay,
+  "resolve": cmd_resolve,
   "link": cmd_link,
   "link-worker": cmd_link_worker,
   "share-proxy": cmd_share_proxy,

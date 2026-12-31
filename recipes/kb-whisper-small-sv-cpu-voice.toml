@@ -1,0 +1,46 @@
+name = "Swedish KB-Whisper Small Voice"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cpu"
+voice_languages = ["sv"]
+
+[server]
+args = ["--stt", "whisper-cpu", "--stt-language", "sv", "--tts", "piper-native", "--tts-language", "sv"]
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/kb-whisper-small-sv-cpu-voice-panther-lake.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "KBLab/kb-whisper-small"
+revision = "3564d61a42fc210ceaa55a22a96dd64478959c78"
+license = "apache-2.0"
+files = ["config.json", "model.bin", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"]
+dest = "voice/stt/whisper-cpu"
+
+[[artifacts]]
+# KBLab trained the NST voice from scratch on CC0 Swedish audio.
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"
+license = "mit"
+files = ["sv/sv_SE/nst/medium/sv_SE-nst-medium.onnx","sv/sv_SE/nst/medium/sv_SE-nst-medium.onnx.json","sv/sv_SE/nst/medium/MODEL_CARD"]
+dest = "voice/tts/piper-native"
+
+[[variant]]
+peak_ram_gib = 3
+peak_gpu_gib = 0

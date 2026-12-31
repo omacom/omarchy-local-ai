@@ -1,0 +1,57 @@
+recipe = "whisper-small-ca-cpu-voice"
+measured_at = "2026-12-15"
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:6e4fed94a1b3cefd0818cc6287fe5de93037a054145785cfbdc5b767e2d4f7d2"
+load_seconds = 0.72
+fileset = "de06a6a3002f6cbb"
+method = "tools/bench: 1 warmup and 3 repetitions through /v1/audio/speech, first PCM of the first clause and server synthesis time per second of audio. one warmup then the complete ca_es.parquet FLEURS test split via /v1/audio/transcriptions. round-trip error on each rendered reply through the same recognizer. Spoken-language ID on each complete rendered reply after the timing run."
+
+[machine]
+platform = "x86"
+gpu = "cpu"
+ram_class = 32
+system = "Dell Inc. XPS 16 DA16260"
+kernel = "7.3.6-17-omarchy"
+cpu = "Intel(R) Core(TM) Ultra X7 358H"
+
+[memory]
+min_available_during_bench_gib = 23.9
+total_gib = 30.9
+
+[voice]
+listening_note = "Measured, not yet heard by the maintainer."
+language = "ca"
+speech_available = true
+samples = 24
+first_audio_p50_ms = 38.8
+first_audio_p90_ms = 59.0
+tts_rtf = 0.0148
+stt_samples = 940
+stt_split = "ca_es"
+stt_revision = "d5f215a493cfee7cb1c6cf53fca907904cd02f61"
+stt_sha256 = "f2498800706a5c3420058d37db51f3ccc63d5f8486f475d08c847af8b110041b"
+stt_metric = "wer"
+stt_error = 0.131669
+stt_p50_ms = 917.9
+stt_p90_ms = 1089.9
+roundtrip_metric = "wer"
+roundtrip_error = 0.233533
+language_id_model = "speechbrain/lang-id-voxlingua107-ecapa@0253049ae131d6a4be1c4f0d8b0ff483a0f8c8e9"
+language_id_unit = "reply"
+language_id_checked = 24
+language_id_matching = 24
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+
+[[artifacts]]
+repo = "Systran/faster-whisper-small"
+revision = "536b0662742c02347bc0e980a01041f333bce120"
+
+[[artifacts]]
+repo = "rhasspy/piper-voices"
+revision = "58a8b9408e89ae616f72cdef2df05ebce43aa58d"

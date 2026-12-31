@@ -1,77 +1,186 @@
 # The recommendation per hardware class, in order. `use best` picks the first recipe in the
 # gpu/ram_class pair that fits the machine; later entries are fallbacks for static reasons only.
 # A bigger machine takes each kind's list from the nearest smaller class of its GPU that has one,
-# until its own class lists that kind.
+# until its own class lists that kind. An empty list ends inheritance for that kind.
 # Kept by hand, and what the agents panel puts forward: any recipe whose runtime runs on a machine
 # and that fits it can be added from Local AI, but only these are recommended. A recipe may be listed
 # only for GPUs it has a measurement record for.
 # `recipes` are text models: the agents' default and `use best text`. `images`, `videos`, `music`
-# and `voice` list the models recommended beside them for each kind, `use best <kind>`, in the
-# same order of preference, and never compete with `recipes` or each other.
+# and `voice` list the models for pictures, clips, songs and speech. `voice_brains` lists text
+# recipes for Voice replies in preference order, with its own `use best voice-brain` command.
+# `voice` keys are speech languages. Each language inherits its own list from smaller classes,
+# then falls back to the CPU class for that language. `use best voice` defaults to English.
+# The maintainer heard the 13 wave 1 spoken defaults on 2026-12-15 and selected Danish
+# Supertonic F1 by ear on 2026-12-14. The speech records carry the listening notes.
 
-# On 32 GB Strix Halo, Inkling 2 Mini's GSQ-RCO IQ3_S build fits in the ~23 GiB left beside
-# the desktop (131K context via Vulkan RADV), alongside pictures and songs. Bigger Strix Halo
-# classes inherit the image and music picks and switch text to Gufo.
+# On 32 GB Strix Halo Muse Glimmer 1.5 runs at 128K in 21.8 GiB, and scored 85.8 on the coding evals at 10.8 minutes a
+# build, with one out of time. Inkling 2 Mini's GSQ-RCO IQ3_S build (131K via Vulkan RADV) scored 83.0 at 20.4, with
+# five, and Qwen4's IQ4_XS build at 64K 80.5 at 21.7, with nine; both stay on offer behind it.
+# Bigger Strix Halo classes inherit the text, voice, image, music and upscaler picks.
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 32
-recipes = ["inkling-2-mini-llamacpp"]
+recipes = ["muse-glimmer-1.5-30b-llamacpp", "inkling-2-mini-llamacpp", "qwen4-35b-a3b-iq4-llamacpp"]
+voice_brains = ["inkling-2-mini-llamacpp", "qwen4-35b-a3b-iq4-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
+upscalers = ["realesrgan-x4plus"]
 
-# 128 and 192 GB get Flash Next first with Inkling 2 Mini as the fast secondary option (192 GB inherits
-# from 128 GB). At 64 GB Inkling 2 Mini leads: on Gufo 0.39 with DFlash2 and two sessions it loads in
-# 33.6 GiB with a 256K window. Qwen4 35B-A3B follows, with a 4 GiB prompt cache to fit beside the desktop.
-[[class]]
-gpu = "amd-strix-halo"
-ram_class = 128
-recipes = ["qwen3.8-flash-next-gufo", "inkling-2-mini-gufo"]
-
+# From 64 GB up Muse Glimmer 1.5 still leads, and 128 and 192 GB inherit this class. On the 64 GB Framework Desktop it
+# scored 88.7 on the coding evals at 9.3 minutes a build, with none out of time, in 21 GiB. Inkling 2 Mini scored 87.2 at
+# 29.6 minutes there and Qwen4 86.6 at 12.0, each in about 40 GiB. On the 128 GB Beelink Mistral 5 Nano scored 83.6 at
+# 28.8 minutes against Glimmer's 85.8 at 10.2, and Flash Next scored 79.2 on the 192 GB ZBook. Inkling and Qwen4
+# stay on offer behind Glimmer.
 [[class]]
 gpu = "amd-strix-halo"
 ram_class = 64
-recipes = ["inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
+recipes = ["muse-glimmer-1.5-30b-llamacpp", "inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
+# On the 64 GB Framework Desktop, Inkling scored 91.4 and Qwen4 scored 88.8 on the voice track.
+# Qwen4 reaches its first clause in 0.70 s against Inkling's 2.35 s. Glimmer takes 14.2 s, so it is left out.
+voice_brains = ["inkling-2-mini-gufo", "qwen4-35b-a3b-gufo"]
 videos = ["minimax-h3-sdcpp"]
+# Edda uses ROCm. Supertonic 3 INT8 synthesizes Danish on the CPU.
+voice = { da = ["edda-supertonic-voice"] }
 
 # The N1x and the GB10 share these lists (GPU_CLASSES): only memory sets them apart.
-# 128 GB inherits images, videos and music from 64 GB.
+# 128 GB inherits images, videos and music from 64 GB, and every class its upscaler from 32 GB.
+# On the DGX Spark's coding evals Muse Glimmer 1.5 scored 88.1 at 7.9 minutes a build, with none out of time. Mistral 5 Nano
+# scored 88.1 at 20.4 minutes, with two out of time, and leads on apps and games: it is the slower, bigger choice. Flash
+# Next scored 82.9 at 19.4, with six, and is no longer recommended. Qwen4 and Inkling stay on offer, as at 64 GB.
 [[class]]
 gpu = "nvidia-gb10"
 ram_class = 128
-recipes = ["qwen3.8-flash-next-tensorfold", "inkling-2-mini-tensorfold"]
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda", "mistral-5-nano-basalt-cuda", "qwen4-35b-a3b-basalt-cuda", "inkling-2-mini-tensorfold"]
+# Mistral 5 Nano scored 94.4 on the voice track, the best local result, against Glimmer's 91.1 and Inkling's 91.6,
+# and Basalt's low default effort has it speaking in under a second after the first turn. It fits beside Glimmer.
+voice_brains = ["mistral-5-nano-basalt-cuda", "muse-glimmer-1.5-30b-basalt-cuda", "inkling-2-mini-tensorfold"]
 
-# Inkling 2 Mini leads at 64 GB and fits in 41 GiB with one stream; Qwen4 35B-A3B follows in 36 GiB with the
-# full 262K window. In a blind-judged run of Omarchy's theme, plugin, app and game make tasks on an RTX 5090
-# Laptop, Qwen4 averaged 7.5 of 10 to Inkling 2 Mini's 6.6, a lead that is all one game Inkling left unbuilt:
-# without it they tie.
+# At 25.43 GiB visible on N1x, Qwen4 IQ3_XXS left 6.39 GiB outside the model at 128K.
+# At 32K, its Voice first-clause median was 0.83 s against Inkling's 4.03 s across 40 matched utterances.
+[[class]]
+gpu = "nvidia-gb10"
+ram_class = 32
+recipes = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+voice_brains = ["qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
+music = ["ace-step-1.5-turbo-acestep-cuda"]
+upscalers = ["realesrgan-x4plus-nvidia"]
+# The multilingual Voice runtimes fit within 7 GiB RAM and 4 GiB GPU memory.
+[class.voice]
+ar = ["whisper-turbo-ar-cuda-voice"]
+bg = ["whisper-turbo-bg-cuda-voice"]
+bn = ["bangla-whisper-distil-bn-cuda-voice"]
+ca = ["whisper-turbo-ca-cuda-voice"]
+cs = ["whisper-turbo-cs-cuda-voice"]
+el = ["whisper-turbo-el-cuda-voice"]
+et = ["whisper-turbo-et-cuda-voice"]
+fa = ["givia-whisper-turbo-fa-cuda-recognition"]
+fi = ["whisper-turbo-fi-cuda-voice"]
+fil = ["whisper-turbo-fil-cuda-recognition"]
+he = ["whisper-turbo-he-cuda-recognition"]
+hi = ["zindagi-whisper-small-hi-cuda-recognition"]
+hr = ["whisper-turbo-hr-cuda-recognition"]
+hu = ["whisper-turbo-hu-cuda-voice"]
+id = ["whisper-turbo-id-cuda-recognition"]
+is = ["whisper-turbo-is-cuda-voice"]
+lt = ["whisper-turbo-lt-cuda-recognition"]
+lv = ["whisper-turbo-lv-cuda-recognition"]
+ms = ["whisper-turbo-ms-cuda-recognition"]
+ro = ["whisper-turbo-ro-cuda-voice"]
+ru = ["whisper-turbo-ru-cuda-voice"]
+sk = ["whisper-turbo-sk-cuda-voice"]
+sl = ["whisper-turbo-sl-cuda-recognition"]
+sr = ["whisper-turbo-sr-cuda-recognition"]
+sw = ["whisper-turbo-sw-cuda-recognition"]
+ta = ["praison-whisper-small-ta-cuda-voice"]
+th = ["whisper-turbo-th-cuda-recognition"]
+tr = ["whisper-turbo-tr-cuda-recognition"]
+uk = ["whisper-turbo-uk-cuda-voice"]
+ur = ["whisper-turbo-ur-cuda-recognition"]
+uz = ["navai-whisper-small-uz-cuda-recognition"]
+vi = ["whisper-turbo-vi-cuda-voice"]
+de = ["whisper-turbo-piper-de-cuda-voice"]
+es = ["whisper-turbo-kokoro-es-cuda-voice"]
+es-MX = ["whisper-turbo-es-mx-cuda-voice"]
+fr = ["whisper-turbo-fr-cuda-voice"]
+it = ["whisper-turbo-piper-it-cuda-voice"]
+ja = ["whisper-turbo-kokoro-ja-cuda-voice", "whisper-turbo-ja-cuda-recognition"]
+ko = ["whisper-turbo-ko-cuda-recognition"]
+nl = ["whisper-turbo-nl-cuda-voice"]
+no = ["nb-whisper-small-no-cuda-voice", "whisper-turbo-no-cuda-voice"]
+pl = ["whisper-turbo-pl-cuda-voice"]
+pt = ["whisper-turbo-pt-cuda-recognition"]
+pt-BR = ["whisper-turbo-pt-br-cuda-voice"]
+sv = ["kb-whisper-small-sv-cuda-voice"]
+zh-CN = ["whisper-turbo-kokoro-zh-cn-cuda-voice"]
+zh-TW = ["whisper-turbo-kokoro-zh-tw-cuda-voice"]
+
+# Muse Glimmer 1.5 peaks at 24 GiB here with its full 262K window, and leads for the reasons given at 64 GB, for Voice too.
+# A 64 GB XPS 16 capped to 41.42–41.48 GiB ran both Qwen4 IQ3_S and Inkling 2 Mini Q4_K_XL at 128K, which stay on offer.
+# With Qwen4 at 64K, 40 Voice replays reached a median first clause in 0.74 s.
+[[class]]
+gpu = "nvidia-gb10"
+ram_class = 48
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda", "qwen4-35b-a3b-compact-llamacpp-cuda-arm64", "inkling-2-mini-q4-llamacpp-cuda-arm64"]
+voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda", "qwen4-35b-a3b-compact-llamacpp-cuda-arm64", "inkling-2-mini-iq3s-llamacpp-cuda-arm64"]
+images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
+videos = ["minimax-h3-sdcpp-cuda-bounded"]
+music = ["ace-step-1.5-turbo-acestep-cuda"]
+[class.voice]
+da = ["edda-supertonic-voice-gb10"]
+
+# On the 64 GB XPS 16's coding evals Muse Glimmer 1.5 scored 87.1 at 7.0 minutes a build, with none out of time, and takes
+# 24 GiB. Qwen4 on Basalt scored 86.6 at 10.3 minutes, with one out of time, in 42 GiB; on llama.cpp it scored 87.8, within
+# noise of both, at 19.5 minutes. Inkling 2 Mini follows in 41 GiB with one stream; on the DGX Spark it
+# scored 84.7 at 17.1 minutes, with four out of time.
 # All four CUDA image, video and music models fit comfortably at 64 GB too (MiniMax H3 leaves 9.5 GiB free).
 # Nemotron 3.5 Bolt, which scored 4.4 in an earlier run, is retired.
 [[class]]
 gpu = "nvidia-gb10"
 ram_class = 64
-recipes = ["inkling-2-mini-tensorfold", "qwen4-35b-a3b-llamacpp-cuda"]
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda", "qwen4-35b-a3b-basalt-cuda", "inkling-2-mini-tensorfold"]
+# On a 64 GB N1x Glimmer scored 91.1 on the voice track, against Inkling's 92.16 and Qwen4's 89.50, and it is the
+# model already running for the agents: neither of the others fits beside it with room to spare. Qwen4 speaks its
+# first clause in 0.75 s.
+voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda", "inkling-2-mini-tensorfold", "qwen4-35b-a3b-llamacpp-cuda"]
 images = ["flux2-klein-4b-sdcpp-cuda", "z-image-turbo-sdcpp-cuda"]
 videos = ["minimax-h3-sdcpp-cuda"]
 music = ["ace-step-1.5-turbo-acestep-cuda"]
+[class.voice]
+da = ["edda-supertonic-voice-gb10"]
 
 # Two DGX Sparks cabled through their ConnectX-7 ports: the pair's own class, tried before either Spark's own.
-# DeepSeek V4.1 Flash decodes nearly twice as fast as GLM-5.3 Flash, leads it at coding and holds 1M tokens;
-# GLM-5.3, which reads prompts faster and needs 13 GiB less on each Spark, is for a pair DeepSeek doesn't fit.
+# DeepSeek V4.1 Flash decodes nearly twice as fast as GLM-5.3 Flash, leads it in every coding category and holds 1M
+# tokens. GLM-5.3, which needs 15 GiB less on each Spark, stays on offer behind it.
+# Voice takes the single Spark's list.
 [[class]]
 gpu = "nvidia-gb10-pair"
 ram_class = 128
 recipes = ["deepseek-v4.1-flash-tensorfold-pair", "glm-5.3-flash-tensorfold-pair"]
 
 # On an Arc B390 a mixture-of-experts model is the sweet spot (a dense 27B runs at 5 tok/s).
-# Inkling 2 Mini leads on agentic coding and vision
-# and ISTA-DASLab's GSQ-RCO IQ3_S build fits in 32 GB (~18 GiB at load, 131K context), alongside image
-# and music generation via Vulkan. Bigger Arc B390 classes inherit these picks. Qwen3.6 35B-A3B is retired.
+# Muse Glimmer 1.5 at 64K leads on agentic coding: 82.4 over both judges, 20.6 minutes a build and 6 of 16
+# builds out of time, against 70.2, 24.0 minutes and 11 for Inkling 2 Mini, whose GSQ-RCO IQ3_S build stays
+# next for its 131K window, and 70.2, 23.8 minutes and 10 for Qwen4 IQ3_S. Image and music generation run
+# via Vulkan beside it. Bigger Arc B390 classes inherit the text, image, music and
+# upscaler picks. Qwen3.6 35B-A3B is retired.
 [[class]]
 gpu = "intel-arc-b390"
 ram_class = 32
-recipes = ["inkling-2-mini-llamacpp"]
+recipes = ["muse-glimmer-1.5-30b-64k-llamacpp-arc", "inkling-2-mini-llamacpp"]
+# Inkling's paired 64K Voice lead was 0.60 points with a 90% interval of -1.16 to 2.45.
+# Qwen4 reached the first clause in 1.99 s against Inkling's 10.84 s.
+voice_brains = ["qwen4-35b-a3b-iq3s-64k-llamacpp-arc", "inkling-2-mini-iq3s-64k-llamacpp-arc"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
+upscalers = ["realesrgan-x4plus"]
+
+# The Voice qualification covers classes below 128 GB.
+[[class]]
+gpu = "intel-arc-b390"
+ram_class = 128
+recipes = ["muse-glimmer-1.5-30b-64k-llamacpp-arc", "inkling-2-mini-llamacpp"]
+voice_brains = []
 
 # On an Arc 140V (Lunar Lake, Core Ultra 200V, PCI 0x64a0), Inkling 2 Mini's GSQ-RCO IQ3_S build
 # with DFlash2 runs via Vulkan ANV in ~20 GiB at load at 131K context (18.2 tok/s short decode,
@@ -100,6 +209,13 @@ gpu = "amd-strix-point"
 ram_class = 64
 videos = ["minimax-h3-sdcpp"]
 
+# With 96 GB, Qwen4 on Gufo decodes at 40 to 42 tok/s and reads prompts at 997, against Inkling's 21 and 275. Its
+# prompt cache takes the room a video model would need, so making video means stopping it first.
+[[class]]
+gpu = "amd-strix-point"
+ram_class = 96
+recipes = ["qwen4-35b-a3b-gufo", "inkling-2-mini-llamacpp"]
+
 # On an RX 9060 XT (16 GB VRAM, 16 GB RAM), every model sits in the card's own VRAM through the
 # same Vulkan images as the APUs: Inkling 2 Mini's IQ3_S build at 64K context with a q8_0 KV cache
 # (14.7 GiB peak, 69 tok/s short decode, 60 tok/s at 38.6K tokens), FLUX.2 Klein 4B (7.2 s an
@@ -112,6 +228,14 @@ recipes = ["inkling-2-mini-llamacpp"]
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
+# On an RX 7900 XT (20 GB VRAM, 32 GB RAM, driving the desktop), Inkling 2 Mini's IQ3_S build sits in
+# the card's own VRAM at 160K context with a q8_0 KV cache (16.9 GiB peak, 114 tok/s short decode,
+# 1528 tok/s prefill and 94 tok/s decode at 38.6K tokens). Only text is measured here.
+[[class]]
+gpu = "amd-gfx1100"
+vram_class = 24
+recipes = ["inkling-2-mini-llamacpp"]
+
 # On an Arc B580 (12 GB VRAM), image and music models sit in the card's own VRAM through the same
 # Vulkan images: FLUX.2 Klein 4B (8.4 GiB, 9.2 s an image), Z-Image Turbo (9.9 GiB, 27.5 s) and
 # ACE-Step 1.5 Turbo (6.7 GiB, a 180 s song in 35 s). No text model fits 12 GB yet: Inkling 2 Mini's
@@ -122,24 +246,111 @@ vram_class = 12
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
-# On an RTX 5090 Laptop (24 GB VRAM, hybrid display on iGPU leaving ~23.5 GiB free), Qwen4 35B-A3B leads on
-# Basalt: NVFP4 experts and a DFlash 2 drafter decode at 380 tok/s on a short prompt and 313 tok/s on a 32K one,
-# with the full 262K window, where llama.cpp manages 180 and 166 in a 96K window (it stays ahead on code edits,
-# 946 to 691, by copying from the prompt). Basalt's answers match llama.cpp's within noise (GSM8K 243 to 245 of
-# 250, HumanEval 157 to 158 of 164, and two blind judges scored Omarchy's make tasks a tie). On llama.cpp Qwen4
-# outscored Inkling 2 Mini there, 7.5 to 6.6, though only by one game Inkling left unbuilt. Basalt holds ~33 GiB
-# of host RAM, about half of it the experts that don't fit on the card, so it needs 48 GB; below that Inkling 2
-# Mini UD-Q4_K_XL + BF16 vision + DFlash2, which needs only 4 GiB, runs fully on GPU at 131K context via CUDA
-# (~23.1 GiB peak VRAM, 113 tok/s short decode, 96 tok/s long decode at 38.6K tokens). Both sit beside CUDA
-# image (FLUX.2 Klein 4B, Z-Image Turbo), video (MiniMax H3 Q4_K_M up to 5 s clips) and music (ACE-Step 1.5
-# Turbo) models.
+# The 24 GB RTX 5090 Laptop runs all three text models on Basalt, with their full 262K windows. Glimmer and Inkling leave a 32 GB
+# machine most of its RAM; Qwen4 keeps 18 GiB of experts there. They sit beside CUDA image (FLUX.2 Klein 4B, Z-Image
+# Turbo), video (MiniMax H3 Q4_K_M up to 5 s clips) and music (ACE-Step 1.5 Turbo) models.
 [[class]]
 gpu = "nvidia-rtx5090-laptop"
 vram_class = 24
-recipes = ["qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-llamacpp-cuda"]
+# Over 90 runs each on the coding evals Muse Glimmer 1.5 scored 88.3 at 4.0 minutes a build and Qwen4 87.2 at 5.4, and
+# Glimmer takes 3 GiB of RAM where Qwen4 takes 18.
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
+# Glimmer scored 91.4 on the voice track with a 1.13 s first clause, against Qwen4's 90.5 at 0.35 s and Inkling's 91.7
+# at 1.19 s, and it is the model already running for the agents.
+voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 videos = ["minimax-h3-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+upscalers = ["realesrgan-x4plus-nvidia"]
+
+# The 32 GB desktop RTX 5090 takes the laptop card's picks, all but Glimmer measured on it as well: Glimmer peaked at
+# 18.0 GiB on the laptop at 262K.
+[[class]]
+gpu = "nvidia-rtx5090"
+vram_class = 32
+recipes = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
+voice_brains = ["muse-glimmer-1.5-30b-basalt-cuda-x86", "qwen4-35b-a3b-basalt-cuda-x86", "inkling-2-mini-basalt-cuda-x86"]
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+videos = ["minimax-h3-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# Qwen4 IQ4_XS reaches 128K on the 12 GB RTX 5070 Ti Laptop with 32 GB RAM by putting 29 expert layers in system RAM.
+[[class]]
+gpu = "nvidia-rtx5070-ti-laptop"
+vram_class = 12
+recipes = ["qwen4-35b-a3b-rtx5070l"]
+voice_brains = ["qwen4-35b-a3b-rtx5070l"]
+
+# FLUX.2 Klein 4B leads. Z-Image Turbo is selectable by name and comes next if FLUX.2 exceeds total VRAM.
+# MiniMax H3 offers up to 3 s clips beside the RTX 4090 desktop, and ACE-Step makes a 180 s song in 13.8 s at 7.0 GiB.
+[[class]]
+gpu = "nvidia-rtx4090"
+vram_class = 24
+# On the coding evals Muse Glimmer 1.5 scored 87.2 at 4.5 minutes a build, Qwen4 85.7 at 13.8 and Inkling 85.3 at 9.2.
+recipes = ["muse-glimmer-1.5-30b-llamacpp-cuda-x86", "inkling-2-mini-llamacpp-cuda-offload"]
+# At 64K on the same 4090, Inkling scored 89.64 and capped Qwen4 scored 86.59 over three Voice repetitions.
+# Inkling's paired lead was 0.88 to 5.47 points at 90% confidence. Both fit beside the desktop.
+voice_brains = ["inkling-2-mini-llamacpp-cuda-offload"]
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+videos = ["minimax-h3-sdcpp-cuda-x86-bounded"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+[class.voice]
+ar = ["whisper-turbo-ar-cuda-voice"]
+bg = ["whisper-turbo-bg-cuda-voice"]
+bn = ["bangla-whisper-distil-bn-cuda-voice"]
+ca = ["whisper-turbo-ca-cuda-voice"]
+cs = ["whisper-turbo-cs-cuda-voice"]
+el = ["whisper-turbo-el-cuda-voice"]
+et = ["whisper-turbo-et-cuda-voice"]
+fa = ["givia-whisper-turbo-fa-cuda-recognition"]
+fi = ["whisper-turbo-fi-cuda-voice"]
+fil = ["whisper-turbo-fil-cuda-recognition"]
+he = ["whisper-turbo-he-cuda-recognition"]
+hi = ["zindagi-whisper-small-hi-cuda-recognition"]
+hr = ["whisper-turbo-hr-cuda-recognition"]
+hu = ["whisper-turbo-hu-cuda-voice"]
+id = ["whisper-turbo-id-cuda-recognition"]
+is = ["whisper-turbo-is-cuda-voice"]
+lt = ["whisper-turbo-lt-cuda-recognition"]
+lv = ["whisper-turbo-lv-cuda-recognition"]
+ms = ["whisper-turbo-ms-cuda-recognition"]
+ro = ["whisper-turbo-ro-cuda-voice"]
+ru = ["whisper-turbo-ru-cuda-voice"]
+sk = ["whisper-turbo-sk-cuda-voice"]
+sl = ["whisper-turbo-sl-cuda-recognition"]
+sr = ["whisper-turbo-sr-cuda-recognition"]
+sw = ["whisper-turbo-sw-cuda-recognition"]
+ta = ["praison-whisper-small-ta-cuda-voice"]
+th = ["whisper-turbo-th-cuda-recognition"]
+tr = ["whisper-turbo-tr-cuda-recognition"]
+uk = ["whisper-turbo-uk-cuda-voice"]
+ur = ["whisper-turbo-ur-cuda-recognition"]
+uz = ["navai-whisper-small-uz-cuda-recognition"]
+vi = ["whisper-turbo-vi-cuda-voice"]
+de = ["whisper-turbo-piper-de-cuda-voice"]
+es = ["whisper-turbo-kokoro-es-cuda-voice"]
+es-MX = ["whisper-turbo-es-mx-cuda-voice"]
+fr = ["whisper-turbo-fr-cuda-voice"]
+it = ["whisper-turbo-piper-it-cuda-voice"]
+ja = ["whisper-turbo-kokoro-ja-cuda-voice", "whisper-turbo-ja-cuda-recognition"]
+ko = ["whisper-turbo-ko-cuda-recognition"]
+nl = ["whisper-turbo-nl-cuda-voice"]
+no = ["nb-whisper-small-no-cuda-voice", "whisper-turbo-no-cuda-voice"]
+pl = ["whisper-turbo-pl-cuda-voice"]
+pt = ["whisper-turbo-pt-cuda-recognition"]
+pt-BR = ["whisper-turbo-pt-br-cuda-voice"]
+sv = ["kb-whisper-small-sv-cuda-voice", "whisper-turbo-sv-cuda-voice"]
+zh-CN = ["whisper-turbo-kokoro-zh-cn-cuda-voice"]
+zh-TW = ["whisper-turbo-kokoro-zh-tw-cuda-voice"]
+
+# On an RTX 5080 (16 GB VRAM) driving a live desktop, Qwen4 on Basalt keeps its experts partly in RAM and decodes at
+# 39.4 tok/s short and 47.3 on a code edit, with an 11.1 s first token on a 31.7K-token prompt, at 128K. It needs 22 GiB
+# of RAM beside the card, so a machine with 32 GB. Inkling 2 Mini on Basalt is the other choice, also at 128K.
+[[class]]
+gpu = "nvidia-rtx5080"
+vram_class = 16
+recipes = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
+voice_brains = ["qwen4-35b-a3b-basalt-rtx5080", "inkling-2-mini-basalt-rtx5080"]
 
 # On an RTX 5060 Ti (16 GB VRAM, also driving the desktop), FLUX.2 Klein 4B (10.7 GiB, 4.4 s an image)
 # and ACE-Step 1.5 Turbo (6.6 GiB, a 180 s song in 26 s) via CUDA. Z-Image Turbo peaks at 13.4 GiB, more
@@ -153,10 +364,83 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
-# Universal CPU full-duplex voice fallback (Parakeet TDT 0.6B v3 INT8 + Kokoro-82M + Silero VAD v5 +
-# Smart Turn v3.2): runs on any x86_64 or aarch64 machine with no GPU required, and serves as the
-# default `use best voice` pick whenever a machine's GPU class has no GPU voice model of its own.
+# RTX 4080 SUPER with 32 GB of system RAM. FLUX.2 Klein took 1.91 s per image,
+# Z-Image Turbo with CPU offload 3.18 s, and ACE-Step 17.38 s for a 180 s song.
+[[class]]
+gpu = "nvidia-rtx4080-super"
+vram_class = 16
+images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
+music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
+
+# On a 16 GB Zenbook A14, Cohere Transcribe 2.0 Nano on the NPU took a median 48 ms a clip at 2.6% word errors, on
+# 40 clips where Parakeet makes 2.5%. Other languages, and an NPU without its firmware, use the CPU class.
+[[class]]
+gpu = "qualcomm-x2-elite"
+ram_class = 32
+[class.voice]
+en = ["cohere-kokoro-voice-npu"]
+
+# Parakeet on the NPU made 1.8% word errors at a median 46 ms a clip on a Ryzen AI Max+ 395, where the CPU made 2.5%
+# at 139 ms and took ten times the processor time. On a Core Ultra X7 358H it made 2.2% at 126 ms, against 2.5% at
+# 190 ms and 25 times the processor time.
+[[class]]
+gpu = "npu-amd-xdna2"
+ram_class = 32
+[class.voice]
+en = ["parakeet-kokoro-voice-npu-amd"]
+
+[[class]]
+gpu = "npu-intel"
+ram_class = 32
+[class.voice]
+en = ["parakeet-kokoro-voice-npu-intel"]
+
+# English uses Parakeet and Kokoro on CPU. Danish uses Whisper Small INT8 and Supertonic 3 INT8.
 [[class]]
 gpu = "cpu"
 ram_class = 32
-voice = ["parakeet-kokoro-voice"]
+[class.voice]
+ar = ["whisper-small-ar-cpu-voice"]
+bg = ["parakeet-bg-cpu-voice"]
+ca = ["whisper-small-ca-cpu-voice"]
+cs = ["parakeet-cs-cpu-voice"]
+el = ["whisper-small-el-cpu-voice"]
+et = ["parakeet-et-cpu-voice"]
+fa = ["whisper-small-fa-cpu-recognition"]
+fi = ["parakeet-fi-cpu-voice"]
+fil = ["whisper-small-fil-cpu-recognition"]
+he = ["whisper-small-he-cpu-recognition"]
+hi = ["collabora-whisper-small-hi-cpu-recognition"]
+hr = ["parakeet-hr-cpu-recognition"]
+hu = ["parakeet-hu-cpu-voice"]
+id = ["whisper-small-id-cpu-recognition"]
+lt = ["parakeet-lt-cpu-recognition"]
+lv = ["parakeet-lv-cpu-recognition"]
+ms = ["whisper-small-ms-cpu-recognition"]
+ro = ["parakeet-ro-cpu-voice"]
+ru = ["parakeet-ru-cpu-voice"]
+sk = ["parakeet-sk-cpu-voice"]
+sl = ["parakeet-sl-cpu-recognition"]
+sr = ["whisper-small-sr-cpu-recognition"]
+th = ["whisper-small-th-cpu-recognition"]
+tr = ["whisper-small-tr-cpu-recognition"]
+uk = ["parakeet-uk-cpu-voice"]
+ur = ["whisper-small-ur-cpu-recognition"]
+vi = ["whisper-small-vi-cpu-voice"]
+en = ["parakeet-kokoro-voice"]
+da = ["whisper-small-da-supertonic-voice"]
+de = ["parakeet-piper-de-voice"]
+es = ["parakeet-es-cpu-voice"]
+es-MX = ["parakeet-es-mx-cpu-voice"]
+fr = ["parakeet-fr-cpu-voice"]
+it = ["parakeet-piper-it-cpu-voice"]
+ja = ["whisper-small-kokoro-ja-cpu-voice", "whisper-small-ja-recognition"]
+ko = ["whisper-small-ko-cpu-recognition"]
+nl = ["parakeet-nl-cpu-voice"]
+no = ["nb-whisper-small-no-cpu-voice", "whisper-small-no-cpu-voice"]
+pl = ["parakeet-pl-cpu-voice"]
+pt = ["parakeet-pt-cpu-recognition"]
+pt-BR = ["parakeet-pt-br-cpu-voice"]
+sv = ["kb-whisper-small-sv-cpu-voice", "parakeet-sv-cpu-voice"]
+zh-CN = ["whisper-small-kokoro-zh-cn-cpu-voice"]
+zh-TW = ["whisper-small-kokoro-zh-tw-cpu-voice"]

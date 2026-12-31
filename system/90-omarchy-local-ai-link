@@ -1,5 +1,5 @@
 #!/bin/bash
-# NetworkManager dispatcher hook, installed to /etc/NetworkManager/dispatcher.d/ by the omarchy-local-ai package:
+# NetworkManager dispatcher hook, installed to /usr/lib/NetworkManager/dispatcher.d/ by the omarchy-local-ai package:
 # when a ConnectX-7 port comes up, each logged-in user's engine probes the cable, and the first time another DGX
 # Spark answers there waiting for setup, a desktop notification offers `omarchy-models link setup`. The engine runs
 # by the path its package installs, since neither this hook nor a user's systemd manager has Omarchy's bin on PATH.

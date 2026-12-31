@@ -1,0 +1,17 @@
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:72b21f2937f258be354a18fbed61bdcd5b77f3a319a0798730ba646af56a7c19"
+publisher = "Omacom (images/sdcpp, GitHub Actions run 51888220527, published as addada67-331)"
+reviewer = "Claude Opus 5.6 for David Heinemeier Hansson"
+date = "2026-12-26"
+version = "stable-diffusion.cpp addada676a2a1f23b49c69ad416185b72b74084d with the SIGINT/SIGTERM patch, Arch Mesa 26.3.3 RADV and ANV, FFmpeg 9.1"
+source = "open (MIT), https://github.com/leejet/stable-diffusion.cpp; image recipe images/sdcpp/Containerfile"
+license_url = "https://raw.githubusercontent.com/leejet/stable-diffusion.cpp/addada676a2a1f23b49c69ad416185b72b74084d/LICENSE"
+license_sha256 = "b53fa08f515cb5a6fff7b9fd8fcd0961a4b80df29d74372d25e1f9171aa042ee"
+checked = [
+  "License: the MIT source license hashes as above. Arch's FFmpeg is GPL-3.0-only. The image ships Arch's license folder and the source's notices under /usr/share/licenses.",
+  "Build: images/sdcpp/Containerfile now builds addada67, which has its own --api-key-file, so the key patch is gone. It adds the libraries NVIDIA's Vulkan driver needs, and FFmpeg for a video's sound.",
+  "Isolation: read-only root and weights, no effective capabilities, no-new-privileges and no outbound HTTPS on the engine's internal Podman network.",
+  "Authentication: /v1/models, the status endpoint and /v1/images/generations returned 401 without the key or with a wrong one and 200 with it, and the key is in neither PID 1's arguments nor its environment.",
+  "Media: on a Strix Halo, FLUX.2 Klein and Z-Image Turbo made 1024x1024 images, and MiniMax H3 made two 864x480, 56-frame clips with VP9 video and Opus sound. Not run on an Intel GPU.",
+  "NVIDIA: on an RTX 5090 Laptop through CDI (driver 620.85.02), FLUX.2 Klein made clean 1024x1024 images, also with --offload-to-cpu --max-vram 5 and with fp16, bf16 and cooperative matrices off. With --max-vram, sd-server sometimes segfaults as it stops, after the image is returned: 1 of 3 stops here, 3 of 50 on an RTX 4090.",
+  "Lifecycle: the server exited 0 within a second of SIGTERM after generation.",
+]

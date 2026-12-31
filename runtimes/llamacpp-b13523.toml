@@ -1,0 +1,26 @@
+# llama.cpp's llama-server (upstream release b13523, no patches), built by Omacom from images/llamacpp on Arch Linux
+# with Mesa ANV/RADV. Vulkan on the render node. Upstream's own image is Ubuntu, whose older
+# Mesa runs an Arc B390 at half the speed.
+# llama-server reads the key from tmpfs after the launcher clears both secret variables.
+# /health remains public and --offline prevents model downloads from the container.
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:4b6936b55504b1dbfb41c0322a03e5b90593f80ea54230be9beb7377f7160352"
+tier = "third-party"
+review = "reviews/llamacpp-4b6936b55504.toml"
+port = 8080
+command = ["sh", "-c", "set -eu; test -n \"${LLAMA_API_KEY:-}\"; umask 077; printf \"%s\" \"$LLAMA_API_KEY\" > /tmp/llama-api-key; unset LLAMA_API_KEY OMARCHY_LOCAL_KEY; exec llama-server --api-key-file /tmp/llama-api-key \"$@\"", "llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all"]
+# Healthy once the model has loaded: /health answers 503 until then.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
+# Its image carries Mesa's RADV and ANV drivers, so it runs on AMD and Intel GPUs.
+gpus = ["amd", "intel"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+draft = { arg = "--model-draft" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { env = "LLAMA_API_KEY" }
+temperature = { arg = "--temp" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

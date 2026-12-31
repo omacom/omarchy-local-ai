@@ -1,0 +1,26 @@
+image = "ghcr.io/omacom/omarchy-local-ai/voice-danish-cpu@sha256:6e4fed94a1b3cefd0818cc6287fe5de93037a054145785cfbdc5b767e2d4f7d2"
+publisher = "Omacom"
+reviewer = "GPT-6 in Codex"
+date = "2026-12-14"
+version = "voice-danish-cpu-2"
+source = "https://github.com/omacom/omarchy-local-ai/tree/544133ad29b46bba87331cd97739e0564a594d9d/images/voice-danish-cpu"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/544133ad29b46bba87331cd97739e0564a594d9d/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "Voice uses MIT. Parakeet TDT v3 uses CC BY 4.0. Piper 1.9.1 uses GPL-3.0, and the German Thorsten checkpoint and recordings use CC0.",
+  "CI published this native multi-architecture digest in https://github.com/omacom/omarchy-local-ai/actions/runs/49361032387. The exact x86 image ran on Panther Lake and on an Omarchy worker. GB10 also passed native aarch64 CPU acceptance with Parakeet and Thorsten, 24/24 complete German replies and 65.5 ms median first audio. Panther Lake is the reference for CPU recognition measurements.",
+  "A read-only root and internal network blocked outbound TCP. Missing and wrong keys returned 401, the mounted key returned 200, and the key was absent from PID 1's environment. The tracked process exited with status 0 after SIGTERM.",
+  "Parakeet and Piper both ran on CPU. All 24 complete German replies on Panther Lake passed VoxLingua107.",
+  "Kokoro code and weights are Apache 2.0. The Kokoro model card reports permissive or non-copyrighted audio including the Spanish preset. The French preset credits SIWIS under CC BY 4.0. Each Spanish locale and French passed all 24 full-reply language checks.",
+  "MIT-licensed Whisper Small INT8 ran on Panther Lake. Its Japanese recognition endpoint advertised no TTS and returned 503 for synthesis.",
+  "The Apache 2.0 KB-Whisper Small and NB-Whisper Small weights ran with CTranslate2 INT8 on Panther Lake. Each passed all 24 full-reply language checks and ran the round-trip with its existing Piper voice. Model sources are https://huggingface.co/KBLab/kb-whisper-small/tree/3564d61a42fc210ceaa55a22a96dd64478959c78 and https://huggingface.co/NbAiLab/nb-whisper-small/tree/e9bb5cb83cb74c96239fd506163aa97cff2fce4c.",
+  "Korean Whisper Small and Portuguese Parakeet also passed recognition-only acceptance on Panther Lake. The endpoint advertised no TTS and returned 503 for synthesis in both cases.",
+  "Italian Piper Paola uses CC0 recordings and the Hi-Fi TTS reader 92 base under CC BY 4.0. The CPU endpoint passed all 24 complete Italian reply language checks.",
+  "Wave 2 endpoints repeated read-only root, denied network egress, mounted-key 401/200 and clean SIGTERM checks on Panther Lake. Full-precision Piper ClArTTS uses CC BY 4.0 recordings and a CC0 Flemish rdh base. Dimitar uses CC0 recordings and the same base. Both passed 24 complete-reply language checks and round-trip recognition. The pinned MODEL_CARD supplies training attribution.",
+  "Czech Piper Jirka uses the CC0 Open Home Foundation recordings and the CC BY 4.0 Hi-Fi TTS reader 92 base. It passed all 24 complete Czech replies and round-trip recognition on Panther Lake.",
+  "Estonian News uses CC BY recordings and Hungarian Berta uses CC0 recordings, both with the CC BY 4.0 Hi-Fi TTS reader 92 base. Finnish Harri uses CC0 recordings and the CC0 Flemish rdh base. These full-precision Piper endpoints passed all 24 language checks and round-trip recognition on Panther Lake. Croatian recognition advertised no speech and returned 503 for synthesis.",
+  "Romanian Mihai and Russian Denis use CC0 recordings and the CC0 Flemish rdh base. Slovak Lili uses CC0 recordings and the CC BY 4.0 Hi-Fi TTS reader 92 base. Each full-precision Piper endpoint passed all 24 language checks and round-trip recognition on Panther Lake.",
+  "Ukrainian TTS was trained from scratch on CC0 recordings. The full-precision Piper endpoint passed all 24 complete Ukrainian reply checks and round-trip recognition on Panther Lake.",
+  "On 2026-12-15 Catalan UPC Ona passed 24 complete Catalan replies and round-trip recognition on Panther Lake. It uses CC BY-SA 3.0 ES recordings and the CC BY 4.0 Hi-Fi TTS reader 92 base. Lithuanian and Latvian recognition-only endpoints advertised no speech and returned 503 for synthesis.",
+  "Svara Hindi uses Apache 2.0 Whisper Small weights fine-tuned on the CC BY 4.0 AI4Bharat IndicVoices Hindi training data. Its pinned CTranslate2 artifact retains the source model link and attribution at https://huggingface.co/cruqAI/svara-whisper-small-hi-ct2/tree/5d98a21df6500ff13f0c723e294f135512bca82f. The recognition-only endpoint completed all 418 Hindi FLEURS clips and stopped cleanly.",
+]

@@ -1,15 +1,14 @@
-# llama.cpp's llama-server (v1.1.1, official upstream release with Qwen4, Inkling 2 Mini, DFlash2
-# speculative decoding, compact-bias Flash Attention and #33060 CUDA op fusions, no patches),
+# llama.cpp's llama-server (upstream release b13636, no patches),
 # built by Omacom from images/llamacpp-cuda-x86 with CUDA 13.4.3 for x86_64 discrete NVIDIA
 # GPUs (compute 8.6 Ampere, 8.9 Ada Lovelace, 12.0 Blackwell) and all x86-64 CPU backends.
 # No --gpu-layers in the base command so recipes choose full offload (--gpu-layers all) or
 # partial MoE offload to system RAM on smaller cards.
-# The key comes from LLAMA_API_KEY and covers every route but /health, which says only whether
+# The key comes from a mounted secret file and covers every route but /health, which says only whether
 # the model has loaded. --offline keeps the server from fetching anything of its own accord.
 # The driver's libcuda arrives through CDI; the image carries only cudart and cuBLAS.
-image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:8fdc0994d1dc2293a3401421947234e65221b5372645d5afeef2c13e542d49df"
 tier = "third-party"
-review = "reviews/llamacpp-cuda-x86-ce7af30306e7.toml"
+review = "reviews/llamacpp-cuda-x86-8fdc0994d1dc.toml"
 port = 8080
 command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui"]
 # Healthy once the model has loaded: /health answers 503 until then.
@@ -25,7 +24,7 @@ model = { arg = "--model" }
 draft = { arg = "--model-draft" }
 ctx = { arg = "--ctx-size" }
 alias = { arg = "--alias" }
-key = { env = "LLAMA_API_KEY" }
+key = { file_arg = "--api-key-file" }
 temperature = { arg = "--temp" }
 top_p = { arg = "--top-p" }
 top_k = { arg = "--top-k" }

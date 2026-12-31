@@ -1,0 +1,38 @@
+name = "Hindi Svara Whisper Small Recognition"
+vendor = "omarchy"
+kind = "voice"
+runtime = "voice-multilingual-cpu-recognition"
+voice_languages = ["hi"]
+
+[server]
+args = ["--stt", "whisper-cpu", "--stt-language", "hi", "--tts", "none", "--tts-language", "hi"]
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/svara-whisper-small-hi-cpu-recognition-panther-lake.toml"
+
+[[artifacts]]
+repo = "onnx-community/silero-vad"
+revision = "e71cae966052b992a7eca6b17738916ce0eca4ec"
+license = "mit"
+files = ["onnx/model.onnx"]
+dest = "voice"
+model = "."
+
+[[artifacts]]
+repo = "pipecat-ai/smart-turn-v3"
+revision = "f766f81d3cfdf7737ac64aad813d91bbfd56bf93"
+license = "bsd-2-clause"
+files = ["smart-turn-v3.2-cpu.onnx"]
+dest = "voice/turn"
+
+[[artifacts]]
+repo = "cruqAI/svara-whisper-small-hi-ct2"
+revision = "5d98a21df6500ff13f0c723e294f135512bca82f"
+license = "apache-2.0"
+files = ["config.json", "model.bin", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "vocabulary.json", "README.md"]
+dest = "voice/stt/whisper-cpu"
+
+[[variant]]
+peak_ram_gib = 3
+peak_gpu_gib = 0
