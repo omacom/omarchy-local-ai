@@ -6762,7 +6762,6 @@ def cmd_remove(argv):
       else:
         # A prepare step outlives the setup that ran it, and writes into the folder removed next.
         subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
-      clear_installing(rid)
       freed, _ = _remove_files(rid, setting_up.get("image"))
       # Only this setup's half-downloaded files: others resume from theirs.
       for name in setting_up.get("partials") or []:
@@ -6772,6 +6771,8 @@ def cmd_remove(argv):
             freed += os.path.getsize(path)
             os.unlink(path)
       freed += _remove_pull_tmp(setting_up)
+      # Clear setup state only once everything else is gone so an interrupted removal can be retried.
+      clear_installing(rid)
       write_status(catalog, profile)
       refresh_list_cache(catalog, profile)
       say(f"Cancelled the setup of {rid}" + (f", freeing {gib(freed):.1f} GiB" if freed else ""))

@@ -2346,6 +2346,29 @@ with patch.object(a, "unit_active", return_value=False), patch.object(a, "write_
     pass
 check("an interrupted removal keeps the model's manifest", Path(a.model_manifest_path("halfway")).exists() and not Path(a.removing_path("halfway")).exists())
 
+# An interrupted setup removal keeps its record, so retrying remove cleans up its temp dir.
+setup_pull = Path(a.data_dir(), "staging", "podman-pull-halfway-setup")
+setup_pull.mkdir(parents=True, exist_ok=True)
+(setup_pull / "layer").write_bytes(b"l" * 12)
+a.begin_installing("halfway-setup", {"name": "Halfway"})
+a.update_installing("halfway-setup", phase="failed", error="Download failed", pull_tmp=setup_pull.name)
+with patch.object(a, "load_catalog", return_value=catalog), patch.object(a, "machine_profile", return_value=profile), \
+     patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
+     patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
+     patch.object(a, "_remove_files", return_value=(0, [])), \
+     patch.object(a, "write_status"), patch.object(a, "refresh_list_cache"), patch.object(a, "say") as said:
+  with patch.object(a, "_remove_pull_tmp", side_effect=KeyboardInterrupt):
+    try:
+      a.cmd_remove(["halfway-setup"])
+    except KeyboardInterrupt:
+      pass
+  check("an interrupted setup removal keeps its record and temp dir",
+        a.load_installing("halfway-setup") is not None and setup_pull.exists())
+  a.cmd_remove(["halfway-setup"])
+check("retrying an interrupted setup removal cleans up its temp dir and clears its record",
+      a.load_installing("halfway-setup") is None and not setup_pull.exists()
+      and any("Cancelled the setup" in c.args[0] for c in said.call_args_list))
+
 # Validation accepts exactly the run-option shapes the generator implements.
 for option, value in (("devices", "render"), ("devices", {"render": True}),
                       ("group_add", ["keep-groups"]), ("memlock", ["unlimited"])):
