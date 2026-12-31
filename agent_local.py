@@ -6739,8 +6739,7 @@ def _remove_partials(rid, setting_up):
   kept = set()
   for other in installing_models():
     if other != rid:
-      other_record = load_installing(other)
-      other_partials = other_record.get("partials") if isinstance(other_record, dict) else None
+      other_partials = (load_installing(other) or {}).get("partials")
       if isinstance(other_partials, list):
         kept.update(part for part in other_partials if isinstance(part, str))
   freed = 0
@@ -6870,11 +6869,11 @@ def remove_model(catalog, profile, rid, manifest, setting_up=None, local_only=Fa
     deleting = time.time()
     if manifest:
       pair_remove(manifest, local_only)
-    result = _remove_files(rid, keep_blobs=keep_blobs, keep_images=keep_images)
+    freed, images = _remove_files(rid, keep_blobs=keep_blobs, keep_images=keep_images)
     # Clear setup state before unlinking the manifest so status cannot show a ghost install.
     active_setup = load_installing(rid) or setting_up
     _remove_pull_tmp(active_setup)
-    freed_partials = _remove_partials(rid, active_setup)
+    freed += _remove_partials(rid, active_setup)
     clear_installing(rid)
     if size_gib > 1:
       write_atomic(os.path.join(state_dir(), "removal_rate"), f"{(time.time() - deleting) / size_gib:.4f}\n")
@@ -6886,8 +6885,6 @@ def remove_model(catalog, profile, rid, manifest, setting_up=None, local_only=Fa
     if os.path.exists(removing_path(rid)):
       os.unlink(removing_path(rid))
       write_status(catalog, profile)
-  freed, images = result
-  freed += freed_partials
   say(f"Removed {rid} in {time.time() - started:.0f}s: {freed:,} bytes of weights freed" + (f", {len(images)} image(s)" if images else ""))
 
 
