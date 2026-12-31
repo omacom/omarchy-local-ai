@@ -6771,8 +6771,9 @@ def cmd_remove(argv):
             freed += os.path.getsize(path)
             os.unlink(path)
       freed += _remove_pull_tmp(setting_up)
-      # Clear setup state only once everything else is gone so an interrupted removal can be retried.
-      clear_installing(rid)
+      # Clear setup state only once everything else is gone so an interrupted removal can be retried,
+      # leaving a newer setup published while cleanup ran intact.
+      clear_installing(rid, if_match=setting_up)
       write_status(catalog, profile)
       refresh_list_cache(catalog, profile)
       say(f"Cancelled the setup of {rid}" + (f", freeing {gib(freed):.1f} GiB" if freed else ""))
@@ -6944,6 +6945,18 @@ def installing_models():
 _INSTALLING_LOCK = threading.Lock()
 
 
+@contextlib.contextmanager
+def _installing_lock():
+  with _INSTALLING_LOCK:
+    ensure_dir(state_dir())
+    with open(os.path.join(state_dir(), "installing.lock"), "w") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX)
+      try:
+        yield
+      finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def begin_installing(rid, recipe, load_seconds=None):
   """`load_seconds` is how long the catalog measured its start: the panel gives the
   download and the load that follows their shares of one bar from it."""
@@ -6952,7 +6965,7 @@ def begin_installing(rid, recipe, load_seconds=None):
             **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
             "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
             "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds, "pid": os.getpid()}
-  with _INSTALLING_LOCK:
+  with _installing_lock():
     # What the attempt before it left behind, for `remove` to find if this one fails early.
     previous = load_installing(rid) or {}
     _remove_pull_tmp(previous)
@@ -6963,7 +6976,7 @@ def begin_installing(rid, recipe, load_seconds=None):
 
 
 def update_installing(rid, **fields):
-  with _INSTALLING_LOCK:
+  with _installing_lock():
     record = load_installing(rid)
     if record is None:
       return
@@ -6987,10 +7000,20 @@ def fail_installing(rid, reason):
   update_installing(rid, phase="failed", rate_bytes_s=0, error=reason)
 
 
-def clear_installing(rid):
-  with _INSTALLING_LOCK:
-    if os.path.exists(installing_path(rid)):
-      os.unlink(installing_path(rid))
+def clear_installing(rid, *, if_match=None):
+  with _installing_lock():
+    path = installing_path(rid)
+    if if_match is not None:
+      try:
+        with open(path) as handle:
+          current = json.load(handle)
+      except (OSError, ValueError):
+        return
+      if (not isinstance(current, dict)
+          or (current.get("since_ms"), current.get("pid")) != (if_match.get("since_ms"), if_match.get("pid"))):
+        return
+    if os.path.exists(path):
+      os.unlink(path)
 
 
 def install_row(rid, record):
