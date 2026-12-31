@@ -5411,7 +5411,7 @@ def _lookup_recipe(catalog, target):
   return catalog.recipes[target]
 
 
-def cmd_use(argv):
+def cmd_use(argv, *, keep_default=False):
   parser = argparse.ArgumentParser(prog="omarchy models use")
   parser.add_argument("target", help="best, or a recipe id")
   parser.add_argument("kind", nargs="?", choices=BEST_USES, help="with best: which recommendation to use")
@@ -5423,6 +5423,7 @@ def cmd_use(argv):
   parser.add_argument("--for-voice", action="store_true", help="reuse an existing setup and keep the agents' default text model selected")
   parser.add_argument("--voice-requested-ms", type=int, help=argparse.SUPPRESS)
   args = parser.parse_args(argv)
+  args.keep_default = keep_default
   if args.language is not None and (
       args.target != "best" or args.kind != "voice" or not VOICE_LANGUAGE_RE.fullmatch(args.language)):
     parser.error("--language takes a language code and goes with use best voice")
@@ -5700,7 +5701,7 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
       return 0
   activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_running=not for_voice)
   previous = load_model(rid)
-  path = save_model(manifest, keep_default=for_voice)
+  path = save_model(manifest, keep_default=for_voice or getattr(args, "keep_default", False))
   clear_installing(rid)
   prune_filesets(rid, fileset)
   if previous:
@@ -6436,8 +6437,8 @@ def cmd_update(argv):
       begin_installing(rid, (load_model(rid) or {}).get("recipe") or {})
     write_status(catalog, profile)
     try:
-      # One locked step with use's own: whether it runs and which model is the default are read
-      # once nothing else can start it or set another up, and put back before anything can.
+      # One locked step with use's own: whether it runs is read once nothing else can start it or
+      # set another up, and cmd_use keeps the agents' default unchanged.
       with Lock():
         manifest = load_model(rid)
         if manifest is None or not pending_update(manifest, catalog, profile):
@@ -6445,14 +6446,14 @@ def cmd_update(argv):
           continue
         update_installing(rid, pid=os.getpid())
         was_running = unit_active(rid)
-        default = _read(os.path.join(state_dir(), "last"))
         ctx = manifest["variant"].get("ctx")
-        code = cmd_use([rid, "--gpu", gpu_selector(manifest_gpu(profile, manifest))] + (["--ctx", str(ctx)] if ctx else []))
+        # An update is upkeep: the agents' default stays the model the user last started.
+        code = cmd_use(
+          [rid, "--gpu", gpu_selector(manifest_gpu(profile, manifest))] + (["--ctx", str(ctx)] if ctx else []),
+          keep_default=True,
+        )
         if code == 0 and not was_running and unit_active(rid):
           code = cmd_stop([rid])
-        # An update is upkeep: the agents' default stays the model the user last started.
-        if default and _read(os.path.join(state_dir(), "last")) != default:
-          write_atomic(os.path.join(state_dir(), "last"), default + "\n")
         status = status or code
     except LocalError as error:
       # One that can't be updated doesn't keep the others from theirs.
