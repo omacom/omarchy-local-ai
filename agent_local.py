@@ -6917,15 +6917,22 @@ def install_unit(rid):
   return f"omarchy-agent-local-use-{rid}.service"
 
 
-def load_installing(rid):
-  """The record of a setup, read as failed when a crash or reboot ended it: its process is gone, and
-  so is the unit of a detached one. A retry resumes its partial files, and `remove` drops them."""
+def _read_installing(rid):
   try:
     with open(installing_path(rid)) as handle:
       record = json.load(handle)
   except (OSError, ValueError):
     return None
   if not isinstance(record, dict) or record.get("phase") not in INSTALL_PHASES:
+    return None
+  return record
+
+
+def load_installing(rid):
+  """The record of a setup, read as failed when a crash or reboot ended it: its process is gone, and
+  so is the unit of a detached one. A retry resumes its partial files, and `remove` drops them."""
+  record = _read_installing(rid)
+  if record is None:
     return None
   if (record["phase"] != "failed" and not setup_process(record.get("pid"))
       and systemctl("is-active", "--quiet", install_unit(rid)).returncode != 0):
@@ -6942,26 +6949,20 @@ def installing_models():
   return [name[:-5] for name in names if name.endswith(".json") and ID_RE.match(name[:-5])]
 
 
-_INSTALLING_LOCK = threading.Lock()
-
-
 @contextlib.contextmanager
 def _installing_lock():
-  with _INSTALLING_LOCK:
-    ensure_dir(state_dir())
-    with open(os.path.join(state_dir(), "installing.lock"), "w") as lock:
-      fcntl.flock(lock, fcntl.LOCK_EX)
-      try:
-        yield
-      finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "installing.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
 
 
 def begin_installing(rid, recipe, load_seconds=None):
   """`load_seconds` is how long the catalog measured its start: the panel gives the
   download and the load that follows their shares of one bar from it."""
   kind = recipe_kind(recipe)
-  record = {"name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
+  # The pid changes when a detached setup takes over, and two attempts can start in the same millisecond.
+  record = {"attempt": secrets.token_hex(8), "name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
             **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
             "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
             "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds, "pid": os.getpid()}
@@ -7004,13 +7005,8 @@ def clear_installing(rid, *, if_match=None):
   with _installing_lock():
     path = installing_path(rid)
     if if_match is not None:
-      try:
-        with open(path) as handle:
-          current = json.load(handle)
-      except (OSError, ValueError):
-        return
-      if (not isinstance(current, dict)
-          or (current.get("since_ms"), current.get("pid")) != (if_match.get("since_ms"), if_match.get("pid"))):
+      current = _read_installing(rid)
+      if current is None or current.get("attempt") != if_match.get("attempt"):
         return
     if os.path.exists(path):
       os.unlink(path)

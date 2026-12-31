@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 import re
 from pathlib import Path
@@ -2369,79 +2370,70 @@ check("retrying an interrupted setup removal cleans up its temp dir and clears i
       a.load_installing("halfway-setup") is None and not setup_pull.exists()
       and any("Cancelled the setup" in c.args[0] for c in said.call_args_list))
 
-# A new setup published in another process while cleanup runs is kept, and clear_installing
-# serializes its identity check with another process holding the installing lock.
-a.begin_installing("raced-setup", {"name": "Old"})
-a.fail_installing("raced-setup", "Download failed")
-raced_child = None
+# A detached setup changes owner when its unit takes over, even while remove is cleaning up.
+launcher = a.begin_installing("handoff-setup", {"name": "Detached"})
+a.update_installing("handoff-setup", pid=os.getppid())
+a.clear_installing("handoff-setup", if_match=launcher)
+check("changing the owner of a cancelled setup does not revive it", not Path(a.installing_path("handoff-setup")).exists())
+
+# A retry published during cleanup is a different attempt, even in the same millisecond.
+fork = multiprocessing.get_context("fork")
+def publish_retry():
+  assert a.installing_idle("raced-setup")
+  a.begin_installing("raced-setup", {"name": "New"})
+
+retry = fork.Process(target=publish_retry)
 def race_cleanup(*args):
-  global raced_child
-  pid = os.fork()
-  if pid == 0:
-    try:
-      assert a.installing_idle("raced-setup")
-      a.begin_installing("raced-setup", {"name": "New"})
-    except BaseException:
-      os._exit(1)
-    os._exit(0)
-  raced_child = pid
-  assert os.waitpid(pid, 0)[1] == 0
+  retry.start()
+  retry.join(5)
+  assert retry.exitcode == 0
   return 0, []
+
 with patch.object(a, "load_catalog", return_value=catalog), patch.object(a, "machine_profile", return_value=profile), \
      patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
      patch.object(a, "stop_setup_process"), patch.object(a, "stop_unit"), \
      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
-     patch.object(a, "_remove_files", side_effect=race_cleanup), \
+     patch.object(a, "_remove_files", side_effect=race_cleanup), patch.object(a.time, "time", return_value=time.time()), \
      patch.object(a, "publish_installing"), patch.object(a, "write_status"), patch.object(a, "refresh_list_cache"), \
      patch.object(a, "say"):
+  a.begin_installing("raced-setup", {"name": "Old"})
+  a.fail_installing("raced-setup", "Download failed")
   a.cmd_remove(["raced-setup"])
-raced_path = Path(a.installing_path("raced-setup"))
-raced_record = json.loads(raced_path.read_text()) if raced_path.exists() else None
+  raced_record = a.load_installing("raced-setup")
 check("a new setup started in another process during cleanup keeps its record",
-      raced_record is not None and raced_record.get("name") == "New" and raced_record.get("pid") == raced_child,
-      repr(raced_record))
+      raced_record is not None and raced_record["name"] == "New" and raced_record["pid"] == retry.pid, repr(raced_record))
 a.clear_installing("raced-setup")
 
-a.begin_installing("locked-setup", {"name": "Old"})
-old_locked = a.load_installing("locked-setup")
-ready_r, ready_w = os.pipe()
-go_r, go_w = os.pipe()
-holder_pid = os.fork()
-if holder_pid == 0:
-  os.close(ready_r); os.close(go_w)
+# Pause a writer just before it replaces the record, until clear actually contends for its lock.
+old_locked = a.begin_installing("locked-setup", {"name": "Old"})
+writing, contended = fork.Event(), fork.Event()
+def publish_locked():
+  write = a.write_atomic
+  def pause(path, text):
+    writing.set()
+    assert contended.wait(5) and Path(path).exists()
+    write(path, text)
+  with patch.object(a, "write_atomic", pause), patch.object(a, "publish_installing"):
+    a.begin_installing("locked-setup", {"name": "New"})
+
+flock = fcntl.flock
+def wait_for_writer(handle, operation):
   try:
-    with a._installing_lock():
-      os.write(ready_w, b"1")
-      if __import__("select").select([go_r], [], [], 5)[0]:
-        os.read(go_r, 1)
-      a.write_atomic(a.installing_path("locked-setup"),
-                     json.dumps(dict(old_locked, name="New", pid=os.getpid())) + "\n")
-  except BaseException:
-    os._exit(1)
-  os._exit(0)
-os.close(ready_w); os.close(go_r)
-try:
-  assert __import__("select").select([ready_r], [], [], 5)[0] and os.read(ready_r, 1) == b"1"
-  started = threading.Event()
-  def attempt_clear():
-    started.set()
-    a.clear_installing("locked-setup", if_match=old_locked)
-  clearer = threading.Thread(target=attempt_clear)
-  clearer.start()
-  assert started.wait(5)
-  clearer.join(0.05)
-  blocked = clearer.is_alive()
-  os.write(go_w, b"1")
-  clearer.join(5)
-  assert not clearer.is_alive()
-  assert os.waitpid(holder_pid, 0)[1] == 0
-finally:
-  os.close(ready_r); os.close(go_w)
-locked_path = Path(a.installing_path("locked-setup"))
-locked_record = json.loads(locked_path.read_text()) if locked_path.exists() else None
+    flock(handle, operation | fcntl.LOCK_NB)
+  except BlockingIOError:
+    contended.set()
+    flock(handle, operation)
+
+writer = fork.Process(target=publish_locked)
+writer.start()
+assert writing.wait(5)
+with patch.object(fcntl, "flock", wait_for_writer):
+  a.clear_installing("locked-setup", if_match=old_locked)
+writer.join(5)
+locked_record = a.load_installing("locked-setup")
 check("clear_installing waits on the cross-process lock and keeps a replacement record",
-      blocked and locked_record is not None and locked_record.get("name") == "New" and locked_record.get("pid") == holder_pid,
-      repr((blocked, locked_record)))
+      writer.exitcode == 0 and contended.is_set() and locked_record is not None and locked_record["pid"] == writer.pid,
+      repr(locked_record))
 a.clear_installing("locked-setup")
 
 # Validation accepts exactly the run-option shapes the generator implements.
