@@ -3044,13 +3044,8 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, *, after=0, ima
   progress = progress or Progress()
   if need:
     progress.grow(need)
-  # Count the weights before the image can report completion, but sample free space after extraction.
-  if image:
-    layers = expected_image_layers(image) if need else None
-    if layers:
-      progress.expect_image(sum(layers.values()))
-    ensure_image(image, progress, expected_layers=layers, rid=rid)
-  if need:
+
+  def check_space():
     ensure_dir(data_dir())
     free = shutil.disk_usage(data_dir()).free
     reserve = 2 * 2**30 + after
@@ -3063,6 +3058,17 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, *, after=0, ima
     restart_room = free - remaining - reserve
     if restart_room < 0:
       raise LocalError(f"Need {gib(remaining):.1f} GiB for downloads plus {f'{gib(after):.1f} GiB to prepare them and ' if after else ''}2 GiB reserve, {gib(free):.1f} GiB available in {data_dir()}")
+    return credits, restart_room
+
+  if image:
+    if need:
+      check_space()
+    layers = expected_image_layers(image) if need else None
+    if layers:
+      progress.expect_image(sum(layers.values()))
+    ensure_image(image, progress, expected_layers=layers, rid=rid)
+  if need:
+    credits, restart_room = check_space()
     restart_lock = threading.Lock()
 
     def reserve_restart(size):
