@@ -7323,6 +7323,10 @@ def command_runtime(argv):
       args = args[2 if args[0] in ("-W", "-X", "-r", "--require", "--import") else 1:]
   if not args:
     return None
+  # One that serves a model from an Omarchy package is part of Omarchy, as Omi's for quick
+  # commands is: it has a port and key of its own each time Omi opens.
+  if any(re.match(r"(-m|--model)[= ]/usr/share/omarchy", " ".join(pair)) for pair in zip(args[1:], args[2:] + [""])):
+    return None
   # Ollama's own workers answer to it, not to anyone else.
   if os.path.basename(args[0]) == "ollama" and args[1:2] != ["serve"]:
     return None

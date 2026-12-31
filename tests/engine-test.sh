@@ -3662,6 +3662,8 @@ def external_model_tests():
     (["/opt/venv/bin/python3.13", "/opt/venv/bin/vllm", "serve", "Qwen/Qwen4"], "vllm"),
     (["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "x"], "vllm"), (["VLLM::APIServer_0"], "vllm"),
     (["python", "-u", "-m", "sglang.launch_server"], "sglang"), (["llama-server", "-m", "x.gguf"], "llama-cpp"),
+    (["llama-server", "--model", "/usr/share/omarchy-voice-commands/commands.gguf", "--port", "41731"], None),
+    (["llama-server", "-m", "/models/x.gguf", "--media-path", "/usr/share/omarchy/themes"], "llama-cpp"),
     (["tensorfold-native", "serve", "/m"], "tensorfold"), (["python3", "test.py", "-m", "vllm"], None), (["uv", "run", "--with", "vllm", "http.py"], None),
     (["/opt/Jan/usr/bin/Jan-Desktop"], "jan"), (["jan-llama-worker", "--preset", "x"], None), (["nvim", "vllm.py"], None), (["python", "app.py", "vllm"], None), (["bash", "-c", "sleep 1"], None), (["uvicorn", "ollama:app"], None),
   ):
