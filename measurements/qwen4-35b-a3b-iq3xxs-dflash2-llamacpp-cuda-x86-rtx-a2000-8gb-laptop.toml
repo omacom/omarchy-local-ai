@@ -1,0 +1,55 @@
+recipe = "qwen4-35b-a3b-iq3xxs-dflash2-llamacpp-cuda-x86"
+measured_at = "2026-12-30"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:8fdc0994d1dc2293a3401421947234e65221b5372645d5afeef2c13e542d49df"
+ctx = 65536
+load_seconds = 14.0
+fileset = "ba1f145bc03ac26b"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx-a2000-8gb-laptop"
+ram_class = 32
+vram_class = 8
+system = "LENOVO 21DC000LGE"
+kernel = "7.3.10-6-omarchy"
+cpu = "12th Gen Intel(R) Core(TM) i7-12700H"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 15.5
+min_available_during_bench_gib = 7.8
+total_gib = 31.0
+peak_gpu_gib = 7.3
+
+[short]
+prompt_tokens = 52
+completion_tokens = 270
+ttft_s = 0.56
+prefill_tok_s = 92.6
+decode_tok_s = 45.9
+total_s = 6.43
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 33.8
+prefill_tok_s = 938.4
+decode_tok_s = 46.7
+total_s = 44.74
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 3.01
+prefill_tok_s = 769.1
+decode_tok_s = 144.0
+total_s = 6.56
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+
+[[artifacts]]
+repo = "maternion/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "7be07e1b0043b6de7365249638ff8444041f6c9c"
