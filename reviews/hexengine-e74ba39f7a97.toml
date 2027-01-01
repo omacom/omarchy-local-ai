@@ -1,0 +1,15 @@
+image = "ghcr.io/omacom/omarchy-local-ai/hexengine@sha256:e74ba39f7a9763f3c66dc1b952abe3c2406f08719f976c61c3221d4089867d0b"
+publisher = "Omacom"
+reviewer = "Antigravity on ASUS Zenbook A14 UX3407NA"
+date = "2026-12-31"
+version = "0.3.2-345"
+source = "https://github.com/omacom/omarchy-local-ai/tree/340add1892a634001db5b3015c0896d3cedcd770/images/hexengine"
+license_url = "https://raw.githubusercontent.com/omacom/omarchy-local-ai/340add1892a634001db5b3015c0896d3cedcd770/LICENSE"
+license_sha256 = "717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2"
+checked = [
+  "License: HexEngine is MIT with BSD-3-Clause parts and Qualcomm FastRPC is BSD-3-Clause (image labels: MIT AND BSD-3-Clause). The runtime loads the recipe's independently pinned GGUF weights.",
+  "Published as a native arm64 image from commit 340add1892a634001db5b3015c0896d3cedcd770 (images/hexengine, HexEngine 0.3.2 and FastRPC 1.0.10).",
+  "On a 16 GB ASUS Zenbook A14 (UX3407NA, Snapdragon X2 Elite, Hexagon v81), the engine ran the published image rootless with a read-only root, all capabilities dropped, NoNewPrivileges, and only /dev/fastrpc-cdsp, /dev/dma_heap/system and read-only /vendor/dsp mounted. External TCP egress failed.",
+  "The server replied 401 without a key on /v1/models and 200 with the mounted key file (/tmp/omarchy-local-api-key), advertising only the configured alias with --no-model-switch. The key was absent from /proc/1/cmdline and /proc/1/environ.",
+  "With Qwen3-4B-Instruct-2507-Q4_K_M at 36K context, the server loaded in 8 s (2.1 GiB at load, 3.4 GiB active, 0.2 GiB after 6 s automatic 0 W idle CDSP release), resumed cleanly from idle, completed tools/bench (51.5 tok/s short, 164.1 tok/s 34.6K prefill, 26.4 tok/s code edit), and stopped cleanly on SIGTERM with exit code 0.",
+]

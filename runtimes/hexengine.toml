@@ -1,0 +1,24 @@
+# HexEngine (0.3.2), built by Omacom from images/hexengine on Ubuntu 26.04 (arm64) with
+# Qualcomm FastRPC 1.0.10. Runs dense GGUF models on the Snapdragon X2 Elite Hexagon v81 NPU
+# through /dev/fastrpc-cdsp and /dev/dma_heap/system.
+# The key comes from the mounted secret file and gates every route except /health.
+# --no-model-switch locks the server to the recipe's model and --backend npu keeps inference on the CDSP.
+image = "ghcr.io/omacom/omarchy-local-ai/hexengine@sha256:e74ba39f7a9763f3c66dc1b952abe3c2406f08719f976c61c3221d4089867d0b"
+tier = "third-party"
+review = "reviews/hexengine-e74ba39f7a97.toml"
+port = 8080
+command = ["hexnpu", "serve", "--host", "0.0.0.0", "--port", "8080", "--no-model-switch", "--backend", "npu"]
+# Healthy once the model has loaded and the HTTP listener is bound.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+# Writes caches only under /tmp (read-only root and model mounts).
+run = { devices = ["fastrpc"], tmpfs = "/tmp" }
+gpus = ["qualcomm-x2-elite"]
+arch = "aarch64"
+reserved = ["--host", "--port", "--api-key-file", "--no-model-switch", "--backend", "--safetensors", "--hex2-cache", "--hex2-out", "--wav", "--asr", "--asr-model", "--asr-engine", "--eagle3", "--spec", "--spec-k", "--prompt", "--json-prompt", "--json-schema", "--diagnose", "--ops", "--weight-audit", "--bench-cc", "--bench-dyn", "--bench-slru-moe", "--test-moe", "--emit-abi", "--muse-30b"]
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--ctx" }
+alias = { arg = "--alias" }
+key = { file_arg = "--api-key-file" }
+temperature = { arg = "--temp" }

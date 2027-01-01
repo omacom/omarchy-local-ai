@@ -372,11 +372,15 @@ vram_class = 16
 images = ["flux2-klein-4b-sdcpp-cuda-x86", "z-image-turbo-sdcpp-cuda-x86"]
 music = ["ace-step-1.5-turbo-acestep-cuda-x86"]
 
-# On a 16 GB Zenbook A14, Cohere Transcribe 2.0 Nano on the NPU took a median 48 ms a clip at 2.6% word errors, on
-# 40 clips where Parakeet makes 2.5%. Other languages, and an NPU without its firmware, use the CPU class.
+# On a 16 GB Zenbook A14, Qwen3 4B Instruct 2507 runs on the Hexagon v81 NPU via HexEngine at 36K context
+# (51.5 tok/s short decode, 0.03 s first token, 26.4 tok/s on a 2.6K code edit, 0 W idle after 6 s), and
+# Cohere Transcribe 2.0 Nano on the NPU took a median 48 ms a clip at 2.6% word errors, on 40 clips where
+# Parakeet makes 2.5%. Other languages, and an NPU without its firmware, use the CPU class.
 [[class]]
 gpu = "qualcomm-x2-elite"
 ram_class = 32
+recipes = ["qwen3-4b-instruct-2507-hexengine"]
+voice_brains = ["qwen3-4b-instruct-2507-hexengine"]
 [class.voice]
 en = ["cohere-kokoro-voice-npu"]
 
