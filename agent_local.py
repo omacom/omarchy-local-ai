@@ -11,6 +11,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import ctypes
+import errno
 import fcntl
 import fnmatch
 import hashlib
@@ -2882,6 +2883,9 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
       except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, http.client.HTTPException) as error:
         if cancel and cancel.is_set():
           raise _Cancelled()
+        if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+          # Switching sources can discard the partial without freeing room for the download.
+          raise LocalError(f"Not enough disk space for {record['path']}. Free space in {data_dir()} and try again") from error
         last_error = error
         if attempt + 1 == max_attempts:
           break
