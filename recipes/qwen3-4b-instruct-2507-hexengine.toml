@@ -1,0 +1,36 @@
+# Qwen3 4B Instruct 2507 (Q4_K_M) on the Snapdragon X2 Elite Hexagon v81 NPU via HexEngine.
+# Dense 4B instruction model (native 256K context) using HMX tuned kernels and Q4_0 KV cache
+# to fit inside Hexagon v81's 3.7 GiB CDSP VA window and a 16 GB laptop's desktop RAM budget.
+name = "Qwen3 4B Instruct 2507"
+runtime = "hexengine"
+vendor = "qwen"
+architecture = "dense"
+download_gib = 2.33
+
+[[hardware]]
+gpu = "qualcomm-x2-elite"
+measured = "measurements/qwen3-4b-instruct-2507-hexengine-x2-elite.toml"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+revision = "a06e946bb6b655725eafa393f4a9745d460374c9"
+license = "apache-2.0"
+files = ["Qwen3-4B-Instruct-2507-Q4_K_M.gguf"]
+model = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+
+# 36K context gives room for ~32K prompts plus replies within the 3.7 GiB CDSP VA window.
+[[variant]]
+ctx = 36864
+peak_ram_gib = 5.5
+peak_gpu_gib = 3.5
+
+[[variant]]
+ctx = 16384
+peak_ram_gib = 4.5
+peak_gpu_gib = 2.6
+
+[sampling]
+temperature = 0.7
+
+[server]
+args = ["--recipe", "tuned", "--kv", "q4", "--cc", "1"]

@@ -632,6 +632,36 @@ with patch.object(a, "_read", return_value=subids), patch.object(os, "access", r
   raises("preflight rejects removed firmware", lambda: a.preflight(npu_runtime, dict(npu, dsp_dir=str(qcom / "gone"))), "is gone")
   raises("preflight reports the NPU issue", lambda: a.preflight(npu_runtime, dict(npu, issue="missing shell")), "missing shell")
 
+# Real catalog check: HexEngine runtime and Snapdragon X2 Elite text/voice recommendations.
+real_qcom_cat = a.load_catalog_dir(os.environ["ENGINE_ROOT"])
+hex_rt = real_qcom_cat.runtimes["hexengine"]
+qwen_hex = real_qcom_cat.recipes["qwen3-4b-instruct-2507-hexengine"]
+x2_16g = {"platform": "aarch64-qualcomm", "ram_gib": 15.18, "ram_class": 32, "gpus": [npu]}
+check("hexengine runtime passes key by secret file and uses FastRPC",
+      hex_rt["inputs"]["key"] == {"file_arg": "--api-key-file"} and hex_rt["run"] == {"devices": ["fastrpc"], "tmpfs": "/tmp"}
+      and hex_rt["gpus"] == ["qualcomm-x2-elite"] and hex_rt["arch"] == "aarch64")
+best_text, best_var, _, _ = a.resolve_best(real_qcom_cat, x2_16g, field="recipes")
+best_brain, _, _, _ = a.resolve_best(real_qcom_cat, x2_16g, field="voice_brains")
+best_voice, _, _, _ = a.resolve_best(real_qcom_cat, x2_16g, field="voice")
+check("16 GB Snapdragon X2 Elite recommends Qwen3 4B Instruct 2507 at 36K on HexEngine",
+      best_text == "qwen3-4b-instruct-2507-hexengine" and best_var["ctx"] == 36864
+      and best_brain == "qwen3-4b-instruct-2507-hexengine" and best_voice == "cohere-kokoro-voice-npu",
+      (best_text, best_var, best_brain, best_voice))
+with patch.object(a, "port_for", return_value=11435):
+  hex_unit = a.render_container(
+    "qwen3-4b-instruct-2507-hexengine", qwen_hex, hex_rt, best_var,
+    {"model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"}, npu, "2a9d8655414d379d",
+  )
+check("HexEngine Quadlet passes FastRPC devices, read-only DSP folder, secret key file, and locked NPU args",
+      all(line in hex_unit for line in (
+        "AddDevice=/dev/fastrpc-cdsp",
+        "AddDevice=/dev/dma_heap/system",
+        f"Volume={dsp}:/vendor/dsp:ro",
+        "ReadOnly=true",
+        "DropCapability=all",
+        f"Secret={a.SECRET},type=mount,target={a.KEY_FILE},mode=0600",
+      )) and "--no-model-switch" in hex_unit and "--backend" in hex_unit and "--api-key-file" in hex_unit)
+
 # The NPUs beside an AMD or Intel GPU.
 accel, dev_accel = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
 for name, vendor, device in (("accel0", "0x1022", "0x17f0"), ("accel1", "0x8086", "0xb03e"), ("accel2", "0x1022", "0x1502"), ("accel3", "0x1da3", "0x1000")):

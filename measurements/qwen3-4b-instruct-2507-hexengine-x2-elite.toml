@@ -1,0 +1,48 @@
+recipe = "qwen3-4b-instruct-2507-hexengine"
+measured_at = "2026-12-31"
+image = "ghcr.io/omacom/omarchy-local-ai/hexengine@sha256:e74ba39f7a9763f3c66dc1b952abe3c2406f08719f976c61c3221d4089867d0b"
+ctx = 36864
+load_seconds = 8.0
+fileset = "2a9d8655414d379d"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "aarch64-qualcomm"
+gpu = "qualcomm-x2-elite"
+ram_class = 32
+system = "ASUS Zenbook A14 UX3407NA"
+kernel = "7.3.8-41-omarchy"
+cpu = "Snapdragon X2 Elite"
+
+[memory]
+observed_at_load_gib = 2.1
+min_available_during_bench_gib = 5.4
+total_gib = 15.2
+
+[short]
+prompt_tokens = 43
+completion_tokens = 512
+ttft_s = 0.03
+prefill_tok_s = 1266.6
+decode_tok_s = 51.5
+total_s = 9.95
+
+[long]
+prompt_tokens = 34622
+completion_tokens = 512
+ttft_s = 211.0
+prefill_tok_s = 164.1
+decode_tok_s = 3.8
+total_s = 347.25
+
+[edit]
+prompt_tokens = 2605
+completion_tokens = 512
+ttft_s = 2.37
+prefill_tok_s = 1100.3
+decode_tok_s = 26.4
+total_s = 21.74
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+revision = "a06e946bb6b655725eafa393f4a9745d460374c9"
