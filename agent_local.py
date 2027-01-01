@@ -207,10 +207,12 @@ VENDORS = ("amd", "intel", "npu", "nvidia", "qualcomm")
 NPU_FAMILIES = {("0x1022", "0x17f0"): "npu-amd-xdna2", ("0x8086", None): "npu-intel"}
 # AMD's driver counts an NPU's buffers as locked memory, and runtimes fall back to the CPU without it.
 NPU_MEMLOCK_GIB = 2
-# The device tree names the Snapdragon SoC. On Hexagon v81 each CDSP user process
-# has a 32-bit address space, of which 3.7 GiB is available for model buffers.
-QUALCOMM_NPU_FAMILIES = {"qcom,glymur": "qualcomm-x2-elite"}
-QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x2-elite": 3.7}
+# The device tree names the Snapdragon SoC. The X1 Elite and X1 Plus carry the same Hexagon v73,
+# the X2 Elite v81. Each CDSP user process has a 32-bit address space, and this much of it is
+# available for model buffers.
+QUALCOMM_NPU_FAMILIES = {"qcom,x1e80100": "qualcomm-x1", "qcom,x1p64100": "qualcomm-x1", "qcom,x1p42100": "qualcomm-x1",
+                         "qcom,glymur": "qualcomm-x2-elite"}
+QUALCOMM_NPU_MEMORY_GIB = {"qualcomm-x1": 3.5, "qualcomm-x2-elite": 3.7}
 FASTRPC_NODE = "/dev/fastrpc-cdsp"
 DMA_HEAP_NODE = "/dev/dma_heap/system"
 # Firmware packages map each device tree model to its DSP folder in conf.d.

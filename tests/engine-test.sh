@@ -596,6 +596,20 @@ with patch.object(a, "FASTRPC_NODE", str(node)), patch.object(a, "DMA_HEAP_NODE"
           not rejected["dsp_dir"] and "No DSP firmware" in rejected["issue"])
   (conf / "later.yml").write_text(board.replace("ASUS", "Other") + "missing")
   check("a later file for another board leaves the first match intact", detect_npu() == [npu])
+  for soc in ("x1e80100", "x1p64100", "x1p42100"):
+    (dt / "compatible").write_bytes(f"hp,omnibook-5\0qcom,{soc}\0".encode())
+    x1_npu, = detect_npu()
+    check(f"{soc} has the first generation's NPU, with a 3.5 GiB window",
+          x1_npu["vendor"] == "qualcomm" and x1_npu["family"] == "qualcomm-x1" and x1_npu["unified"]
+          and x1_npu["memory_gib"] == x1_npu["max_memory_gib"] == 3.5 and x1_npu["dsp_dir"] == str(dsp) and x1_npu["issue"] == "", x1_npu)
+  with patch.object(a, "FASTRPC_NODE", str(qcom / "missing-cdsp")):
+    missing_x1, = detect_npu()
+    check("an X1 NPU reports a missing CDSP node by path", missing_x1["family"] == "qualcomm-x1" and "missing-cdsp" in missing_x1["issue"], missing_x1)
+  (dt / "model").write_bytes(b"Unmapped X1 Laptop\0")
+  unmapped_x1, = detect_npu()
+  check("an X1 NPU without firmware mapping reports missing DSP firmware",
+        unmapped_x1["family"] == "qualcomm-x1" and not unmapped_x1["dsp_dir"] and "No DSP firmware" in unmapped_x1["issue"], unmapped_x1)
+  (dt / "model").write_bytes(b"ASUS Zenbook A16 (UX3607OA)\0")
   (dt / "compatible").write_bytes(b"qcom,sm8650\0")
   check("an unsupported SoC offers no NPU", detect_npu() == [])
 
@@ -609,10 +623,16 @@ with patch.object(a, "platform_name", return_value="aarch64-qualcomm") as platfo
   other_profile = a.machine_profile()
 check("profile --json only reports the NPU on Qualcomm hosts", npu_profile["gpus"] == [npu] and not other_profile["gpus"])
 npu_runtime = dict(runtime, gpus=["qualcomm-x2-elite"], run={"devices": ["fastrpc"]})
-check("a Qualcomm runtime may target the vendor or the X2 Elite",
-      not a.validate_runtime("server", npu_runtime) and not a.validate_runtime("server", dict(npu_runtime, gpus=["qualcomm"])))
+x1_runtime = dict(runtime, gpus=["qualcomm-x1"], run={"devices": ["fastrpc"]})
+qcom_runtime = dict(runtime, gpus=["qualcomm"], run={"devices": ["fastrpc"]})
+check("a Qualcomm runtime may target the vendor, X1, or X2 Elite",
+      not a.validate_runtime("server", npu_runtime) and not a.validate_runtime("server", x1_runtime)
+      and not a.validate_runtime("server", qcom_runtime))
 check("the NPU runtime matches only its target", a.runtime_supports(npu_runtime, npu)
-      and not a.runtime_supports(npu_runtime, gpu) and not a.runtime_supports(runtime, npu))
+      and not a.runtime_supports(npu_runtime, x1_npu) and not a.runtime_supports(npu_runtime, gpu)
+      and a.runtime_supports(x1_runtime, x1_npu) and not a.runtime_supports(x1_runtime, npu)
+      and a.runtime_supports(qcom_runtime, x1_npu) and a.runtime_supports(qcom_runtime, npu)
+      and not a.runtime_supports(runtime, npu) and not a.runtime_supports(runtime, x1_npu))
 for devices in ([], ["render"], ["fastrpc", "render"], ["fastrpc", "kfd"], ["fastrpc", "cdi-nvidia"]):
   check(f"an NPU runtime refuses {devices}", bool(a.validate_runtime("server", dict(npu_runtime, run={"devices": devices}))))
 for vendor, devices in (("amd", ["render"]), ("intel", ["render"]), ("nvidia", ["cdi-nvidia"]), ("cpu", [])):

@@ -113,12 +113,13 @@ The 32 GB RTX Spark class recommends Qwen4 35B-A3B IQ3_XXS first for text and Vo
 
 Qwen4 35B-A3B IQ3_S at 64K leaves about 3 GiB for the desktop on a 32 GB RTX Spark N1x. To try this preset, run `omarchy models use qwen4-35b-a3b-iq3s-llamacpp-cuda-arm64`.
 
-On `aarch64-qualcomm`, the device tree compatible string `qcom,glymur` identifies the
-Snapdragon X2 Elite's Hexagon v81 NPU. The engine lists it as a unified GPU
-(`qualcomm-x2-elite`). Each compute DSP process can map 3.7 GiB of model buffers in
-its 32-bit address space, regardless of system RAM. A variant's `peak_gpu_gib`
-measures the space needed in that window. Its `peak_ram_gib` includes the buffers
-and the rest of the model's host memory.
+On `aarch64-qualcomm`, the device tree compatible string identifies the Hexagon NPU:
+`qcom,x1e80100`, `qcom,x1p64100` and `qcom,x1p42100` the v73 of the Snapdragon X1 Elite and
+X1 Plus, `qcom,glymur` the v81 of the X2 Elite. The engine lists it as a unified GPU
+(`qualcomm-x1` or `qualcomm-x2-elite`). Each compute DSP process can map 3.5 GiB of model
+buffers on the X1 and 3.7 GiB on the X2 in its 32-bit address space, regardless of system RAM.
+A variant's `peak_gpu_gib` measures the space needed in that window. Its `peak_ram_gib`
+includes the buffers and the rest of the model's host memory.
 
 A Qualcomm runtime such as HexEngine requests `devices = ["fastrpc"]`. The engine
 passes `/dev/fastrpc-cdsp` and `/dev/dma_heap/system` and mounts the machine's DSP
