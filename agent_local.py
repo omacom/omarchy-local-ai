@@ -3024,9 +3024,9 @@ def prune_image(previous):
       pass
 
 
-def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None, after=0):
+def materialize(rid, files, roles, seed_dir=None, progress=None, *, after=0, image=None):
   """Fetch a run's files and link them into their own file-set directory. after is the bytes the
-  setup writes once they're here, which must fit too before anything is downloaded.
+  setup writes once they're here, which must fit too before weights are downloaded.
   Returns the file set id the unit mounts."""
   validate_files(files, roles)
   # Destinations sharing a digest use the same blob and staging file.
@@ -3041,7 +3041,11 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None, af
   if missing and load_installing(rid) is not None:
     update_installing(rid, partials=[os.path.basename(partial_path(record)) for record in missing])
   need = sum(record["size"] for record in missing)
+  progress = progress or Progress()
   if need:
+    progress.grow(need)
+
+  def check_space():
     ensure_dir(data_dir())
     free = shutil.disk_usage(data_dir()).free
     reserve = 2 * 2**30 + after
@@ -3054,6 +3058,17 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None, af
     restart_room = free - remaining - reserve
     if restart_room < 0:
       raise LocalError(f"Need {gib(remaining):.1f} GiB for downloads plus {f'{gib(after):.1f} GiB to prepare them and ' if after else ''}2 GiB reserve, {gib(free):.1f} GiB available in {data_dir()}")
+    return credits, restart_room
+
+  if image:
+    if need:
+      check_space()
+    layers = expected_image_layers(image) if need else None
+    if layers:
+      progress.expect_image(sum(layers.values()))
+    ensure_image(image, progress, expected_layers=layers, rid=rid)
+  if need:
+    credits, restart_room = check_space()
     restart_lock = threading.Lock()
 
     def reserve_restart(size):
@@ -3066,40 +3081,21 @@ def materialize(rid, files, roles, seed_dir=None, progress=None, cancel=None, af
         return True
 
     say(f"Downloading {len(missing)} file(s), {gib(need):.1f} GiB, from Hugging Face")
-    progress = progress or Progress()
-    progress.grow(need)
     sibling_failed = threading.Event()
-    class _CombinedCancel:
-      def is_set(self):
-        return sibling_failed.is_set() or (cancel is not None and cancel.is_set())
-      def wait(self, timeout):
-        deadline = time.monotonic() + timeout
-        while not self.is_set():
-          remaining = deadline - time.monotonic()
-          if remaining <= 0:
-            return False
-          sibling_failed.wait(min(remaining, 0.25))
-        return True
-    worker_cancel = _CombinedCancel() if cancel is not None else sibling_failed
     first_error = None
-    cancelled_externally = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-      futures = [pool.submit(download, record, progress, worker_cancel,
+      futures = [pool.submit(download, record, progress, sibling_failed,
                              credit=credits.get(partial_path(record), 0), reserve_restart=reserve_restart if credits else None)
                  for record in missing]
       for future in concurrent.futures.as_completed(futures):
         try:
           future.result()
-        except _Cancelled:
-          cancelled_externally = True
         except BaseException as error:
           if first_error is None:
             first_error = error
           sibling_failed.set()
     if first_error is not None:
       raise first_error
-    if cancelled_externally or (cancel and cancel.is_set()):
-      raise _Cancelled()
   fileset = fileset_id(files)
   target = fileset_dir(rid, fileset)
   if os.path.isdir(target):
@@ -5588,49 +5584,13 @@ def _use_setup(rid, variant, args, catalog, profile, gpu, fresh, measured_load=N
     say(f"  weights: {license_name}")
   # A first setup's download shows on its own row, an update's on the model's (update_progress).
   progress = Progress(rid=rid)
-  image_plan = None
   after = 0
   if runtime.get("prepare"):
     after = max(0, prepared_shortfall(rank_dir(rid, fileset_id(files), 0, runtime=runtime), runtime["prepare"]["gib"]))
-  has_missing = any(not os.path.isfile(blob_path(record)) for record in files)
-  if has_missing:
-    image_plan = expected_image_layers(runtime["image"])
-    if image_plan:
-      progress.expect_image(sum(image_plan.values()))
-  if has_missing and image_plan:
-    if fresh:
-      # Until the manifest exists, removal knows the image from the record.
-      update_installing(rid, image=runtime["image"])
-    stop_image = threading.Event()
-    stop_weights = threading.Event()
-    def _pull_image():
-      try:
-        ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid, cancel=stop_image)
-      except BaseException:
-        stop_weights.set()
-        raise
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as image_pool:
-      image_future = image_pool.submit(_pull_image)
-      try:
-        fileset = materialize(rid, files, roles, args.seed, progress, cancel=stop_weights, after=after)
-      except _Cancelled:
-        # The image pull failed and cancelled the weights download; surface the pull's error.
-        image_future.result()
-        raise
-      except BaseException:
-        stop_image.set()
-        try:
-          image_future.result()
-        except BaseException:
-          pass
-        raise
-      image_future.result()
-  else:
-    fileset = materialize(rid, files, roles, args.seed, progress, after=after)
-    if fresh:
-      # Until the manifest exists, removal knows the image from the record.
-      update_installing(rid, image=runtime["image"])
-    ensure_image(runtime["image"], progress, expected_layers=image_plan, rid=rid)
+  if fresh:
+    # Until the manifest exists, removal knows the image from the record.
+    update_installing(rid, image=runtime["image"])
+  fileset = materialize(rid, files, roles, args.seed, progress, after=after, image=runtime["image"])
   if fresh:
     # Something else may have taken memory during the download: choose again from the setups that fit now.
     chosen = variant
