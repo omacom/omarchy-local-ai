@@ -1,0 +1,39 @@
+name = "Qwen3 Embedding 4B NVFP4 (popular)"
+runtime = "vllm-embed-nvfp4"
+vendor = "qwen"
+architecture = "dense"
+kind = "embed"
+experimental = true
+download_gib = 3
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen3-embedding-4b-nvfp4-vllm-popular-gb10.toml"
+# The most-downloaded NVFP4 quantization of Qwen/Qwen3-Embedding-4B
+# (andrebadini, compressed-tensors nvfp4-pack-quantized), one 2.7 GiB shard.
+# Its published config.json carries quantization_config keys (scale_dtype,
+# zp_dtype) that the pinned vLLM 0.11.1 rejects as extra inputs, so it does
+# not start from the release as-is. This recipe serves it through the
+# vllm-embed-nvfp4 runtime, whose prepare step strips those two redundant
+# keys into /prepared before the first start; the weights are untouched.
+# Use the qwen3-embedding-4b-nvfp4-vllm recipe (a modelopt-format checkpoint)
+# for a version that needs no config normalization.
+
+[[artifacts]]
+repo = "andrebadini/Qwen3-Embedding-4B-NVFP4"
+revision = "15f4e8578ced4a0d154188d9ab9a312e30417982"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "chat_template.jinja", "recipe.yaml"]
+dest = "target"
+model = "."
+
+# Measured on gx10-25ed through the patched config: the engine claims 0.24 of
+# the unified card (29.4 GiB).
+[[variant]]
+ctx = 8192
+peak_ram_gib = 12
+peak_gpu_gib = 29.4
+
+[server]
+# Do not take the default 90 percent of the Spark. The shard is 2.7 GiB.
+args = ["--gpu-memory-utilization", "0.24"]

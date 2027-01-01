@@ -1,0 +1,31 @@
+recipe = "qwen3-embedding-4b-nvfp4-vllm"
+measured_at = "2026-12-30"
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+load_seconds = 165
+method = "Hand-run on gx10-25ed: 4-sentence batch (79 prompt tokens) through POST /v1/embeddings, dims read from the response. Load time from the container log shard timer (one 2.8 GiB ModelOpt NVFP4 shard, cold). No matryoshka: the model 400s a dimensions param. vLLM 25.12 log: 'Detected ModelOpt NVFP4 checkpoint' (experimental format), quantization=modelopt_fp4, 'Using flashinfer-cutlass for NVFP4 GEMM'. A pristine config.json loaded with no local patch; the popular compressed-tensors 4B NVFP4 forks carry quantization_config keys vLLM 0.11.1 rejects (scale_dtype, zp_dtype), so this recipe pins the modelopt-format checkpoint."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-26-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+total_gib = 121.9
+peak_gpu_gib = 29.4
+# The engine claims 0.24 of the unified card (29.4 GiB); 20.86 GiB of it
+# is KV cache (148,448-token headroom at 8192 ctx) beside the shard.
+
+[embed]
+dimensions = 2560
+matryoshka = false
+samples = 4
+warm_request_ms = 36
+prompt_tokens = 79
+
+[[artifacts]]
+repo = "mdavidson83/Qwen3-Embedding-4B_nvfp4_hf"
+revision = "22d3c6a8ed2232fd5e7e101464cc7384709acb6c"

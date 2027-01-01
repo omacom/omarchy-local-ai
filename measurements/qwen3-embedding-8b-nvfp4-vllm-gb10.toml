@@ -1,0 +1,32 @@
+recipe = "qwen3-embedding-8b-nvfp4-vllm"
+measured_at = "2026-12-30"
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+load_seconds = 4
+method = "Hand-run on gx10-25ed: 4-sentence batch (79 prompt tokens) through POST /v1/embeddings, dims read from the response. The 6.4 GiB of shards loaded in 1 s page-cache-warm from this machine's own download; the clean 4B NVFP4 cold load of a 2.8 GiB shard took 165 s, so a cold figure is roughly two minutes. No matryoshka: the model 400s a dimensions param. vLLM 25.12 log: quantization=compressed-tensors, 'Using flashinfer-cutlass for NVFP4 GEMM'. A pristine config.json loaded with no local patch; the popular compressed-tensors 8B NVFP4 forks carry quantization_config keys vLLM 0.11.1 rejects (scale_dtype, zp_dtype), so this recipe pins a fork whose config the pinned image accepts."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-26-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+total_gib = 121.9
+peak_gpu_gib = 36.6
+# The engine claims 0.30 of the unified card (36.6 GiB); 27.04 GiB of it
+# is KV cache beside the 6.4 GiB of shards.
+
+[embed]
+dimensions = 4096
+matryoshka = false
+samples = 4
+cold_request_ms = 614
+warm_request_ms = 60
+prompt_tokens = 79
+
+[[artifacts]]
+repo = "ardge-hf/Qwen3-Embedding-8B-NVFP4"
+revision = "22d25f5a6a45eaaf23cc9fbcf4368f10dfc2ec68"

@@ -1,0 +1,31 @@
+recipe = "qwen3-embedding-8b-vllm"
+measured_at = "2026-12-30"
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+load_seconds = 1227
+method = "Hand-run on gx10-25ed: 4-sentence batch (79 prompt tokens) through POST /v1/embeddings, dims read from the response. Load time from the container log shard timer (4/4 = 20:27). No matryoshka: the model 400s a dimensions param."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-26-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+total_gib = 121.9
+peak_gpu_gib = 36.6
+# 14.1 GiB BF16 weights plus 34.17 GiB KV at --gpu-memory-utilization 0.30.
+
+[embed]
+dimensions = 4096
+matryoshka = false
+samples = 4
+cold_request_ms = 741
+warm_request_ms = 146
+prompt_tokens = 79
+
+[[artifacts]]
+repo = "Qwen/Qwen3-Embedding-8B"
+revision = "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"

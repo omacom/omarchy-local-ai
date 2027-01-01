@@ -2988,6 +2988,158 @@
         "size": 5120870504
       }
     ],
+    "Qwen/Qwen3-Embedding-4B@5cf2132abc99cad020ac570b19d031efec650f2b": [
+      {
+        "git_oid": "81de5602eacbce382009c5af7a23085871801d8f",
+        "path": "1_Pooling/config.json",
+        "sha256": "0f0ed3380602b252fced3fab6d07c76752c32ffca818ccc61afaf17ae8edd96f",
+        "size": 313
+      },
+      {
+        "git_oid": "8b4b87fc69023e7a224eb6563753aaf3223d8b98",
+        "path": "config.json",
+        "sha256": "78d2861cbbfd80eee05839200c5a3b7ed64c789f6c1cab4fbb84cc4eae33eaf5",
+        "size": 727
+      },
+      {
+        "git_oid": "76aef3ade63553ebb698fe3c2a3264040ed093f8",
+        "path": "config_sentence_transformers.json",
+        "sha256": "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961",
+        "size": 215
+      },
+      {
+        "git_oid": "d46f1983345269c582611bbedb3ca0a13f8e5f7b",
+        "path": "generation_config.json",
+        "sha256": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb",
+        "size": 117
+      },
+      {
+        "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+        "path": "merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "path": "model-00001-of-00002.safetensors",
+        "sha256": "e70bfe3c970523fb7ef4eddffed2254ce3f1e7150c3de2af4342de129dd756f8",
+        "size": 4965826464
+      },
+      {
+        "path": "model-00002-of-00002.safetensors",
+        "sha256": "ed1b87c8e9eb7e535a1a155e4fd00d9f4dba80e58a6db48a4c9f82cede7079c1",
+        "size": 3077765624
+      },
+      {
+        "git_oid": "3d736ef26714eee0abde3e05104ee1b3ec26c974",
+        "path": "model.safetensors.index.json",
+        "sha256": "9d130c7f24fa1f9a2a7e19fad42c7d6d2d6fea31b180bdf3e8aac1924c26c39a",
+        "size": 30431
+      },
+      {
+        "git_oid": "952a9b81c0bfd99800fabf352f69c7ccd46c5e43",
+        "path": "modules.json",
+        "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+        "size": 349
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+        "size": 11422947
+      },
+      {
+        "git_oid": "df3a9d96759529ca1006eb6db024bbb099a97578",
+        "path": "tokenizer_config.json",
+        "sha256": "2f58f4bbd7bbce15d683f525954ef3a92cd82f5e06415a9c513859bf8ab72436",
+        "size": 7256
+      },
+      {
+        "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569",
+        "path": "vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
+      }
+    ],
+    "Qwen/Qwen3-Embedding-8B@1d8ad4ca9b3dd8059ad90a75d4983776a23d44af": [
+      {
+        "git_oid": "c5dd8df913b71a207df20c856ba12cbf48e53013",
+        "path": "1_Pooling/config.json",
+        "sha256": "2e1da26b3fd65cf7e370d2fabf28a8c59efa7edb525d1b8b50be8e5ca1048ea6",
+        "size": 313
+      },
+      {
+        "git_oid": "39c68b7e1512f93926bf7439cee0e88d3437f0ce",
+        "path": "config.json",
+        "sha256": "dcccf7c7890c8debc4af8dace8d6acd8dd50bd56d50d4d8b60529381ba3de3d7",
+        "size": 729
+      },
+      {
+        "git_oid": "76aef3ade63553ebb698fe3c2a3264040ed093f8",
+        "path": "config_sentence_transformers.json",
+        "sha256": "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961",
+        "size": 215
+      },
+      {
+        "git_oid": "d46f1983345269c582611bbedb3ca0a13f8e5f7b",
+        "path": "generation_config.json",
+        "sha256": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb",
+        "size": 117
+      },
+      {
+        "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+        "path": "merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "path": "model-00001-of-00004.safetensors",
+        "sha256": "99b343597fe840706146144699a8b9188dd3387e43eb61faf0231b70b249d451",
+        "size": 4900037024
+      },
+      {
+        "path": "model-00002-of-00004.safetensors",
+        "sha256": "dff635b0f6dbbaad2a2d633ef037ec0a39bc165cc1806c712fbd6fcbcb4526c0",
+        "size": 4915959512
+      },
+      {
+        "path": "model-00003-of-00004.safetensors",
+        "sha256": "30b1d4c53d84eb018f642cad7b373f0aabf79699872d8702c1f38577c0a59a2f",
+        "size": 4983067656
+      },
+      {
+        "path": "model-00004-of-00004.safetensors",
+        "sha256": "36cbc9c60375693629f25743c1e77ebb1724af58e671b2376463193c7fd21ef6",
+        "size": 335570376
+      },
+      {
+        "git_oid": "ccf940ee00f0f478e333660f274e770fbbfa5bab",
+        "path": "model.safetensors.index.json",
+        "sha256": "ceaf1429bfa18eecc75d079737e8d1fe8dc0627f5ec7e6a985514626d1ac6a77",
+        "size": 30432
+      },
+      {
+        "git_oid": "952a9b81c0bfd99800fabf352f69c7ccd46c5e43",
+        "path": "modules.json",
+        "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+        "size": 349
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+        "size": 11422947
+      },
+      {
+        "git_oid": "df3a9d96759529ca1006eb6db024bbb099a97578",
+        "path": "tokenizer_config.json",
+        "sha256": "2f58f4bbd7bbce15d683f525954ef3a92cd82f5e06415a9c513859bf8ab72436",
+        "size": 7256
+      },
+      {
+        "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569",
+        "path": "vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
+      }
+    ],
     "SayedShaun/supertonic-3-sherpa-onnx-int8@98064b9a8e6bb84217aa2e3c456691114cf8baf3": [
       {
         "git_oid": "1e2cbe6cef94c8cdf3ed1fcebc0f5317ca7ad5a1",
@@ -3349,6 +3501,196 @@
         "path": "onnx/de_DE-thorsten_cc0-medium.onnx.json",
         "sha256": "d5909431612ff35daa899ed89c26fffa0de037a64559a9e4aecd80c7fddb9c41",
         "size": 5033
+      }
+    ],
+    "alexliap/Qwen3-Embedding-8B-NVFP4@3fe75d301f8b336668ab3d7fc8af39b4500e3f81": [
+      {
+        "git_oid": "482ced4679301bf287ebb310bdd1790eb4514232",
+        "path": "added_tokens.json",
+        "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+        "size": 605
+      },
+      {
+        "git_oid": "28028c056af412405debd878cdda0171e35fa5d1",
+        "path": "chat_template.jinja",
+        "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+        "size": 2427
+      },
+      {
+        "git_oid": "d36a2c6af759d44c2b9421ed094ad678193d8550",
+        "path": "config.json",
+        "sha256": "1f127e3035ba66745fc48d0fdce7d64a5c7f698e5fb2716c867a8c82be653880",
+        "size": 2879
+      },
+      {
+        "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+        "path": "merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "path": "model-00001-of-00002.safetensors",
+        "sha256": "3a6bc2be218a48b758093216236a28fa469223e303fd0107fa850fe30537534e",
+        "size": 4984980776
+      },
+      {
+        "path": "model-00002-of-00002.safetensors",
+        "sha256": "29aadb1ec4627a4bfca3b9416f388b29517004129e99ae7cc310f5333ce01200",
+        "size": 165196752
+      },
+      {
+        "git_oid": "635abcca7a4ea63e3768b4017ba870728e4bc9bf",
+        "path": "model.safetensors.index.json",
+        "sha256": "ea0abce30bc574621b19bfe83e4cb2fbb91f933334730d0c4b22610c0c5038e9",
+        "size": 96857
+      },
+      {
+        "git_oid": "8607ebfe4da6dc10640bf7bee00f8a27952cc15b",
+        "path": "recipe.yaml",
+        "sha256": "9ec725d50e72fb949181105e2a19ee6666465fab4f87285673f88f9668f1f93e",
+        "size": 123
+      },
+      {
+        "git_oid": "ac23c0aaa2434523c494330aeb79c58395378103",
+        "path": "special_tokens_map.json",
+        "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+        "size": 613
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+        "size": 11422947
+      },
+      {
+        "git_oid": "eaed590d62aaf0ba31e284b66ddcb18222f066c2",
+        "path": "tokenizer_config.json",
+        "sha256": "0a04a9d7d4a62b28482bdfe726c122756de85714fb64166ace92ae75b8f57614",
+        "size": 4686
+      },
+      {
+        "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569",
+        "path": "vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
+      }
+    ],
+    "andrebadini/Qwen3-Embedding-4B-NVFP4@15f4e8578ced4a0d154188d9ab9a312e30417982": [
+      {
+        "git_oid": "28028c056af412405debd878cdda0171e35fa5d1",
+        "path": "chat_template.jinja",
+        "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+        "size": 2427
+      },
+      {
+        "git_oid": "856ad3e29e4692973a4703770c6b320fb034e15e",
+        "path": "config.json",
+        "sha256": "fa015e8e689e017b23b171790b97c6bb63b7eb0d782bddd18447d4cccb535008",
+        "size": 2965
+      },
+      {
+        "git_oid": "35a005a384ecfc911533a690b6c1a628ddcca7eb",
+        "path": "generation_config.json",
+        "sha256": "3eb0fad859b897d5686dec855df17a3f99e4be8ab44917f1993f552390711db0",
+        "size": 117
+      },
+      {
+        "path": "model.safetensors",
+        "sha256": "3bac10734d6c63d0864d9d90df7d04414305d027558bd62baa201c5d8289d764",
+        "size": 2820790552
+      },
+      {
+        "git_oid": "6a93bccc0eddf0b815e941584d2ef1ed97774f68",
+        "path": "recipe.yaml",
+        "sha256": "dc496dc4a5a87e4a31701ff2533014665acd8006e5db3ea2664a90d6640f7ba6",
+        "size": 170
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "303358b4afefdc9f716e4b1739189fe259d9da6c68df83e962af7fc40c32bb66",
+        "size": 11423042
+      },
+      {
+        "git_oid": "23d7c669bdce06a36454f630019dbf2438e8b2b9",
+        "path": "tokenizer_config.json",
+        "sha256": "3dbc087db36f09c0c359618cbfcebb4b3aed6d8438951c037789b5a0fdc099af",
+        "size": 378
+      }
+    ],
+    "ardge-hf/Qwen3-Embedding-8B-NVFP4@22d25f5a6a45eaaf23cc9fbcf4368f10dfc2ec68": [
+      {
+        "git_oid": "482ced4679301bf287ebb310bdd1790eb4514232",
+        "path": "added_tokens.json",
+        "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+        "size": 605
+      },
+      {
+        "git_oid": "28028c056af412405debd878cdda0171e35fa5d1",
+        "path": "chat_template.jinja",
+        "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+        "size": 2427
+      },
+      {
+        "git_oid": "7714cddd2e80ef261ade715ab169c7eaad69b793",
+        "path": "config.json",
+        "sha256": "f889403f39ab232e5e66235f77ff64009a79a148efabf6de46dc8f7f043f759d",
+        "size": 2754
+      },
+      {
+        "git_oid": "8a8c468ecaf244545b7c8bf03b774b896412a38f",
+        "path": "generation_config.json",
+        "sha256": "572b47acfde467f61dc18438b2faf85d1db1ad116c63d93afc23a30634ace770",
+        "size": 117
+      },
+      {
+        "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+        "path": "merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "path": "model-00001-of-00002.safetensors",
+        "sha256": "876e2e28e8904111c50b9a1a216596bdbc7037df984281a0307381f144530c41",
+        "size": 4984987440
+      },
+      {
+        "path": "model-00002-of-00002.safetensors",
+        "sha256": "12b967754076c3c8db2c98c599fdf5e65a3c34d744bb06dff32f520a95c462b3",
+        "size": 1407636920
+      },
+      {
+        "git_oid": "e5504266c59420f6b6a3faf0dda3965edad0e29a",
+        "path": "model.safetensors.index.json",
+        "sha256": "4c71353e50ad568fd0cb1906e5d890a3916199e7c0c1629d103f93f067b24340",
+        "size": 103839
+      },
+      {
+        "git_oid": "c3664c0b917c490eff61f88179c87a625eda36db",
+        "path": "recipe.yaml",
+        "sha256": "bfb14c100bba79ee235052468dd6639a38dae6559c6063cd433515abbaef8a3c",
+        "size": 130
+      },
+      {
+        "git_oid": "ac23c0aaa2434523c494330aeb79c58395378103",
+        "path": "special_tokens_map.json",
+        "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+        "size": 613
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+        "size": 11422947
+      },
+      {
+        "git_oid": "eaed590d62aaf0ba31e284b66ddcb18222f066c2",
+        "path": "tokenizer_config.json",
+        "sha256": "0a04a9d7d4a62b28482bdfe726c122756de85714fb64166ace92ae75b8f57614",
+        "size": 4686
+      },
+      {
+        "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569",
+        "path": "vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
       }
     ],
     "bengaliAI/tugstugi_bengaliai-regional-asr_whisper-medium@76cce9a874e8752d561a7aff28f01383df270db4": [
@@ -3817,6 +4159,72 @@
         "path": "vocabulary.json",
         "sha256": "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47",
         "size": 1068103
+      }
+    ],
+    "mdavidson83/Qwen3-Embedding-4B_nvfp4_hf@22d3c6a8ed2232fd5e7e101464cc7384709acb6c": [
+      {
+        "git_oid": "482ced4679301bf287ebb310bdd1790eb4514232",
+        "path": "added_tokens.json",
+        "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+        "size": 605
+      },
+      {
+        "git_oid": "28028c056af412405debd878cdda0171e35fa5d1",
+        "path": "chat_template.jinja",
+        "sha256": "44d5f08f3f72b837eaad09f13a54c1f9f4eb58d75240334548b7fd52a5437fa5",
+        "size": 2427
+      },
+      {
+        "git_oid": "e3b9fa4a92bae2a9cdc21bcb8bd8c5c2fa32b39c",
+        "path": "config.json",
+        "sha256": "734600d158c366b6d3244539317fa0b3a00498207a9caea838c60f6947d8c3e0",
+        "size": 2677
+      },
+      {
+        "git_oid": "7bc5028daa1c58c94515463e4395887303cb29ca",
+        "path": "generation_config.json",
+        "sha256": "a858bb8e93b6ebdfaf3912ec5af4f4daca183812aeeb7147e26e0a9555ce6d48",
+        "size": 117
+      },
+      {
+        "git_oid": "a8e61c3980473f7819a7569530854a6a965a7a3d",
+        "path": "hf_quant_config.json",
+        "sha256": "a7338e63f043d3173377a8aae3796db939243d2727e15a324fe2bd9371b2cae6",
+        "size": 268
+      },
+      {
+        "git_oid": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7",
+        "path": "merges.txt",
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "size": 1671853
+      },
+      {
+        "path": "model.safetensors",
+        "sha256": "7aa9b5178e6635105b94d1925dea63e1ff0baf92378495e20e85ffece3fc3e08",
+        "size": 2820792512
+      },
+      {
+        "git_oid": "9d0327fbaf1691eebf8ed3120327fc40f5774a55",
+        "path": "special_tokens_map.json",
+        "sha256": "a4c29a7f63146cb43eef20b92caab0e2a5000d13d4dc9cd29888bbfad8059466",
+        "size": 388
+      },
+      {
+        "path": "tokenizer.json",
+        "sha256": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+        "size": 11422947
+      },
+      {
+        "git_oid": "30ed219c7539f992cfbc59160e14a6ff06534aa9",
+        "path": "tokenizer_config.json",
+        "sha256": "60f6e7bc948cedd377a20f01d022ef664d026fbc93d72e0a9bdac233f8632181",
+        "size": 4689
+      },
+      {
+        "git_oid": "4783fe10ac3adce15ac8f358ef5462739852c569",
+        "path": "vocab.json",
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        "size": 2776833
       }
     ],
     "mervinpraison/whisper-small-tamil-fleurs@d820a4b3d87062ec29447a6db2ee323c63b653c2": [

@@ -1,0 +1,32 @@
+name = "Qwen3 Embedding 8B"
+runtime = "vllm-embed"
+vendor = "qwen"
+architecture = "dense"
+kind = "embed"
+experimental = true
+download_gib = 15
+
+[[hardware]]
+gpu = "nvidia-gb10"
+measured = "measurements/qwen3-embedding-8b-vllm-gb10.toml"
+# Official weights for the unused Narthex tag qwen3-embedding:8b. 4096 dimensions.
+# The live Elephant-AI store is 2560 and must not be pointed here unchanged.
+
+[[artifacts]]
+repo = "Qwen/Qwen3-Embedding-8B"
+revision = "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"
+license = "apache-2.0"
+files = ["*.safetensors", "*.json", "merges.txt", "vocab.json"]
+dest = "target"
+model = "."
+
+# Measured on gx10-25ed: the engine claims 0.30 of the unified card
+# (36.6 GiB); weights are 14.1 GiB, KV cache 34.17 GiB.
+[[variant]]
+ctx = 8192
+peak_ram_gib = 16
+peak_gpu_gib = 36.6
+
+[server]
+# Do not take the default 90 percent of the Spark. The weights are 14.1 GiB.
+args = ["--gpu-memory-utilization", "0.30"]

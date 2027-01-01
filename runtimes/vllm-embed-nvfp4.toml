@@ -1,0 +1,48 @@
+# NVIDIA's published vLLM image, arm64 digest of tag 25.12-py3, used only as an
+# embedding server. One process, one task: --runner pooling. It does not chat.
+# This variant exists for the popular NVFP4 checkpoints of Qwen's embedding
+# models (compressed-tensors, nvfp4-pack-quantized): they carry two keys in
+# their quantization_config that this image's vLLM 0.11.1 rejects as extra
+# inputs, scale_dtype and zp_dtype. The prepare step below makes a /prepared
+# copy of the file set with those keys stripped from every config_groups entry
+# and the serve reads that copy. The keys are redundant under NVFP4 (the scale
+# dtype is fixed to FP8 E4M3, and a symmetric quantization has no zero point),
+# so stripping them changes nothing the runtime reads. Weights become hard
+# links where the filesystem allows it, copies otherwise; a checkpoint whose
+# config already lacks the keys passes through byte-identical.
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+tier = "third-party"
+review = "reviews/vllm-embed-4ed781e3fe83.toml"
+api = "embed"
+port = 8000
+command = ["vllm", "serve", "--host", "0.0.0.0", "--port", "8000", "--runner", "pooling"]
+health = { probe = ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"] }
+run = { devices = ["cdi-nvidia"], memlock = "unlimited", shm_size_gib = 1 }
+gpus = ["nvidia-gb10"]
+arch = "aarch64"
+reserved = ["--host", "--port", "--api-key", "--runner"]
+
+# The prepare command is base64-encoded for one reason: a prepare.command part
+# must be a single string without control characters, and the normalizer needs
+# more than one statement. Decoded it does this:
+#   import json, os, shutil
+#   def fix(v): # strip scale_dtype / zp_dtype from every config_groups entry
+#   def link(s, d): os.link with a copyfile fallback
+#   shutil.copytree("/models", "/prepared/target", dirs_exist_ok=True, copy_function=link)
+#   for name in os.listdir("/prepared/target"):
+#     if name ends in .json: json.load, fix(quantization_config), fix(quantization),
+#                            rewrite
+[prepare]
+model = "/prepared/target"
+gib = 8
+command = [
+  "python3",
+  "-c",
+  "import base64; exec(base64.b64decode('aW1wb3J0IGpzb24sIG9zLCBzaHV0aWwKCmRlZiBmaXgodik6CiAgaWYgbm90IGlzaW5zdGFuY2UodiwgZGljdCk6CiAgICByZXR1cm4KICBnID0gdi5nZXQoImNvbmZpZ19ncm91cHMiKQogIGlmIG5vdCBpc2luc3RhbmNlKGcsIGRpY3QpOgogICAgcmV0dXJuCiAgZm9yIHBhcnQgaW4gZy52YWx1ZXMoKToKICAgIGlmIGlzaW5zdGFuY2UocGFydCwgZGljdCk6CiAgICAgIGZvciBzZWN0aW9uIGluICgid2VpZ2h0cyIsICJpbnB1dF9hY3RpdmF0aW9ucyIpOgogICAgICAgIGlmIGlzaW5zdGFuY2UocGFydC5nZXQoc2VjdGlvbiksIGRpY3QpOgogICAgICAgICAgcGFydFtzZWN0aW9uXS5wb3AoInNjYWxlX2R0eXBlIiwgTm9uZSkKICAgICAgICAgIHBhcnRbc2VjdGlvbl0ucG9wKCJ6cF9kdHlwZSIsIE5vbmUpCgpkZWYgbGluayhzcmMsIGRzdCk6CiAgdHJ5OgogICAgb3MubGluayhzcmMsIGRzdCkKICBleGNlcHQgT1NFcnJvcjoKICAgIHNodXRpbC5jb3B5ZmlsZShzcmMsIGRzdCkKCiMgVGhlIHdlaWdodHMgYXJlIGhhcmQgbGlua3Mgd2hlcmUgdGhlIGZpbGVzeXN0ZW0gYWxsb3dzIGl0IChzYW1lIGJsb2Nrcywgbm8KIyBkb3VibGUgZGlzaykgYW5kIGNvcGllcyBvdGhlcndpc2UuIE9ubHkgdGhlIEpTT04gY29uZmlnIGZpbGVzIGFyZSByZXdyaXR0ZW4sCiMgd2l0aCB0aGUgcXVhbnQga2V5cyB0aGUgaW1hZ2UncyB2TExNIHJlamVjdHMgcmVtb3ZlZC4Kc2h1dGlsLmNvcHl0cmVlKCIvbW9kZWxzIiwgIi9wcmVwYXJlZC90YXJnZXQiLCBkaXJzX2V4aXN0X29rPVRydWUsIGNvcHlfZnVuY3Rpb249bGluaykKZm9yIG5hbWUgaW4gb3MubGlzdGRpcigiL3ByZXBhcmVkL3RhcmdldCIpOgogIHBhdGggPSBvcy5wYXRoLmpvaW4oIi9wcmVwYXJlZC90YXJnZXQiLCBuYW1lKQogIGlmIG5vdCBwYXRoLmVuZHN3aXRoKCIuanNvbiIpOgogICAgY29udGludWUKICB0cnk6CiAgICBkYXRhID0ganNvbi5sb2FkKG9wZW4ocGF0aCkpCiAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgIGNvbnRpbnVlCiAgaWYgaXNpbnN0YW5jZShkYXRhLCBkaWN0KToKICAgIGZpeChkYXRhLmdldCgicXVhbnRpemF0aW9uX2NvbmZpZyIpKQogICAgZml4KGRhdGEuZ2V0KCJxdWFudGl6YXRpb24iKSkKICAgIHdpdGggb3BlbihwYXRoLCAidyIpIGFzIGhhbmRsZToKICAgICAganNvbi5kdW1wKGRhdGEsIGhhbmRsZSwgaW5kZW50PTIpCiAgICAgIGhhbmRsZS53cml0ZSgiXG4iKQ==').text())"
+]
+
+[inputs]
+model = { positional = true }
+ctx = { arg = "--max-model-len" }
+alias = { arg = "--served-model-name" }
+key = { env = "VLLM_API_KEY" }

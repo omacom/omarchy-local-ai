@@ -1,0 +1,32 @@
+recipe = "qwen3-embedding-8b-nvfp4-vllm-popular"
+measured_at = "2026-12-30"
+image = "nvcr.io/nvidia/vllm@sha256:4ed781e3fe83d1d5c12fdd292b319f32dd9d690104ec4ccd1173338217915645"
+load_seconds = 87
+method = "Hand-run on gx10-25ed: 4-sentence batch (79 prompt tokens) through POST /v1/embeddings, dims read from the response. Shards loaded in 14 s page-cache-warm from this machine's own download; the 4B NVFP4's cold load of the same-size class took 165-181 s, so a cold figure is roughly two minutes. No matryoshka: the model 400s a dimensions param. Benched through the prepare-normalized config (the published config.json's scale_dtype/zp_dtype keys stripped; weights byte-identical, 'Using flashinfer-cutlass for NVFP4 GEMM')."
+
+[machine]
+platform = "aarch64-gb10"
+gpu = "nvidia-gb10"
+ram_class = 128
+system = "NVIDIA NVIDIA_DGX_Spark"
+kernel = "7.3.8-26-omarchy"
+cpu = "Cortex-X925 + Cortex-A725"
+gpu_driver = "620.85.02"
+
+[memory]
+total_gib = 121.9
+peak_gpu_gib = 36.6
+# The engine claims 0.30 of the unified card (36.6 GiB); 25.40 GiB of it
+# is KV cache (184,928 tokens at 8192 ctx) beside the 4.9 GiB of shards.
+
+[embed]
+dimensions = 4096
+matryoshka = false
+samples = 4
+cold_request_ms = 608
+warm_request_ms = 62
+prompt_tokens = 79
+
+[[artifacts]]
+repo = "alexliap/Qwen3-Embedding-8B-NVFP4"
+revision = "3fe75d301f8b336668ab3d7fc8af39b4500e3f81"
