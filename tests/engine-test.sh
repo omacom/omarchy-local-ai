@@ -4383,6 +4383,11 @@ check("resolve_best picks cpu voice model on a machine with no supported GPU",
       cpu_best_rid == "parakeet-kokoro-voice" and cpu_best_gpu["family"] == "cpu", repr((cpu_best_rid, cpu_best_gpu)))
 raises("resolve_best still requires a GPU for text on a CPU-only machine",
        lambda: a.resolve_best(voice_cat, cpu_only_profile, field="recipes"), "No supported GPU")
+for best, command in ((None, "list"), ("model", "use best text")):
+  with (patch.object(a, "load_catalog", return_value=voice_cat), patch.object(a, "machine_profile", return_value=cpu_only_profile),
+        patch.object(a, "status_record", return_value={"models": {}, "best": best}), patch.object(a, "say") as said):
+    a.cmd_status([])
+    check("empty status suggests a text setup only with a recommendation", said.call_args.args[0].endswith(f"omarchy models {command}"))
 gpu_best_rid, _, _, gpu_best_gpu = a.resolve_best(voice_cat, profile, field="voice")
 check("resolve_best falls back to cpu voice model when a GPU class lists no voice recipe",
       gpu_best_rid == "parakeet-kokoro-voice" and gpu_best_gpu["family"] == "cpu", repr((gpu_best_rid, gpu_best_gpu)))

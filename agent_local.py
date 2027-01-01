@@ -6379,7 +6379,8 @@ def cmd_status(argv):
     print(json.dumps(record, indent=2))
     return 0
   if not record["models"]:
-    say("No local model has been set up. Run: omarchy models use best text")
+    command = "use best text" if record["best"] else "list"
+    say(f"No local model has been set up. Run: omarchy models {command}")
     return 0
   for rid, model in record["models"].items():
     if (model.get("install") or {}).get("phase") == "failed":
