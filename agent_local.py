@@ -2773,7 +2773,8 @@ def _promote_part(part, record):
 def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
   if cancel and cancel.is_set():
     raise _Cancelled()
-  urls = weight_urls(record)
+  urls = list(weight_urls(record))
+  origin_idx = len(urls) - 1
   part = partial_path(record)
   ensure_dir(os.path.dirname(part))
   counted = 0
@@ -2809,8 +2810,10 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
       counted = part_size
 
   last_error = None
+  # On a tight disk, a mirror that can't resume is put off until the origin has had its chance to:
+  # it joins the end of the list, where it may start over if the space allows.
   for url_idx, url in enumerate(urls):
-    is_last = url_idx + 1 == len(urls)
+    is_last = url_idx >= origin_idx
     max_attempts = 5 if is_last else 3
     source_ok = False
     for attempt in range(max_attempts):
@@ -2826,6 +2829,7 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
           if offset:
             valid_range = response.status == 206 and _valid_content_range(response.headers.get("Content-Range"), offset, record["size"])
             if reserve_restart and not is_last and not valid_range:
+              urls.append(url)
               break
             if response.status == 206:
               if not valid_range:
@@ -2872,6 +2876,7 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
         error.close()
         if code == 416 and os.path.exists(part):
           if reserve_restart and not is_last:
+            urls.append(url)
             break
           reset_part()
           continue
@@ -2900,12 +2905,12 @@ def download(record, progress, cancel=None, *, credit=0, reserve_restart=None):
         return
       reset_part()
       last_error = LocalError(f"{record['repo']}/{record['path']} doesn't match its published hash; discarded")
-    if not is_last:
-      if not reserve_restart:
-        reset_part()
+    if not is_last and not reserve_restart:
+      reset_part()
+    if url_idx + 1 < len(urls):
       host = urllib.parse.urlparse(url).hostname or url
       next_host = urllib.parse.urlparse(urls[url_idx + 1]).hostname or urls[url_idx + 1]
-      say(f"  mirror {host} failed for {record['path']}, retrying via {next_host}")
+      say(f"  {host} failed for {record['path']}, retrying via {next_host}")
 
   if isinstance(last_error, LocalError):
     raise last_error
