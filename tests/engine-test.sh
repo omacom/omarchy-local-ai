@@ -2588,6 +2588,9 @@ with patch.object(a, "load_catalog", return_value=cat), patch.object(a, "machine
   check("memory-busy first setup succeeds without activation", a.cmd_use([rid]) == 0 and a.load_model(rid)["unchecked"])
 for response, succeeds in (([(200, b"")], False),
                            ([(401, b""), (200, b'{"data":[{"id":"other"}]}')], False),
+                           ([(401, b""), (200, b'[]')], False),
+                           ([(401, b""), (200, b'{"data":null}')], False),
+                           ([(401, b""), (200, b'{"data":[null]}')], False),
                            ([(401, b""), (200, json.dumps({"data": [{"id": rid}]}).encode())], True)):
   with patch.object(a, "unit_active", return_value=False), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), patch.object(a, "check_headroom", return_value=(100.0, 90.0)), patch.object(a, "free_memory", return_value=(52.0, 64.0)), patch.object(a, "ensure_image"), patch.object(a, "ensure_key", return_value="test-key"), patch.object(a, "http_status", side_effect=response) as http, patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")) as systemctl:
     if succeeds:
@@ -4362,6 +4365,9 @@ check("best.toml accepts a cpu class recommending a voice recipe",
 voice_found = b'{"models": {"stt": ["stt/encoder.int8.onnx"], "tts": ["tts/model.onnx"], "vad": ["onnx/model.onnx"], "turn": ["turn/smart-turn-v3.2-cpu.onnx"]}}'
 with patch.object(a, "http_status", side_effect=[(401, b""), (200, voice_found)]):
   a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt)
+for interruption in (a.http.client.BadStatusLine("HTTP/1.1 20"), a.http.client.IncompleteRead(b"part", 4)):
+  with patch.object(a.urllib.request, "urlopen", side_effect=interruption):
+    raises("an interrupted voice reply raises LocalError for rollback", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "answered nothing")
 with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": {"stt": ["stt/encoder.int8.onnx"], "tts": ["tts/model.onnx"], "vad": ["onnx/model.onnx"]}}')]):
   raises("a voice-server missing turn is refused", lambda: a.post_start_checks("parakeet-kokoro-voice", "test-key", voice_rt), "found no turn model for voice")
 with patch.object(a, "http_status", side_effect=[(401, b""), (200, b'{"models": null}')]):

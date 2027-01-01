@@ -3839,7 +3839,7 @@ def http_status(url, key=None, timeout=10, data=None):
       return response.status, response.read(HTTP_MAX_BYTES)
   except urllib.error.HTTPError as error:
     return error.code, b""
-  except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+  except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
     return 0, str(error).encode()
 
 
@@ -3904,7 +3904,7 @@ def post_start_checks(rid, key, runtime=None):
     return
   try:
     ids = [entry.get("id") for entry in json.loads(body).get("data", [])]
-  except ValueError:
+  except (ValueError, AttributeError, TypeError):
     ids = []
   if rid not in ids:
     raise LocalError(f"Port {port_for(rid)} is serving {', '.join(map(str, ids)) or 'an unknown model'}, not {rid}")
