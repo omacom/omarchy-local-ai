@@ -1,0 +1,42 @@
+recipe = "flux2-klein-4b-sdcpp-cuda-x86"
+measured_at = "2026-12-07"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp-cuda-x86@sha256:58bc4a16ece15372689a97b8d0be9b48e43f4c0a2f120b364bcfbc90572cb6ee"
+load_seconds = 4.0
+fileset = "004c5cd45fc1b6f0"
+method = "tools/bench: 1 warmup, then 3 1024x1024 images through /v1/images/generations at the recipe's default steps, the median kept"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx-a4000"
+ram_class = 128
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-11-omarchy"
+cpu = "AMD Ryzen 9 7950X3D 16-Core Processor"
+gpu_driver = "620.73.04"
+
+[memory]
+observed_at_load_gib = 0.2
+min_available_during_bench_gib = 113.0
+total_gib = 124.9
+peak_gpu_gib = 10.6
+
+[generation]
+width = 1024
+height = 1024
+steps = 4
+images = 3
+first_image_s = 7.85
+seconds_per_image = 5.27
+
+[[artifacts]]
+repo = "leejet/FLUX.2-klein-4B-GGUF"
+revision = "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd"
+
+[[artifacts]]
+repo = "unsloth/Qwen3-4B-GGUF"
+revision = "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
+
+[[artifacts]]
+repo = "Comfy-Org/flux2-klein-4B"
+revision = "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
