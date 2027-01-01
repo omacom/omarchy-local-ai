@@ -1,0 +1,51 @@
+recipe = "qwen4-35b-a3b-iq2xs-llamacpp-cuda-offload"
+measured_at = "2026-12-14"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda-x86@sha256:ce7af30306e78613a5c90aa409737e7bc3c94b0b0442af05b2954236ae8a47c7"
+ctx = 65536
+load_seconds = 6.0
+fileset = "c269393d85820633"
+method = "tools/bench: 2 warmups (a 128-token reply, a ~4K-token prompt from the corpus tail), then a short prompt, a ~32K-token prompt from bench/context.txt and a code-copying edit of bench/edit.py.txt, temperature 0, enable_thinking false, 512 tokens out, streamed"
+
+[machine]
+platform = "x86"
+gpu = "nvidia-rtx4080-super"
+ram_class = 32
+vram_class = 16
+system = "ASUS System Product Name"
+kernel = "7.3.6-17-omarchy"
+cpu = "AMD Ryzen 7 7800X3D 8-Core Processor"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 1.8
+min_available_during_bench_gib = 19.3
+total_gib = 30.5
+peak_gpu_gib = 12.4
+
+[short]
+prompt_tokens = 52
+completion_tokens = 246
+ttft_s = 0.16
+prefill_tok_s = 324.7
+decode_tok_s = 143.0
+total_s = 1.87
+
+[long]
+prompt_tokens = 31716
+completion_tokens = 512
+ttft_s = 12.15
+prefill_tok_s = 2609.9
+decode_tok_s = 127.6
+total_s = 16.16
+
+[edit]
+prompt_tokens = 2317
+completion_tokens = 512
+ttft_s = 1.15
+prefill_tok_s = 2008.6
+decode_tok_s = 602.0
+total_s = 2.0
+
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
