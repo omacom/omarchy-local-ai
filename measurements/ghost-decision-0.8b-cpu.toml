@@ -1,0 +1,39 @@
+recipe = "ghost-decision-0.8b"
+measured_at = "2026-12-26"
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+ctx = 8192
+load_seconds = 0.9
+fileset = "b21ba6f4362ee8ce"
+method = "the engine's container for this recipe (arm64 image, no GPU device, the server's default 10 threads) on ghost-decision-0.8b-Q8_0.gguf (811845120 bytes, SHA-256 33a2fb4ff2a17481240b97522c7e00dfc5f199da46827b277ef1ecf77f5d1fe3), with another model loaded on the machine. The 250 held-out cases of github.com/ferdousbhai/ghost-models (decision/ at 35e347b), one request at a time through /v1/systemone, median wall time per request. peak_ram_gib is the server's peak resident memory, 0.76 GiB of it the mapped weights file; peak_cgroup_gib leaves that file out."
+
+[machine]
+platform = "aarch64-apple"
+gpu = "cpu"
+ram_class = 64
+system = "Apple Inc. MacBook Pro (16-inch, M1 Max)"
+kernel = "7.3.0-11-1-ARCH"
+cpu = "Apple M1 Max"
+
+[memory]
+observed_at_load_gib = 1.02
+peak_cgroup_gib = 1.08
+peak_ram_gib = 1.83
+min_available_during_bench_gib = 17.9
+total_gib = 62.6
+peak_gpu_gib = 0.0
+
+# Triage asks 6 questions a request (legacy_triage in an older wording), relevance 2, routing 1 or 2,
+# general 1 and tool_veto 1.
+[decision]
+cases = 250
+correct = 245
+triage_p50_ms = 3227.2
+legacy_triage_p50_ms = 2335.3
+relevance_p50_ms = 850.0
+routing_p50_ms = 1210.4
+general_p50_ms = 281.2
+tool_veto_p50_ms = 623.2
+
+[[artifacts]]
+repo = "ferdous/ghost-decision-0.8b-GGUF"
+revision = "538d9c86bae4a89ed9b413226da9ce9cedd714b6"

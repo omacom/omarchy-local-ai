@@ -1,0 +1,26 @@
+# llama.cpp's llama-server (v1.1.1, official upstream release with /v1/systemone for decision
+# models, no patches), on CPU alone with no GPU devices. Reuses the images Omacom builds for GPUs:
+# images/llamacpp on x86_64 and images/llamacpp-cuda on aarch64. Both load their backends at
+# start, so without a GPU device the server runs on its CPU backend.
+# The key comes from a mounted secret file. /health remains public.
+tier = "third-party"
+port = 8080
+command = ["llama-server", "--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "0"]
+# Healthy once the model has loaded: /health answers 503 until then.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+gpus = ["cpu"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[arch.x86_64]
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp@sha256:a863f5bd4849cf86ed6d0488970d82ff61e4b40d19c20f5abd2c3cca2db28045"
+review = "reviews/llamacpp-a863f5bd4849.toml"
+
+[arch.aarch64]
+image = "ghcr.io/omacom/omarchy-local-ai/llamacpp-cuda@sha256:4698db9b2c3e4bee442af7a4b47eaad9d680307edc2438e3ce2e0454645f1088"
+review = "reviews/llamacpp-cuda-4698db9b2c3e.toml"
+
+[inputs]
+model = { arg = "--model" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { file_arg = "--api-key-file" }

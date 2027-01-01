@@ -269,6 +269,14 @@ class TestMirrorRegistry(unittest.TestCase):
         a.cmd_mirror_check([str(cat_dir), "--host", host])
       state["ignore_range"] = False
 
+      # Every architecture's image must be mirrored, not only this machine's
+      per_arch = cat_dir / "runtimes" / "llamacpp-cpu.toml"
+      per_arch.write_text("".join(f'[arch.{arch}]\nimage = "ghcr.io/{repo}@{digest}"\n'
+                                  for arch, digest in (("x86_64", man_d), ("aarch64", "sha256:" + "0" * 64))))
+      with self.assertRaises(a.LocalError):
+        a.cmd_mirror_check([str(cat_dir), "--host", host])
+      per_arch.unlink()
+
       # Break blob -> mirror-check must fail
       objects.pop(f"v2/{repo}/blobs/{blob_d}")
       with self.assertRaises(a.LocalError):

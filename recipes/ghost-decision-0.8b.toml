@@ -1,0 +1,27 @@
+# Ghost Decision 0.8B: answers typed questions about a piece of text (yes or no, a score, a choice)
+# with calibrated probabilities over /v1/systemone, for triage and routing. An Apache-2.0 fine-tune
+# of labqoat/qev-0.8b at Q8_0. It runs on CPU, leaving GPU memory to the models beside it.
+name = "Ghost Decision 0.8B"
+vendor = "omarchy"
+kind = "decision"
+runtime = "llamacpp-cpu"
+architecture = "dense"
+# What a setup downloads: the one file pinned below, not the runtime image.
+download_gib = 0.76
+
+[[hardware]]
+gpu = "cpu"
+measured = "measurements/ghost-decision-0.8b-cpu.toml"
+
+[[artifacts]]
+repo = "ferdous/ghost-decision-0.8b-GGUF"
+revision = "538d9c86bae4a89ed9b413226da9ce9cedd714b6"
+license = "apache-2.0"
+files = ["ghost-decision-0.8b-Q8_0.gguf"]
+model = "ghost-decision-0.8b-Q8_0.gguf"
+
+# Measured: 1.83 GiB peak RAM, the mapped weights included.
+[[variant]]
+ctx = 8192
+peak_ram_gib = 2
+peak_gpu_gib = 0
