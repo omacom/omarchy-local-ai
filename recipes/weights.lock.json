@@ -3819,6 +3819,13 @@
         "size": 1068103
       }
     ],
+    "maternion/Qwen4-35B-A3B-DFlash2-GGUF@7be07e1b0043b6de7365249638ff8444041f6c9c": [
+      {
+        "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+        "sha256": "5ae89d03cb429afc1b2435c5839fa7ce16979132a2294250d09711eb6407cfeb",
+        "size": 240358912
+      }
+    ],
     "mervinpraison/whisper-small-tamil-fleurs@d820a4b3d87062ec29447a6db2ee323c63b653c2": [
       {
         "git_oid": "f9b243241f0b46b3ef7a567c427e95a991af44d7",
@@ -5187,6 +5194,23 @@
         "path": "mmproj-BF16.gguf",
         "sha256": "2e788f8c511d8093c7b43cb87b2fd7e14228340318057f8fb20c86df2efe2355",
         "size": 907542944
+      }
+    ],
+    "unsloth/Qwen4-35B-A3B-GGUF@61e125a455b30ec3f2c024c3dc241c12587fad19": [
+      {
+        "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+        "size": 20516282464
+      },
+      {
+        "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+        "size": 11520258240
+      },
+      {
+        "path": "mmproj-BF16.gguf",
+        "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+        "size": 902822144
       }
     ],
     "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c": [

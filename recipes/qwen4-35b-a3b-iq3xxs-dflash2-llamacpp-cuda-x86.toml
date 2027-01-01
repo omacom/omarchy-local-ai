@@ -1,0 +1,62 @@
+name = "Qwen4 35B-A3B (8 GB cards, 3-bit)"
+runtime = "llamacpp-cuda-x86"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through the checkpoint's vision tower, loaded via --mmproj.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+[[hardware]]
+gpu = "nvidia-rtx-a2000-8gb-laptop"
+measured = "measurements/qwen4-35b-a3b-iq3xxs-dflash2-llamacpp-cuda-x86-rtx-a2000-8gb-laptop.toml"
+
+# The 3-bit weights of qwen4-35b-a3b-iq3xxs-llamacpp-cuda-arm64.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+  "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+
+# A GGUF build of inco.ai's DFlash2 drafter (240 MB).
+[[artifacts]]
+repo = "maternion/Qwen4-35B-A3B-DFlash2-GGUF"
+revision = "7be07e1b0043b6de7365249638ff8444041f6c9c"
+license = "apache-2.0"
+files = ["Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"]
+draft = "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+
+# For 8 GB cards with 32 GB of RAM, measured on an RTX A2000 Laptop with the desktop on the Intel
+# iGPU. The routed experts stay in RAM and the GPU keeps a cache of 2.0 GiB of them. Once it is full,
+# the CPU computes 65% of the misses instead of uploading them. Prompts are read in batches of 4,096
+# tokens, 256 for the drafter. The vision tower (0.84 GiB) runs on the CPU, which leaves VRAM for the
+# cache and the batches, and images are read more slowly. Images are capped at 2,048 tokens each and
+# the prompt cache at 2 GiB of RAM. With 8 context checkpoints instead of 32, a long conversation
+# fits in that cache.
+[[variant]]
+ctx = 65536
+peak_ram_gib = 20
+peak_gpu_gib = 7.4
+args = ["--override-tensor", "_exps\\.=CPU", "--load-mode", "dio", "--moe-cache-mib", "2074",
+        "--moe-cache-cpu-share", "0.65", "--no-repack", "--batch-size", "4096",
+        "--ubatch-size", "4096", "--cache-ram", "2048", "--ctx-checkpoints", "8",
+        "--image-max-tokens", "2048"]
+
+# Qwen4's recommended thinking-mode defaults.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--gpu-layers", "all", "--parallel", "1", "--flash-attn", "on", "--jinja",
+        "--lazy-mode", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+        "--mmproj", "/models/mmproj-BF16.gguf", "--no-mmproj-offload",
+        "--spec-type", "draft-dflash2,ngram-simple", "--spec-draft-n-max", "2",
+        "--spec-draft-n-ubatch", "256", "--spec-draft-p-min", "0",
+        "--spec-ngram-simple-size-n", "24", "--spec-ngram-simple-size-m", "128"]
