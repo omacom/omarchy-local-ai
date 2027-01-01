@@ -1,0 +1,52 @@
+recipe = "minimax-h3-sdcpp-nvidia-bounded"
+measured_at = "2026-12-28"
+image = "ghcr.io/omacom/omarchy-local-ai/sdcpp@sha256:72b21f2937f258be354a18fbed61bdcd5b77f3a319a0798730ba646af56a7c19"
+load_seconds = 0.3
+fileset = "74f340a66930dc5c"
+method = "One initial and three warm 864x480 MiniMax H3 clips through /sdcpp/v1/vid_gen, four steps with the turbo LoRA, 48 requested frames (normalized to 56), flash attention, tiled VAE, mmap, CPU offload and a 5 GiB Vulkan pool. Three warm 56-frame times are reported by their median. A separate 72-frame request normalized to 73 frames. GPU memory and MemAvailable were sampled once per second; FFmpeg decoded video and audio."
+
+[machine]
+platform = "x86"
+gpu = "nvidia-quadro-rtx4000-with-design"
+ram_class = 64
+vram_class = 8
+system = "HP ZBook Fury 15 G7 Mobile Workstation"
+kernel = "7.3.11-1-omarchy"
+cpu = "Intel(R) Core(TM) i9-10885H CPU @ 2.40GHz"
+gpu_driver = "620.85.02"
+
+[memory]
+observed_at_load_gib = 0.38
+min_available_during_bench_gib = 17.50
+total_gib = 62.56
+peak_gpu_gib = 5.63
+
+[[clip]]
+frames = 56
+peak_gpu_gib = 5.52
+seconds = 152.45
+
+[[clip]]
+frames = 73
+peak_gpu_gib = 5.63
+seconds = 208.74
+
+[generation]
+width = 864
+height = 480
+steps = 4
+images = 3
+first_image_s = 150.09
+seconds_per_image = 152.45
+
+[[artifacts]]
+repo = "leejet/MiniMax-H3-GGUF"
+revision = "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9"
+
+[[artifacts]]
+repo = "PrunaAI/P-H3-Image-Comfy"
+revision = "44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543"
+
+[[artifacts]]
+repo = "Comfy-Org/MiniMax-H3"
+revision = "4b53a35191437de05370da548e59aeabe2a5a09a"

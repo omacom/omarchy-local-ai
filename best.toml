@@ -246,6 +246,13 @@ vram_class = 12
 images = ["flux2-klein-4b-sdcpp", "z-image-turbo-sdcpp"]
 music = ["ace-step-1.5-turbo-acestep"]
 
+# The 8 GiB Quadro RTX 4000 Max-Q runs MiniMax H3 through Vulkan with a 5 GiB pool and CPU offload.
+# The measured recipe makes clips up to 3 seconds and peaked at 5.63 GiB VRAM.
+[[class]]
+gpu = "nvidia-quadro-rtx4000-with-design"
+vram_class = 8
+videos = ["minimax-h3-sdcpp-nvidia-bounded"]
+
 # The 24 GB RTX 5090 Laptop runs all three text models on Basalt, with their full 262K windows. Glimmer and Inkling leave a 32 GB
 # machine most of its RAM; Qwen4 keeps 18 GiB of experts there. They sit beside CUDA image (FLUX.2 Klein 4B, Z-Image
 # Turbo), video (MiniMax H3 Q4_K_M up to 5 s clips) and music (ACE-Step 1.5 Turbo) models.
