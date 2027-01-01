@@ -1,0 +1,36 @@
+name = "Qwen4 35B-A3B (Multiagent Extended, 16 × 262K, KV8)"
+runtime = "gufo-batch16-kv8"
+vendor = "qwen"
+architecture = "moe"
+# Screenshots and photos through its vision projector, which loads on first use.
+input = ["text", "image"]
+# Its chat template refuses any other effort (pi's default is medium) with a 400.
+reasoning_efforts = ["low", "high", "xhigh"]
+
+# Unsloth's Dynamic 2.0 UD-Q4_K_XL build of Qwen4-35B-A3B (two shards, including the
+# built-in blk.40 multi-token-prediction head that Gufo converts to Q8_0 at upload)
+# and the BF16 vision projector.
+[[artifacts]]
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+revision = "85a51187d937d87d799be9a10fa30732ee31432c"
+license = "apache-2.0"
+files = [
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+  "mmproj-BF16.gguf",
+]
+model = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+
+# Checkout-only proposal, NOT a measured catalog entry. Requires a reviewed
+# Gufo build with gufo-org/gufo#2437. No hardware entry or memory claim yet.
+# 262144 input tokens + 4096 tokens for the reply, including template overhead in input.
+[[variant]]
+ctx = 266240
+
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[server]
+args = ["--speculative", "mtp", "--sessions", "16", "--cache-ram-bytes", "off", "--mmproj", "/models/mmproj-BF16.gguf"]

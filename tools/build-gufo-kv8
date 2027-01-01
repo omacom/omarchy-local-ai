@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Developer-only source build. Never replace the packaged Gufo binary.
+set -euo pipefail
+if [[ $# != 1 || -z $1 || -e $1 ]]; then
+  echo "Usage: $0 NEW_DIRECTORY" >&2
+  exit 2
+fi
+batch=532e5f5d05ced955418f52e402f72ab470864371
+kv8=060185feeadf0a9b7fa69992d865ba0e2fdcc227
+tree=b972f0d49067d59e7e093a517dc082d97a5384b7
+mkdir -- "$1"
+cd -- "$1"
+git init -q src
+git -C src fetch --depth=2 https://github.com/NikolayGusev-astra/gufo.git "$batch" "$kv8"
+git -C src checkout --detach "$batch"
+git -C src cherry-pick --no-commit "$kv8"
+git -C src diff --cached --check
+if [[ $(git -C src write-tree) != "$tree" ]]; then
+  echo 'Unexpected combined source tree' >&2
+  exit 1
+fi
+(cd src && python3 tools/ci/check-source-layout.py)
+if [[ ${SOURCE_ONLY:-0} == 1 ]]; then exit 0; fi
+cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_ARCHITECTURES=gfx1151 \
+  -DCMAKE_CXX_FLAGS=-DGUFO_QWEN4_KV8=1 -DCMAKE_HIP_FLAGS=-DGUFO_QWEN4_KV8=1
+cmake --build build --parallel "${JOBS:-2}"
