@@ -1,0 +1,312 @@
+# TensorFold's native HIP server (tensorfold-native), compiled from upstream source at a pinned
+# release commit for AMD RDNA 3.5 (gfx1151: Ryzen AI Max+ 395 / Strix Halo & Max+ PRO 495 / Gorgon
+# Halo), published as ghcr.io/omacom/omarchy-local-ai/tensorfold-hip.
+#
+# Built on Arch Linux's pinned base (which ships ROCm 10.2 in official extra repos) with official
+# Zig 0.17.0 (SHA-256 verified), then staged onto scratch as a slim, self-contained runtime rootfs.
+# No host ROCm or hip-runtime-amd installation is required: the image bundles libamdhip64,
+# libhsa-runtime64, libamd_comgr, libhiprtc, librocblas, libhipblaslt, libMIOpen, rocm-device-libs
+# bitcode, and gfx1151-filtered Tensile / MIOpen data files, alongside libtfgrammar.so (from pinned
+# mlc-ai/xgrammar v0.2.8), libturbojpeg 3.1.4.1, and libwebpdecoder 1.6.0.
+#
+#   podman build --format docker -t tensorfold-hip images/tensorfold-hip
+
+ARG BASE=docker.io/library/archlinux@sha256:fcee73ea1b96e236248f53a213f71276cc9072d9025b58bce9915e32f19963ae
+
+# Upstream release tag, commit, and target GPU arch; TF_VERSION names the published image (<TF_VERSION>-<run>).
+ARG TF_VERSION=1.5.0
+ARG COMMIT=639320983c420aee853bdbc6d139e73675a6d1f4
+ARG GPU_ARCH=gfx1151
+
+# -------------------------------------------------------------------------------------------------
+# Shared Arch build base: compiler tools, cmake/nasm for image codecs, git/curl/xz, busybox, bash.
+FROM ${BASE} AS base
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN pacman -Syu --noconfirm --needed \
+      base-devel bash busybox ca-certificates cmake curl git nasm xz
+
+# -------------------------------------------------------------------------------------------------
+# Pinned image decoders for --vision, built on the same Arch glibc as the runtime stage.
+# TensorFold refuses other library versions than libjpeg-turbo 3.1.4.1 and libwebp 1.6.0.
+FROM base AS codecs
+ARG LJT_VERSION=3.1.4.1
+ARG LJT_SHA256=ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022
+ARG WEBP_VERSION=1.6.0
+ARG WEBP_SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+WORKDIR /build
+RUN curl --retry 5 --retry-all-errors --retry-max-time 120 -fsSLo jpeg.tar.gz \
+      "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LJT_VERSION}/libjpeg-turbo-${LJT_VERSION}.tar.gz" \
+ && echo "${LJT_SHA256}  jpeg.tar.gz" | sha256sum -c - \
+ && mkdir jpeg && tar -xzf jpeg.tar.gz -C jpeg --strip-components=1 \
+ && cmake -S jpeg -B jpeg/out -DCMAKE_BUILD_TYPE=Release \
+      -DENABLE_SHARED=ON -DENABLE_STATIC=OFF -DWITH_TURBOJPEG=ON \
+      -DWITH_JAVA=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF \
+      -DCMAKE_INSTALL_PREFIX=/opt/ljt -DCMAKE_INSTALL_LIBDIR=lib \
+ && cmake --build jpeg/out -j"$(nproc)" --target turbojpeg \
+ && mkdir -p /codecs/lib /codecs/LICENSES \
+ && cp -a jpeg/out/libturbojpeg.so* /codecs/lib/ \
+ && install -Dm644 jpeg/LICENSE.md /codecs/LICENSES/libjpeg-turbo-LICENSE.md \
+ && install -Dm644 jpeg/README.ijg /codecs/LICENSES/libjpeg-turbo-README.ijg
+RUN curl --retry 5 --retry-all-errors --retry-max-time 120 -fsSLo webp.tar.gz \
+      "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${WEBP_VERSION}.tar.gz" \
+ && echo "${WEBP_SHA256}  webp.tar.gz" | sha256sum -c - \
+ && mkdir webp && tar -xzf webp.tar.gz -C webp --strip-components=1 \
+ && cmake -S webp -B webp/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+      -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+      -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+      -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF \
+      -DWEBP_BUILD_LIBWEBPMUX=OFF \
+      -DCMAKE_INSTALL_PREFIX=/opt/webp -DCMAKE_INSTALL_LIBDIR=lib \
+ && cmake --build webp/out -j"$(nproc)" --target webpdecoder \
+ && cp -a webp/out/libwebpdecoder.so* /codecs/lib/ \
+ && install -Dm644 webp/COPYING /codecs/LICENSES/libwebp-COPYING \
+ && install -Dm644 webp/PATENTS /codecs/LICENSES/libwebp-PATENTS
+
+# -------------------------------------------------------------------------------------------------
+# Engine & grammar build: ROCm 10.2 toolchain + Zig 0.17.0 + TensorFold + xgrammar v0.2.8.
+FROM base AS build
+ARG ZIG_CPU=x86_64_v3
+ARG ZIG_VERSION=0.17.0
+ARG ZIG_SHA256=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+ARG XGRAMMAR_REPO=https://github.com/mlc-ai/xgrammar.git
+ARG XGRAMMAR_TAG=v0.2.8
+ARG XGRAMMAR_COMMIT=97787376faee5ed8466cfad57c99855e4ce2f6aa
+ARG DLPACK_COMMIT=bbd2f4d32427e548797929af08cfe2a9cbb3cf12
+
+# Install ROCm HIP compiler (hipcc), device bitcode, and runtime libraries (rocBLAS, hipBLASLt, MIOpen).
+# Placed before TF_VERSION/COMMIT and refreshed with -Syu so TensorFold pin bumps never hit stale mirror DBs.
+RUN pacman -Syu --noconfirm --needed \
+      hip-runtime-amd rocm-llvm rocm-device-libs rocblas hipblaslt miopen-hip
+
+# Official Zig 0.17.0 tarball verified by its ziglang.org SHA-256.
+RUN curl --retry 5 --retry-all-errors --retry-max-time 120 -fsSLo /tmp/zig.tar.xz \
+      "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+ && echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - \
+ && mkdir -p /opt/zig \
+ && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 \
+ && rm -f /tmp/zig.tar.xz \
+ && ln -s /opt/zig/zig /usr/local/bin/zig \
+ && test "$(zig version)" = "${ZIG_VERSION}"
+
+# Pinned mlc-ai/xgrammar checkout with its 3rdparty/dlpack submodule for libtfgrammar.so.
+RUN git clone -q --depth 1 --branch "${XGRAMMAR_TAG}" --recurse-submodules "${XGRAMMAR_REPO}" /src/xgrammar \
+ && test "$(git -C /src/xgrammar rev-parse HEAD)" = "${XGRAMMAR_COMMIT}" \
+ && test "$(git -C /src/xgrammar describe --tags --exact-match)" = "${XGRAMMAR_TAG}" \
+ && test "$(git -C /src/xgrammar/3rdparty/dlpack rev-parse HEAD)" = "${DLPACK_COMMIT}"
+
+# Inherit global TF_VERSION, COMMIT, and GPU_ARCH without redeclaring stage-local defaults.
+ARG TF_VERSION
+ARG COMMIT
+ARG GPU_ARCH
+
+# Pinned ashhart/TensorFold checkout at COMMIT.
+WORKDIR /src/tensorfold
+RUN git init -q . \
+ && git remote add origin https://github.com/ashhart/TensorFold.git \
+ && git fetch -q --depth 1 origin "${COMMIT}" \
+ && git checkout -q --detach FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "${COMMIT}" \
+ && test "$(cat .zig-version)" = "${ZIG_VERSION}"
+
+# Build the single-GPU stripped HIP server (-Dgpu=gfx1151) with Arch's bitcode path, then build
+# libtfgrammar.so in the development build (without -Dgpu) and install it beside the server.
+RUN --mount=type=cache,id=tensorfold-hip-zig-global,target=/root/.cache/zig \
+    start=${SECONDS} \
+ && zig build --prefix /opt/tf-build --summary failures \
+      -Dgpu="${GPU_ARCH}" -Dcpu="${ZIG_CPU}" -Doptimize=fast -Dstrip=true \
+      -Dversion="${TF_VERSION}" \
+      -Dhipcc=/opt/rocm/bin/hipcc \
+      -Dhip-include=/opt/rocm/include \
+      -Dhip-device-lib=/opt/rocm/amdgcn/bitcode \
+ && echo "zig build -Dgpu=${GPU_ARCH}: $((SECONDS - start)) s" \
+ && start=${SECONDS} \
+ && zig build grammar --prefix /opt/tf-build --summary failures \
+      -Dcpu="${ZIG_CPU}" -Dxgrammar=/src/xgrammar \
+ && echo "zig build grammar: $((SECONDS - start)) s" \
+ && test -x /opt/tf-build/native-hip/bin/tensorfold-native \
+ && test -s /opt/tf-build/native/lib/libtfgrammar.so
+
+COPY --from=codecs /codecs/lib/ /opt/codecs/lib/
+COPY --from=codecs /codecs/LICENSES/ /opt/codecs/LICENSES/
+
+# Stage a slim, self-contained runtime rootfs containing tensorfold-native, libtfgrammar, pinned
+# image codecs, ROCm runtime libraries filtered to gfx1151, curl, CA certs, bash/ldd, busybox,
+# exact transitive shared library closure, and complete license notices.
+RUN set -euo pipefail \
+ && mkdir -p /rootfs/usr/bin /rootfs/usr/lib /rootfs/etc/ld.so.conf.d /rootfs/etc/ssl/certs \
+             /rootfs/tmp \
+             /rootfs/opt/tensorfold/bin /rootfs/opt/tensorfold/lib /rootfs/opt/tensorfold/LICENSES/tensorfold \
+             /rootfs/opt/tensorfold/LICENSES/arch \
+             /rootfs/opt/rocm/lib /rootfs/opt/rocm/lib/llvm/lib /rootfs/opt/rocm/.info \
+             /rootfs/opt/rocm/amdgcn /rootfs/opt/rocm/lib/rocblas/library \
+             /rootfs/opt/rocm/lib/hipblaslt/library /rootfs/opt/rocm/share/miopen/db \
+ && chmod 1777 /rootfs/tmp \
+ && ln -s usr/bin /rootfs/bin \
+ && ln -s usr/bin /rootfs/sbin \
+ && ln -s usr/lib /rootfs/lib \
+ && ln -s usr/lib /rootfs/lib64 \
+ && ln -s lib /rootfs/usr/lib64 \
+ && printf 'root:x:0:0:root:/tmp:/bin/sh\nnobody:x:65534:65534:Nobody:/:/bin/false\n' > /rootfs/etc/passwd \
+ && printf 'root:x:0:\nvideo:x:986:\nrender:x:989:\nnobody:x:65534:\n' > /rootfs/etc/group \
+ && printf '127.0.0.1 localhost\n::1 localhost\n' > /rootfs/etc/hosts \
+ && printf 'hosts: files dns\n' > /rootfs/etc/nsswitch.conf \
+ && cp -aL /etc/os-release /rootfs/etc/os-release \
+ && cp -aL /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
+ && ln -s certs/ca-certificates.crt /rootfs/etc/ssl/cert.pem \
+ && install -Dm644 /usr/share/libdrm/amdgpu.ids /rootfs/usr/share/libdrm/amdgpu.ids \
+ && if [[ -f /opt/rocm/.info/version ]]; then cp -a /opt/rocm/.info/version /rootfs/opt/rocm/.info/version; fi \
+ && install -Dm755 /opt/tf-build/native-hip/bin/tensorfold-native /rootfs/opt/tensorfold/bin/tensorfold-native \
+ && install -Dm755 /opt/tf-build/native/lib/libtfgrammar.so /rootfs/opt/tensorfold/lib/libtfgrammar.so \
+ && cp -a /opt/codecs/lib/libturbojpeg.so* /opt/codecs/lib/libwebpdecoder.so* /rootfs/opt/tensorfold/lib/ \
+ && install -Dm755 /usr/bin/curl /rootfs/usr/bin/curl \
+ && install -Dm755 /usr/bin/bash /rootfs/usr/bin/bash \
+ && install -Dm755 /usr/bin/ldd /rootfs/usr/bin/ldd \
+ && install -Dm755 /usr/bin/busybox /rootfs/usr/bin/busybox \
+ && for cmd in sh ls grep env test cat head tail awk sed tr cut wc find sort uniq dirname basename readlink id uname mkdir rm cp mv sleep seq; do \
+      ln -s busybox "/rootfs/usr/bin/$cmd"; \
+    done \
+ && copy_path() { \
+      local cur="$1" dir target; \
+      dir=$(cd "$(dirname "$cur")" 2>/dev/null && pwd) || return 1; \
+      cur="${dir}/$(basename "$cur")"; \
+      while [ -L "$cur" ]; do \
+        if [ ! -L "/rootfs$cur" ]; then \
+          mkdir -p "/rootfs$(dirname "$cur")"; \
+          cp -a "$cur" "/rootfs$cur" || return 1; \
+        fi; \
+        target=$(readlink "$cur"); \
+        case "$target" in /*) cur="$target" ;; *) cur="$(dirname "$cur")/$target" ;; esac; \
+        dir=$(cd "$(dirname "$cur")" 2>/dev/null && pwd) || return 1; \
+        cur="${dir}/$(basename "$cur")"; \
+      done; \
+      [[ -e $cur ]] || return 1; \
+      if [[ ! -e /rootfs$cur ]]; then \
+        mkdir -p "/rootfs$(dirname "$cur")"; \
+        cp -a "$cur" "/rootfs$cur" || return 1; \
+      fi; \
+    } \
+ && rocm_libs=( \
+      /opt/rocm/lib/libamdhip64.so \
+      /opt/rocm/lib/libhsa-runtime64.so \
+      /opt/rocm/lib/libamd_comgr.so \
+      /opt/rocm/lib/libhiprtc.so \
+      /opt/rocm/lib/librocblas.so \
+      /opt/rocm/lib/libhipblaslt.so \
+      /opt/rocm/lib/libMIOpen.so \
+      /opt/rocm/lib/libtensilelite-host.so \
+      /opt/rocm/lib/librocroller.so \
+      /opt/rocm/lib/librocprofiler-register.so \
+      /opt/rocm/lib/libroctx64.so \
+    ) \
+ && for f in "${rocm_libs[@]}"; do \
+      copy_path "$f" && test -s "/rootfs$f" || exit 1; \
+    done \
+ && cp -a /opt/rocm/amdgcn/bitcode /rootfs/opt/rocm/amdgcn/ \
+ && test -s "/rootfs/opt/rocm/amdgcn/bitcode/oclc_isa_version_${GPU_ARCH#gfx}.bc" \
+ && find /opt/rocm/lib/rocblas/library -maxdepth 1 -type f \
+      \( -name "*${GPU_ARCH}*" -o -name "*gfx11-*" -o -name "*gfx11_*" -o ! -name "*gfx*" \) \
+      -exec cp -a -t /rootfs/opt/rocm/lib/rocblas/library/ {} + \
+ && test -s "/rootfs/opt/rocm/lib/rocblas/library/Kernels.so-000-${GPU_ARCH}.hsaco" \
+ && test -s "/rootfs/opt/rocm/lib/rocblas/library/TensileLibrary_lazy_${GPU_ARCH}.dat" \
+ && cp -a "/opt/rocm/lib/hipblaslt/library/${GPU_ARCH}" /rootfs/opt/rocm/lib/hipblaslt/library/ \
+ && for extra in /opt/rocm/lib/hipblaslt/library/*gfx11-* /opt/rocm/lib/hipblaslt/library/*gfx11_*; do \
+      if [[ -e $extra ]]; then cp -a "$extra" /rootfs/opt/rocm/lib/hipblaslt/library/ || exit 1; fi; \
+    done \
+ && test -s "/rootfs/opt/rocm/lib/hipblaslt/library/${GPU_ARCH}/Kernels.so-000-${GPU_ARCH}.hsaco" \
+ && find /opt/rocm/share/miopen/db -maxdepth 1 -type f \
+      \( -name "*${GPU_ARCH}*" -o -name "lgbm_*" -o ! -name "*gfx*" \) \
+      -exec cp -a -t /rootfs/opt/rocm/share/miopen/db/ {} + \
+ && test -n "$(find /rootfs/opt/rocm/share/miopen/db -type f -name "*${GPU_ARCH}*" -size +0c -print -quit)" \
+ && LD_LIBRARY_PATH="/rootfs/opt/tensorfold/lib:/opt/rocm/lib:/opt/rocm/lib/llvm/lib" \
+      ldd /rootfs/opt/tensorfold/bin/tensorfold-native \
+          /rootfs/opt/tensorfold/lib/libtfgrammar.so \
+          /rootfs/opt/tensorfold/lib/libturbojpeg.so.0 \
+          /rootfs/opt/tensorfold/lib/libwebpdecoder.so.3 \
+          /usr/bin/curl /usr/bin/bash "${rocm_libs[@]}" \
+    | awk '/=> not found/ { print > "/dev/stderr"; exit 1 } /=> \// { print $3 } /^\t\// { print $1 }' \
+    | grep -v '^/rootfs/' \
+    | sort -u \
+    | while read -r lib; do \
+        copy_path "$lib" || exit 1; \
+      done \
+ && copy_path /usr/lib/ld-linux-x86-64.so.2 \
+ && for nss in /usr/lib/libnss_files.so.2 /usr/lib/libnss_dns.so.2; do \
+      if [[ -e $nss ]]; then copy_path "$nss" || exit 1; fi; \
+    done \
+ && printf 'include /etc/ld.so.conf.d/*.conf\n' > /rootfs/etc/ld.so.conf \
+ && printf '/opt/tensorfold/lib\n/opt/rocm/lib\n/opt/rocm/lib/llvm/lib\n' > /rootfs/etc/ld.so.conf.d/tensorfold-rocm.conf \
+ && ldconfig -r /rootfs \
+ && cp -a LICENSE NOTICE THIRD_PARTY_NOTICES.md LICENSES /rootfs/opt/tensorfold/LICENSES/tensorfold/ \
+ && cp -a /opt/codecs/LICENSES/. /rootfs/opt/tensorfold/LICENSES/ \
+ && install -Dm644 /src/xgrammar/LICENSE /rootfs/opt/tensorfold/LICENSES/xgrammar-Apache-2.0.txt \
+ && install -Dm644 /src/xgrammar/NOTICE /rootfs/opt/tensorfold/LICENSES/xgrammar-NOTICE.txt \
+ && install -Dm644 /src/xgrammar/3rdparty/dlpack/LICENSE /rootfs/opt/tensorfold/LICENSES/dlpack-Apache-2.0.txt \
+ && find /rootfs \( -type f -o -type l \) \
+          ! -path '/rootfs/opt/tensorfold/*' \
+          ! -path '/rootfs/etc/*' \
+          ! -path '/rootfs/bin' ! -path '/rootfs/sbin' \
+          ! -path '/rootfs/lib' ! -path '/rootfs/lib64' \
+          ! -path '/rootfs/usr/lib64' \
+        | while read -r f; do \
+            if [ -L "$f" ] && [ "$(readlink "$f")" = "busybox" ]; then continue; fi; \
+            printf '%s\n' "${f#/rootfs}"; \
+          done \
+        | xargs -r pacman -Qoq | sort -u > /tmp/staged-pkgs \
+ && test -s /tmp/staged-pkgs \
+ && mapfile -t staged_pkgs < /tmp/staged-pkgs \
+ && for pkg in "${staged_pkgs[@]}" ca-certificates-mozilla; do \
+      if [ -d "/usr/share/licenses/$pkg" ]; then \
+        cp -a "/usr/share/licenses/$pkg" /rootfs/opt/tensorfold/LICENSES/arch/ || exit 1; \
+      fi; \
+      pacman -Qi "$pkg" | awk -F': ' ' \
+        /^Name/ { n=$2 } \
+        /^Version/ { v=$2 } \
+        /^Licenses/ { l=$2 } \
+        END { printf "%s %s | %s\n", n, v, l }' || exit 1; \
+    done > /rootfs/opt/tensorfold/LICENSES/arch/PACKAGES.txt \
+ && test -s /rootfs/opt/tensorfold/LICENSES/arch/PACKAGES.txt \
+ && cp -a /usr/share/licenses/spdx /rootfs/opt/tensorfold/LICENSES/spdx \
+ && test -d /rootfs/opt/tensorfold/LICENSES/spdx \
+ && { echo "tf_version=${TF_VERSION}"; \
+      echo "tf_commit=${COMMIT}"; \
+      echo "gpu_arch=${GPU_ARCH}"; \
+      echo "zig=${ZIG_VERSION} cpu=${ZIG_CPU}"; \
+      echo "xgrammar=${XGRAMMAR_TAG} ${XGRAMMAR_COMMIT}"; \
+      echo "rocm=$(cat /opt/rocm/.info/version 2>/dev/null || echo unknown)"; \
+      echo "hipcc=$(/opt/rocm/bin/hipcc --version | head -1)"; \
+    } > /rootfs/opt/tensorfold/BUILD-INFO \
+ && cat /rootfs/opt/tensorfold/BUILD-INFO
+
+# -------------------------------------------------------------------------------------------------
+# Slim, self-contained runtime image (runs under ReadOnly=true, DropCapability=all, NoNewPrivileges=true).
+FROM scratch
+ARG TF_VERSION
+ARG COMMIT
+ARG GPU_ARCH
+COPY --from=build /rootfs/ /
+# The root file system is read only under omarchy-local-ai; caches and scratch go to tmpfs /tmp.
+# TensorFold reserves 10% of unified memory by default (~12.2 GiB on 128 GB Strix Halo, ~18.5 GiB
+# on 192 GB Gorgon Halo); 9 GiB leaves ample headroom and returns the rest to the prompt cache.
+ENV PATH=/opt/tensorfold/bin:/usr/bin:/bin \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    XDG_CACHE_HOME=/tmp/cache \
+    ROCM_PATH=/opt/rocm \
+    HIP_PLATFORM=amd \
+    TENSORFOLD_HIP=/opt/rocm/lib/libamdhip64.so \
+    LD_LIBRARY_PATH=/opt/tensorfold/lib:/opt/rocm/lib:/opt/rocm/lib/llvm/lib \
+    TENSORFOLD_LIBTURBOJPEG=/opt/tensorfold/lib/libturbojpeg.so.0 \
+    TENSORFOLD_LIBWEBP=/opt/tensorfold/lib/libwebpdecoder.so.3 \
+    TENSORFOLD_NO_UPDATE_CHECK=1 \
+    TENSORFOLD_MEMORY_RESERVE_GIB=9 \
+    HF_HUB_OFFLINE=1 \
+    MIOPEN_USER_DB_PATH=/tmp/miopen \
+    MIOPEN_CUSTOM_CACHE_DIR=/tmp/miopen-cache \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+WORKDIR /tmp
+LABEL org.opencontainers.image.title="tensorfold-hip" \
+      org.opencontainers.image.version="${TF_VERSION}" \
+      org.opencontainers.image.source="https://github.com/omacom/omarchy-local-ai" \
+      org.opencontainers.image.licenses="Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND MIT AND MIT-open-group AND NCSA AND BSD-2-Clause AND BSD-3-Clause AND bzip2-1.0.6 AND curl AND IJG AND Zlib AND MPL-2.0 AND Unicode-3.0 AND NAIST-2003 AND blessing AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later AND (GPL-3.0-or-later WITH GCC-exception-3.1) AND LGPL-2.1-only AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND LicenseRef-krb5" \
+      org.opencontainers.image.description="TensorFold ${TF_VERSION} (${COMMIT}) native AMD HIP server for ${GPU_ARCH} (Strix Halo / Gorgon Halo) for omarchy-local-ai"
+CMD ["tensorfold-native", "--help"]
