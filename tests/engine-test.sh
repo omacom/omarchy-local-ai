@@ -2460,8 +2460,9 @@ with patch.object(a, "registry_json", side_effect=lambda url, accept: index if u
 last = Path(a.state_dir()) / "last"
 for was_running, stops in ((False, 1), (True, 0)):
   last.write_text("other\n")
-  def set_up(argv):
-    last.write_text("current\n")
+  def set_up(argv, *, keep_default=False):
+    if not keep_default:
+      last.write_text("current\n")
     with patch.object(a, "unit_props", return_value={}), patch.object(a, "free_memory", return_value=(64, 48)), patch.object(a, "known_models", return_value=["current"]):
       set_up.loading = a.write_status(a.load_catalog(), profile, {"current": "activating"}, pending={"current": a.load_model("current")})["models"]["current"]
     return 0
@@ -2471,13 +2472,66 @@ for was_running, stops in ((False, 1), (True, 0)):
        patch.object(a, "unit_active", side_effect=[was_running, True]), patch.object(a, "cmd_use", side_effect=set_up) as use, patch.object(a, "cmd_stop", return_value=0) as stop:
     a.cmd_update(["current"])
   check(f"update sets a {'running' if was_running else 'stopped'} model up again and leaves it that way",
-        use.call_args.args[0] == ["current", "--gpu", gpu["family"], "--ctx", str(a.load_model("current")["variant"]["ctx"])] and stop.call_count == stops and not Path(a.updating_path("current")).exists(),
+        use.call_args.args[0] == ["current", "--gpu", gpu["family"], "--ctx", str(a.load_model("current")["variant"]["ctx"])]
+        and use.call_args.kwargs == {"keep_default": True} and stop.call_count == stops and not Path(a.updating_path("current")).exists(),
         f"{use.call_args} {stop.call_count}")
   check("an update leaves the agents' default model alone", last.read_text() == "other\n")
   check("a model loading its update says it is updating", set_up.loading["updating"] is True and set_up.loading["unit"] == "activating", str(set_up.loading))
-last.unlink()
+# Keep last unchanged through real cmd_use -> _use_setup -> save_model without overwriting concurrent choices.
+saved_current = Path(a.model_manifest_path("current")).read_text()
+update_catalog = SimpleNamespace(root="", recipes={"current": recipe}, runtimes={"server": runtime})
+for label, fn, initial, stop_err, post_save_err, expect_err, expect_seen, expect_last in (
+    ("update with unset default", lambda: a.cmd_update(["current"]), None, None, None, None, [None, None], None),
+    ("update with existing default", lambda: a.cmd_update(["current"]), "other\n", None, None, None, ["other\n", "other\n"], "other\n"),
+    ("update with failed stop", lambda: a.cmd_update(["current"]), "other\n", a.LocalError("stop failed"), None, "stop failed", ["other\n", "other\n"], "other\n"),
+    ("update with error after save", lambda: a.cmd_update(["current"]), "other\n", None, a.LocalError("refresh failed"), "refresh failed", ["other\n"], "other\n"),
+    ("update with interrupt after save", lambda: a.cmd_update(["current"]), "other\n", None, KeyboardInterrupt(), KeyboardInterrupt, ["other\n"], "other\n"),
+    ("update preserves concurrent choice", lambda: a.cmd_update(["current"]), "other\n", None, "concurrent", None, ["other\n", "concurrent\n"], "concurrent\n"),
+    ("direct use updates default", lambda: a.cmd_use(["current", "--gpu", gpu["family"], "--ctx", str(updated["variant"]["ctx"])]), "other\n", None, None, None, ["current\n"], "current\n"),
+    ("voice setup preserves default", lambda: a._use_setup("current", updated["variant"], SimpleNamespace(for_voice=True, seed=None, ctx=None), update_catalog, profile, gpu, False), "other\n", None, None, None, ["other\n"], "other\n"),
+):
+  last.unlink(missing_ok=True) if initial is None else last.write_text(initial)
+  seen_last = []
+  def spy_refresh(*args, **kw):
+    seen_last.append(last.read_text() if last.exists() else None)
+    if post_save_err == "concurrent":
+      last.write_text("concurrent\n")
+    elif post_save_err:
+      raise post_save_err
+  def spy_stop(argv):
+    seen_last.append(last.read_text() if last.exists() else None)
+    if stop_err:
+      raise stop_err
+    return 0
+  active = iter([False, False, True])
+  with patch.multiple(
+      a, load_catalog=lambda: update_catalog, machine_profile=lambda: profile,
+      choose_gpu=lambda *_, **__: gpu, recipe_gpu=lambda *_, **__: gpu, roomiest_card=lambda *_, **__: gpu,
+      compatibility=lambda *_, **__: (updated["variant"], ""), manifest_gpu=lambda *_, **__: gpu,
+      pending_update=lambda *_, **__: {"image": True}, unit_active=lambda *_, **__: next(active),
+      raise_gpu_memory=lambda *_, **__: None, load_review=lambda *_, **__: {"publisher": "test", "license_url": "https://example.invalid"},
+      preflight=lambda *_, **__: None,
+      build_artifacts=lambda *_, **__: ([], {}), materialize=lambda *_, **__: manifest["fileset"],
+      ensure_image=lambda *_, **__: None, ensure_key=lambda: "test-key",
+      server_invocation=lambda *_, **__: ([], [], [], []),
+      activate=lambda m, *_, **__: m.update(observed={"load_seconds": 1}),
+      memory_used_gib=lambda *_, **__: 1, prune_filesets=lambda *_, **__: None,
+      prune_blobs=lambda *_, **__: None, prune_image=lambda *_, **__: None,
+      refresh_list_cache=spy_refresh, write_status=lambda *_, **__: None, cmd_stop=spy_stop):
+    caught = None
+    try:
+      fn()
+    except BaseException as error:
+      caught = error
+  after_last = last.read_text() if last.exists() else None
+  expected_caught = (caught is None) if expect_err is None else (isinstance(caught, expect_err) if isinstance(expect_err, type) else (isinstance(caught, a.LocalError) and expect_err in str(caught)))
+  check(label,
+        expected_caught and seen_last == expect_seen and after_last == expect_last,
+        f"caught={caught!r} seen={seen_last!r} after={after_last!r}")
+Path(a.model_manifest_path("current")).write_text(saved_current)
+last.unlink(missing_ok=True)
 # One that can't be updated doesn't keep the next from its update.
-def set_up_or_fail(argv):
+def set_up_or_fail(argv, *, keep_default=False):
   if argv[0] == "broken":
     raise a.LocalError("Not enough memory")
   return 0
@@ -2488,7 +2542,7 @@ with patch.object(a, "machine_profile", return_value=profile), patch.object(a, "
     status = a.cmd_update([])
   except a.LocalError as error:
     status = str(error)
-  check("updating every model goes on after one fails, and fails at the end", status == 1 and [c.args[0][0] for c in use.call_args_list] == ["broken", "current"], repr(status))
+  check("updating every model goes on after one fails, and fails at the end", status == 1 and [c.args[0][0] for c in use.call_args_list] == ["broken", "current"] and all(c.kwargs == {"keep_default": True} for c in use.call_args_list), repr(status))
   check("a failed update stops showing as updating", not Path(a.updating_path("broken")).exists() and a.load_installing("broken") is None)
   raises("updating one model gives its own error", lambda: a.cmd_update(["broken"]), "Not enough memory")
 with patch.object(a, "known_models", return_value=["current", "survivor"]), patch.object(a, "write_unit_files"), patch.object(a.subprocess, "run") as rmi:
