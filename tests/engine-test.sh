@@ -3085,18 +3085,24 @@ check("a retry starts over, keeping only what remove needs to clean up",
       retried["phase"] == "waiting" and retried["done_bytes"] == 0 and retried["partials"] == ["a.part"] and not orphan_pull.exists(), repr(retried))
 a.clear_installing("cut-off")
 
-mine, other = "a" * 64 + ".part", "b" * 64 + ".part"
+mine, other, shared = "a" * 64 + ".part", "b" * 64 + ".part", "c" * 64 + ".part"
 (staging / mine).write_bytes(b"x" * 10)
 (staging / other).write_bytes(b"y" * 10)
+(staging / shared).write_bytes(b"s" * 14)
 pull_dir = staging / "podman-pull-cancelled"
 pull_dir.mkdir(exist_ok=True)
 (pull_dir / "1").write_bytes(b"z" * 12)
 a.begin_installing("cancelled", {"name": "Cancelled"})
-a.update_installing("cancelled", partials=[mine, "../escape.part"], pull_tmp=pull_dir.name)
+a.update_installing("cancelled", partials=[mine, shared, "../escape.part"], pull_tmp=pull_dir.name)
+a.begin_installing("other-setup", {"name": "Other"})
+a.update_installing("other-setup", phase="failed", partials=[shared], error="Download interrupted")
 with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")) as stop, patch.object(a, "known_models", return_value=[]), patch.object(a, "write_unit_files"), patch.object(a, "refresh_list_cache"), patch.object(a, "write_status"):
   a.cmd_remove(["cancelled"])
-check("cancelling a setup stops its model service", ("stop", a.unit_name("cancelled")) in [call.args for call in stop.call_args_list])
-check("cancelling a setup drops only its own partial downloads and pull temp dir", not (staging / mine).exists() and (staging / other).exists() and not pull_dir.exists())
+  check("cancelling a setup stops its model service", ("stop", a.unit_name("cancelled")) in [call.args for call in stop.call_args_list])
+  check("cancelling a setup drops only its own unshared partial downloads and pull temp dir",
+        not (staging / mine).exists() and (staging / other).exists() and (staging / shared).exists() and not pull_dir.exists())
+  a.cmd_remove(["other-setup"])
+check("removing the last setup referencing a shared partial deletes it", not (staging / shared).exists())
 
 # Cancelling a background update on an installed model also cleans up its pull temp dir.
 upd_pull = staging / "podman-pull-update"
@@ -3108,6 +3114,44 @@ a.update_installing("updating-model", pull_tmp=upd_pull.name)
 with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")), patch.object(a, "unit_active", return_value=False), patch.object(a, "known_models", return_value=[]), patch.object(a, "write_unit_files"), patch.object(a, "refresh_list_cache"), patch.object(a, "write_status"), patch.object(a, "_remove_files", return_value=(0, [])):
   a.cmd_remove(["updating-model"])
 check("removing a model with a cancelled background update drops its pull temp dir", not upd_pull.exists() and a.load_installing("updating-model") is None)
+
+# Both removal orders between a failed setup and an installed model's interrupted update
+# keep a shared partial until the last reference goes, ignore malformed records, and count freed bytes.
+bad_json = Path(a.installing_path("bad-json"))
+bad_json.parent.mkdir(parents=True, exist_ok=True)
+bad_json.write_text("{broken")
+escape = staging.parent / "escape.part"
+escape.write_bytes(b"e" * 3)
+try:
+  for label, order in (("setup-first", ("shared-setup", "updating-model")),
+                       ("model-first", ("updating-model", "shared-setup"))):
+    (staging / shared).write_bytes(b"s" * 14)
+    upd_pull.mkdir(exist_ok=True)
+    (upd_pull / "1").write_bytes(b"u" * 16)
+    a.save_model({"schema": 1, "recipe_id": "updating-model", "files": [], "recipe": {}, "runtime": {}, "variant": {}, "image": ""}, started=False)
+    a.begin_installing("updating-model", {"name": "Updating"})
+    a.update_installing("updating-model", phase="failed", partials=[shared, "../escape.part"], pull_tmp=upd_pull.name, error="Download interrupted")
+    a.begin_installing("shared-setup", {"name": "Shared"})
+    a.update_installing("shared-setup", phase="failed", partials=[shared], error="Download interrupted")
+    with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="")), patch.object(a, "unit_active", return_value=False), patch.object(a, "known_models", return_value=[]), patch.object(a, "write_unit_files"), patch.object(a, "refresh_list_cache"), patch.object(a, "write_status"), patch.object(a, "_remove_files", return_value=(0, [])), patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), patch.object(a, "say") as said:
+      a.cmd_remove([order[0]])
+      kept_after_first = (staging / shared).exists() and (staging / other).exists() and escape.exists()
+      a.cmd_remove([order[1]])
+      removed_after_last = not (staging / shared).exists() and (staging / other).exists() and escape.exists() and not upd_pull.exists() and a.load_installing("updating-model") is None
+      messages = " | ".join(call.args[0] for call in said.call_args_list)
+      counted = (("14 bytes of weights freed" in messages and "freeing" not in messages)
+                 if order[1] == "updating-model"
+                 else ("0 bytes of weights freed" in messages and "freeing 0.0 GiB" in messages))
+    check(f"removing shared partial ({label}) keeps it until the last reference goes and counts freed bytes",
+          kept_after_first and removed_after_last and counted, messages)
+  (staging / shared).write_bytes(b"s" * 14)
+  check("malformed partial records are ignored safely",
+        all(a._remove_partials("bad", rec) == 0 for rec in (None, {"partials": 123}, {"partials": shared}))
+        and (staging / shared).exists())
+  (staging / shared).unlink()
+finally:
+  bad_json.unlink(missing_ok=True)
+  escape.unlink(missing_ok=True)
 
 # --detach hands the setup to a transient user unit and returns.
 a.clear_installing(rid)
