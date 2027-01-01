@@ -6643,12 +6643,12 @@ def _start(args, catalog, profile):
     if manifest.get("image"):
       ensure_image(manifest["image"])
     saved_unit = _read(quadlet_path(rid))
-    # A firmware update can move the DSP folder without changing the model's setup.
-    devices = runtime.get("run", {}).get("devices", [])
-    dsp_moved = "fastrpc" in devices and dsp_volume(gpu) not in saved_unit.splitlines()
+    # The unit names the device as it was at setup. A reboot can renumber a render node, a card can
+    # be replaced, and a firmware update can move the DSP folder, all without changing the setup.
+    device_moved = not set(device_lines(runtime, gpu)) <= set(saved_unit.splitlines())
     voice_setup = "# Running a Voice memory variant\n"
     variant_changed = variant != manifest["variant"]
-    if variant_changed or saved_unit.startswith(voice_setup) or dsp_moved:
+    if variant_changed or saved_unit.startswith(voice_setup) or device_moved:
       require_idle_unit(rid)
       container = render_container(rid, manifest["recipe"], runtime, variant, manifest["roles"], gpu, manifest["fileset"])
       # Keep the live unit's variant for systemd restarts. The next text start restores the saved setup.

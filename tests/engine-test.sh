@@ -706,6 +706,45 @@ with patch.object(a, "home", return_value=str(qcom)), patch.object(a, "write_sta
   check("a matching DSP mount needs no further reload",
         a._start(start_model, npu_catalog, npu_profile) == 0 and not any(c.args[0] == "daemon-reload" for c in ctl.call_args_list))
 
+# A unit names its GPU's device as it was at setup: a render node can be renumbered at boot, and a card replaced.
+def render_card(node, pdev, unified=False, family="amd-gfx1201"):
+  return {"vendor": "amd", "family": family, "render_node": f"/dev/dri/{node}", "pdev": pdev, "unified": unified,
+          "memory_gib": 24, "max_memory_gib": 24, "vram_class": None if unified else 24}
+def cuda_card(uuid):
+  return {"vendor": "nvidia", "family": "nvidia-rtx4090", "render_node": "", "nvidia_uuid": uuid, "unified": False,
+          "memory_gib": 24, "max_memory_gib": 24, "vram_class": 24}
+igpu_then, igpu_now = (render_card(node, "0000:c5:00.0", unified=True, family="amd-gfx1151") for node in ("renderD128", "renderD129"))
+card_then, card_now = (render_card(node, "0000:03:00.0") for node in ("renderD128", "renderD129"))
+for moved, devices, then, gpus, old_line, new_line in (
+  ("a renumbered discrete card", ["render"], card_then, [render_card("renderD128", "0000:0b:00.0"), card_now],
+   "AddDevice=/dev/dri/renderD128", "AddDevice=/dev/dri/renderD129"),
+  ("a renumbered integrated GPU", ["render", "kfd"], igpu_then, [render_card("renderD128", "0000:03:00.0"), igpu_now],
+   "AddDevice=/dev/dri/renderD128", "AddDevice=/dev/dri/renderD129"),
+  ("a replaced NVIDIA card", ["cdi-nvidia"], cuda_card("GPU-old"), [cuda_card("GPU-new")],
+   "AddDevice=nvidia.com/gpu=GPU-old", "AddDevice=nvidia.com/gpu=GPU-new"),
+):
+  moved_runtime = dict(runtime, gpus=[then["vendor"]], run={"devices": devices})
+  moved_setup = {"recipe_id": "model", "variant": variant, "gpu": then["family"], "gpu_device": a.gpu_selector(then), "recipe": recipe,
+                 "runtime": moved_runtime, "image": moved_runtime["image"], "roles": {"model": "model.gguf"}, "fileset": "a" * 16}
+  moved_catalog = SimpleNamespace(recipes={"model": recipe}, runtimes={"server": moved_runtime})
+  moved_profile = {"platform": "x86", "ram_gib": 64, "ram_class": 64, "gpus": gpus}
+  with patch.object(a, "home", return_value=tempfile.mkdtemp()), patch.object(a, "write_status"), patch.object(a, "evict_idle_weights"), \
+       patch.object(a, "check_headroom", return_value=(40, 24)) as headroom, patch.object(a, "free_memory", return_value=(30, 10)), \
+       patch.object(a, "ensure_image"), patch.object(a, "ensure_key"), patch.object(a, "warm_up"), \
+       patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0, stdout="ActiveState=inactive")) as ctl:
+    a.save_model(moved_setup, started=False)
+    old_unit = a.render_container("model", recipe, moved_runtime, variant, moved_setup["roles"], then, moved_setup["fileset"])
+    a.write_atomic(a.quadlet_path("model"), old_unit)
+    reloads = lambda: [c.args[0] for c in ctl.call_args_list if c.args[0] in ("daemon-reload", "start")]
+    started = a._start(SimpleNamespace(recipe="model"), moved_catalog, moved_profile)
+    unit = Path(a.quadlet_path("model")).read_text()
+    check(f"start launches {moved} on the device whose memory it checked",
+          started == 0 and new_line in a.device_lines(moved_runtime, headroom.call_args.args[1])
+          and unit == old_unit.replace(old_line, new_line) and reloads() == ["daemon-reload", "start"], unit)
+    ctl.reset_mock()
+    check(f"the next start of {moved} needs no further reload",
+          a._start(SimpleNamespace(recipe="model"), moved_catalog, moved_profile) == 0 and reloads() == ["start"])
+
 # A 32 GB Arc 140V gets Inkling with 64K unless asked for more: 131K took its desktop down (#220).
 inkling = a.load_catalog().recipes["inkling-2-mini-llamacpp"]
 for family, ctx, want in (("intel-arc-140v", None, 65536), ("intel-arc-140v", 131072, 131072), ("intel-arc-b390", None, 131072)):
