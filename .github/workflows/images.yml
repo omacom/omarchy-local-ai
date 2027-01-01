@@ -2,7 +2,8 @@ name: Build runtime images
 
 # Builds every images/<name>/ a pull request changes (.github/images.py picks them), and on master also publishes it to
 # ghcr.io/omacom/omarchy-local-ai/<name>, tagged with the upstream version its Containerfile pins
-# and this workflow's run number. Publishing doesn't change what the catalog runs: the digest in
+# and this workflow's run number, and copies it under the same digest to registry.omarchy.org, on Cloudflare R2, which
+# the engine pulls from first (.github/registry.py). The base images are kept there as well. Publishing doesn't change what the catalog runs: the digest in
 # the run's summary still has to be pinned in the runtime, reviewed and measured (README,
 # "Build a runtime image").
 
@@ -13,6 +14,8 @@ on:
       - .github/workflows/images.yml
       - .github/images.json
       - .github/images.py
+      - .github/registry.py
+      - .github/buildkitd.toml
   push:
     branches: [master]
     paths:
@@ -20,6 +23,8 @@ on:
       - .github/workflows/images.yml
       - .github/images.json
       - .github/images.py
+      - .github/registry.py
+      - .github/buildkitd.toml
   workflow_dispatch:
     inputs:
       images:
@@ -58,9 +63,26 @@ jobs:
           REPO: ${{ github.repository }}
         run: python3 .github/images.py
 
-  build:
+  # Before the builds, so they find a base a merge has just changed. They go on without it: a base that isn't there is
+  # pulled from the registry its Containerfile names.
+  bases:
     needs: changes
-    if: needs.changes.outputs.any == '1'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.any == '1'
+    runs-on: namespace-profile-linux-amd64-16x32
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy new base images to Cloudflare
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 .github/registry.py bases
+
+  build:
+    needs: [changes, bases]
+    if: ${{ !cancelled() && needs.changes.outputs.any == '1' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
@@ -70,6 +92,7 @@ jobs:
     # which stops answering when the CUDA builds run on it together.
     env:
       BUILDX_BUILDER: cached
+      BUILDKIT: docker.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
     concurrency:
       group: image-${{ matrix.name }}-${{ matrix.arch || 'single' }}-${{ github.ref }}
       cancel-in-progress: true
@@ -118,7 +141,10 @@ jobs:
           MASTER: ${{ github.ref == 'refs/heads/master' }}
           FRESH: ${{ inputs.fresh || false }}
         run: |
-          docker buildx create --name cached --driver docker-container
+          # BuildKit is on Docker Hub too, which limits how much is pulled from it.
+          buildkit=registry.omarchy.org/bases/${BUILDKIT/:buildx-stable-1/}
+          docker pull -q "$buildkit" || { buildkit=$BUILDKIT; docker pull -q "$buildkit"; }
+          docker buildx create --name cached --driver docker-container --driver-opt "image=$buildkit" --buildkitd-config .github/buildkitd.toml
           echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin || true
           ref=ghcr.io/omacom/omarchy-local-ai/build-cache:$NAME-$(uname -m)
           [[ $MASTER == true ]] && own=$ref-master || own=$ref-branch
@@ -285,11 +311,21 @@ jobs:
               echo "image = \"$image\""
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            echo "$image" > "$RUNNER_TEMP/published"
           fi
+
+      - name: Hand the image on to be copied to Cloudflare
+        if: github.event_name != 'pull_request' && !matrix.arch
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-${{ matrix.name }}
+          path: ${{ runner.temp }}/published
+          retention-days: 7
+          overwrite: true
 
   manifest:
     needs: [changes, build]
-    if: github.event_name != 'pull_request' && needs.changes.outputs.any_multiarch == '1'
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && needs.changes.outputs.any_multiarch == '1' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.multiarch) }}
@@ -322,3 +358,37 @@ jobs:
             echo "image = \"$image\""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "$image" > "$RUNNER_TEMP/published"
+
+      - name: Hand the image on to be copied to Cloudflare
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-${{ matrix.name }}
+          path: ${{ runner.temp }}/published
+          retention-days: 7
+          overwrite: true
+
+  # A job of its own, so the bucket's key is never on a machine that has run a build. It copies whatever was published,
+  # also when another image's build failed.
+  cloudflare:
+    needs: [changes, build, manifest]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.any == '1' }}
+    runs-on: namespace-profile-linux-amd64-16x32
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: published-*
+          path: ${{ runner.temp }}/images
+
+      - name: Copy the published images to Cloudflare
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          mapfile -t images < <(find "$RUNNER_TEMP/images" -name published -exec cat {} + 2>/dev/null)
+          (( ${#images[@]} )) || { echo "Nothing was published"; exit 0; }
+          python3 .github/registry.py copy "${images[@]}"

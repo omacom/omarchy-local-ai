@@ -2,12 +2,13 @@
 """Picks the images .github/workflows/images.yml builds, from what changed, and the machine each is built on.
 
 images.json beside this has each image's runners and the check run in it once built. An image is built when its own
-folder or its own entry there changes. A change to the workflow itself, or to this script, builds SAMPLE: between them
-those go through its steps. Every image is built only when asked for ("Run workflow", all)."""
+folder or its own entry there changes. A change to the workflow itself, to this script or to
+where base images are pulled from builds SAMPLE: between them those go through its steps. Every image is built only when
+asked for ("Run workflow", all)."""
 import json, os, re, subprocess, sys
 
 TABLE = ".github/images.json"
-SHARED = {".github/workflows/images.yml", ".github/images.py"}
+SHARED = {".github/workflows/images.yml", ".github/images.py", ".github/buildkitd.toml"}
 # Both architectures and a manifest, each group's own checks, and GitHub's runner: a few minutes each.
 SAMPLE = ["voice-lite", "voice-danish-cpu", "gufo", "acestep", "tensorfold", "tensorfold-glm53"]
 # Images built from another's folder, by the files they take from it.
