@@ -1146,6 +1146,10 @@ check("a memory shortfall never rounds up to what the model needs",
 with patch.object(a, "free_memory", return_value=(20.0, 7.96)), patch.object(a, "top_memory_users", return_value="app (1 GiB)"), patch.object(a.time, "sleep"):
   raises("a start's GPU shortfall never rounds up either",
          lambda: a.check_headroom({"peak_ram_gib": 4, "peak_gpu_gib": 8}, dict(gpu, memory_gib=8.0)), "and 7.9 GiB GPU are free.")
+for free, pool in (((15.96, 20), "memory"), ((20, 15.96), "GPU memory")):
+  with patch.object(a, "free_memory", return_value=free):
+    check(f"a stopped model's {pool} shortfall never rounds up to its requirement",
+          a.start_fit({"variant": variant}, profile) == (False, f"Needs 16 GiB {pool} (only 15.9 GiB free)"))
 with patch.object(a, "free_memory", return_value=(1, 1)), patch.object(a, "top_memory_users", return_value="browser (12 GiB), editor (4 GiB)"), patch.object(a.time, "sleep"):
   raises("headroom failure lists largest memory users", lambda: a.check_headroom(variant, gpu), "browser (12 GiB), editor (4 GiB)")
 
@@ -1296,6 +1300,12 @@ long_ctx = {"ctx": 262144, "peak_ram_gib": 42, "peak_gpu_gib": 40}
 with patch.object(a, "free_memory", return_value=(48.6, 54)), patch.object(a, "choose_gpu", return_value=dict(gpu, memory_gib=54)), patch.object(a, "reclaim_page_cache"):
   check("start counts the desktop's reserve once", a.check_headroom(long_ctx, dict(gpu, memory_gib=54)) == (48.6, 54)
         and a.start_fit({"variant": long_ctx}, profile) == (True, ""))
+# Other apps can take RAM or GPU memory while the kernel is reclaiming cache.
+for short in ((38, 54), (48, 32)):
+  with (patch.object(a, "free_memory", side_effect=[(48, 54), short, (46, 48), (45, 47)]),
+        patch.object(a, "reclaim_page_cache"), patch.object(a.time, "sleep") as wait):
+    check(f"start waits for room again after reclaim leaves {short} GiB free",
+          a.check_headroom(long_ctx, gpu) == (45, 47) and wait.call_count == 1)
 # Its 48.6 GiB free is 20 not cached and 28.6 of cache: a 42 GiB start reclaims the 22 short and
 # a margin, file pages only, and a 16 GiB one leaves the cache alone.
 uid = os.getuid()
@@ -1389,6 +1399,12 @@ with patch.object(a, "meminfo", return_value={"MemTotal": 30 * 2**30, "MemAvaila
      patch.object(a.time, "sleep"), patch.object(a, "top_memory_users", return_value="browser (16 GiB)"):
   check("start_fit rejects a model whose host RAM exceeds free host RAM even when UMA VRAM is free",
         a.start_fit({"variant": big_unified_v}, uma96_profile) == (False, "Needs 8 GiB host RAM (only 6.0 GiB free)"))
+  # Combining 95 GiB free UMA with a second reading of 93 would turn the
+  # missing 2 GiB of host RAM into apparent headroom.
+  with patch.object(a, "_amd_vram_used_bytes", side_effect=[1 * 2**30, 3 * 2**30]) as usage:
+    check("host and GPU headroom use the same UMA reading",
+          a.start_fit({"variant": big_unified_v}, uma96_profile) == (False, "Needs 8 GiB host RAM (only 6.0 GiB free)")
+          and usage.call_count == 1)
   raises("check_headroom reports host RAM shortage outside UMA VRAM",
          lambda: a.check_headroom(big_unified_v, uma96_raised), "host RAM outside UMA VRAM")
   with patch.object(a, "known_models", return_value=["other"]), \
@@ -3930,6 +3946,14 @@ with patch.object(a, "resolve_model", return_value=installed), patch.object(a, "
     check("The next text start renders the saved Inkling variant again",
           a._start(SimpleNamespace(recipe="voice-model"), brain_catalog, inkling_profile) == 0
           and render.call_args.args[3] == saved and write_unit.call_args.args[1] == "saved unit")
+  def pull_image(image):
+    available.return_value = (60, 50)
+    return True
+  with patch.dict(installed, image="fixture"), patch.object(a, "ensure_image", side_effect=pull_image), \
+       patch.object(a, "render_container", return_value="smaller unit") as rerender:
+    check("Voice picks a smaller same-context setup if a runtime pull leaves less room",
+          a._start(voice_reuse, brain_catalog, inkling_profile) == 0
+          and rerender.called and rerender.call_args.args[3] == compact and installed["variant"] == saved)
 with patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=1)), \
      patch.object(a.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as detach_voice:
   result = a.detach_use("voice-model", SimpleNamespace(for_voice=True, voice_requested_ms=1_000, ctx=None, gpu=None, seed=None), recipe)

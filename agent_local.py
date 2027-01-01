@@ -3712,12 +3712,13 @@ def _pull_image_attempt(image, env, pull_tmp, layers, expected_layers, overlay_d
 
 
 def ensure_image(image, progress=None, expected_layers=None, rid=None, cancel=None):
+  """Ensure the pinned image is present. Return whether we had to pull it."""
   if cancel and cancel.is_set():
     raise _Cancelled()
   if subprocess.run(["podman", "image", "exists", image]).returncode == 0:
     if progress:
       progress.pulled(0, 0, extract_done=0, extract_total=0)
-    return
+    return False
   say(f"Pulling the runtime image {image.split('@')[0]}")
   if expected_layers is None:
     expected_layers = expected_image_layers(image)
@@ -3779,6 +3780,7 @@ def ensure_image(image, progress=None, expected_layers=None, rid=None, cancel=No
     progress.pulled(total, total, skipped=skipped_bytes, extract_done=extract_total, extract_total=extract_total)
     progress.publish(force=True)
   say(f"  image {gib(total):6.1f} / {gib(total):.1f} GiB  in {time.time() - started:.0f}s")
+  return True
 
 
 def preflight(runtime, gpu):
@@ -4023,18 +4025,20 @@ def _has_headroom(variant, available, gpu_free, uma_free=0.0):
   return variant["peak_gpu_gib"] <= 0 or gpu_free >= variant["peak_gpu_gib"]
 
 
-def free_memory(gpu):
+def free_memory(gpu, *, include_uma=False):
   mem = meminfo()
   # Pages a GPU driver has freed wait in its pool (GPUReclaim), which MemAvailable leaves out:
   # the kernel gives them back under pressure, and the next model loads into them.
   available = gib(mem.get("MemAvailable", 0) + gpu_reclaim(mem, mem.get("MemAvailable", 0)))
   gpu_free = gpu["memory_gib"]
+  uma_free = 0.0
   if gpu.get("sysfs"):
     vram_used = _amd_vram_used_bytes(gpu)
     if gpu.get("unified"):
       used = vram_used + _amd_gtt_used_bytes(gpu)
       gpu_free = max(0.0, gpu["memory_gib"] - gib(used))
-      available += _uma_vram_free_gib(gpu, vram_used=vram_used)
+      uma_free = _uma_vram_free_gib(gpu, vram_used=vram_used)
+      available += uma_free
     else:
       gpu_free = max(0.0, gpu["memory_gib"] - gib(vram_used))
   elif gpu["vendor"] == "intel" and discrete_gpu(gpu):
@@ -4048,7 +4052,15 @@ def free_memory(gpu):
     if lines:
       with contextlib.suppress(ValueError):
         gpu_free = round(float(lines[0]) / 1024, 2)
-  return available, gpu_free
+  return (available, gpu_free, uma_free) if include_uma else (available, gpu_free)
+
+
+def _start_memory(gpu):
+  """Use the same free UMA figure when adding it to RAM and isolating host RAM.
+  A second VRAM read could treat a concurrent allocation as extra host RAM."""
+  if _uma_vram_gib(gpu):
+    return free_memory(gpu, include_uma=True)
+  return (*free_memory(gpu), 0.0)
 
 
 def top_memory_users(count=3):
@@ -4157,8 +4169,7 @@ def make_room(variant, gpu, profile, keep):
     pair_limits(gpu["peer"])
     node = pair_python(gpu["peer"], "node()", timeout=10)
     peer_gap = max(0.0, variant["peak_ram_gib"] + desktop_reserve_gib(node.get("tiny")) - gib(node["ram_available"]))
-  available, gpu_free = free_memory(gpu)
-  uma_free = _uma_vram_free_gib(gpu)
+  available, gpu_free, uma_free = _start_memory(gpu)
   ram_gap = max(0.0, start_needs_gib(variant) - available)
   if uma_free > 0:
     ram_gap = max(ram_gap, _host_ram_need_gib(variant, uma_free) - (available - uma_free))
@@ -4228,11 +4239,14 @@ def check_headroom(variant, gpu):
     pair_limits(gpu["peer"])
     peer_headroom(gpu["peer"], variant)
   for _ in range(15):
-    available, gpu_free = free_memory(gpu)
-    uma_free = _uma_vram_free_gib(gpu)
+    available, gpu_free, uma_free = _start_memory(gpu)
     if _has_headroom(variant, available, gpu_free, uma_free):
       reclaim_page_cache(_host_ram_need_gib(variant, uma_free))
-      return free_memory(gpu)
+      # Reclaim can block while other processes take RAM or VRAM. Check the
+      # same reading we return as the baseline for this start.
+      available, gpu_free, uma_free = _start_memory(gpu)
+      if _has_headroom(variant, available, gpu_free, uma_free):
+        return available, gpu_free
     time.sleep(1)
   running = [rid for rid in known_models() if unit_active(rid)]
   names = [(load_model(rid) or {}).get("recipe", {}).get("name", rid) for rid in running]
@@ -4259,8 +4273,7 @@ def check_headroom(variant, gpu):
 
 def voice_variant(recipe, variant, profile, gpu, ctx):
   """Choose the largest setup that fits beside existing workloads."""
-  available, gpu_free = free_memory(gpu)
-  uma_free = _uma_vram_free_gib(gpu)
+  available, gpu_free, uma_free = _start_memory(gpu)
   skipped = opt_in_ctx(recipe, gpu)
   for candidate in ordered_variants(recipe, gpu):
     if ((candidate.get("ctx") == ctx if ctx else candidate.get("ctx") != skipped) and fits(candidate, profile, gpu)[0]
@@ -5788,16 +5801,15 @@ def start_fit(manifest, profile):
     check_tiny_only(variant, profile, gpu)
   except LocalError as error:
     return False, error.short
-  available, gpu_free = free_memory(gpu)
-  uma_free = _uma_vram_free_gib(gpu)
+  available, gpu_free, uma_free = _start_memory(gpu)
   if _has_headroom(variant, available, gpu_free, uma_free):
     return True, ""
   need = start_needs_gib(variant)
   if available < need:
-    return False, f"Needs {need:g} GiB memory (only {available:.1f} GiB free)"
+    return False, f"Needs {need:g} GiB memory (only {floor_gib(available)} GiB free)"
   if gpu_free < variant["peak_gpu_gib"]:
-    return False, f"Needs {variant['peak_gpu_gib']:g} GiB GPU memory (only {gpu_free:.1f} GiB free)"
-  return False, f"Needs {_host_ram_need_gib(variant, uma_free):g} GiB host RAM (only {available - uma_free:.1f} GiB free)"
+    return False, f"Needs {variant['peak_gpu_gib']:g} GiB GPU memory (only {floor_gib(gpu_free)} GiB free)"
+  return False, f"Needs {_host_ram_need_gib(variant, uma_free):g} GiB host RAM (only {floor_gib(available - uma_free)} GiB free)"
 
 
 def clip_seconds(video, peak_gpu_gib, room_gib):
@@ -6627,21 +6639,32 @@ def _start(args, catalog, profile):
   write_status(catalog, profile, {rid: "activating"})
   evict_idle_weights(keep=[rid])
   runtime = manifest.get("runtime") or {}
-  variant = manifest["variant"]
+  saved = manifest["variant"]
+
+  def admit():
+    if voice_requested_ms is None:
+      return saved, check_headroom(saved, gpu)
+    choice, memory = admit_voice_variant(manifest["recipe"], saved, profile, gpu, saved.get("ctx"))
+    check_tiny_only(choice, profile, gpu)
+    return choice, memory
+
   try:
     # Firmware or device access may have changed since setup.
     if gpu.get("issue"):
       raise LocalError(gpu["issue"])
-    if voice_requested_ms is not None:
-      variant, (before_ram, before_gpu) = admit_voice_variant(manifest["recipe"], variant, profile, gpu, variant.get("ctx"))
-      check_tiny_only(variant, profile, gpu)
-    else:
-      check_tiny_only(variant, profile, gpu)
-      if getattr(args, "make_room", False) and make_room(variant, gpu, profile, keep=rid):
+    if voice_requested_ms is None:
+      check_tiny_only(saved, profile, gpu)
+      if getattr(args, "make_room", False) and make_room(saved, gpu, profile, keep=rid):
         write_status(catalog, profile, {rid: "activating"})
-      before_ram, before_gpu = check_headroom(variant, gpu)
-    if manifest.get("image"):
-      ensure_image(manifest["image"])
+    variant, (before_ram, before_gpu) = admit()
+    if manifest.get("image") and ensure_image(manifest["image"]):
+      # A missing image can take minutes to fetch. Recheck the available
+      # memory without stopping any more models or changing the saved setup.
+      if stop_requested(rid, requested_ms):
+        write_status(catalog, profile)
+        say(f"{rid} was stopped before it finished loading")
+        return 1
+      variant, (before_ram, before_gpu) = admit()
     saved_unit = _read(quadlet_path(rid))
     # A firmware update can move the DSP folder without changing the model's setup.
     devices = runtime.get("run", {}).get("devices", [])

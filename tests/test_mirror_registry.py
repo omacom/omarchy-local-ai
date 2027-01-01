@@ -90,7 +90,7 @@ class TestMirrorRegistry(unittest.TestCase):
     with patch.dict(os.environ, {"OMARCHY_REGION_FILE": str(reg_file)}), \
          patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=1)), \
          patch.object(subprocess, "Popen", side_effect=fake_popen):
-      a.ensure_image(img, expected_layers={})
+      self.assertTrue(a.ensure_image(img, expected_layers={}))
 
     self.assertEqual(len(seen_overrides), 3)
     self.assertEqual([m["location"] for m in seen_overrides[0]], ["ai.omarchy.cn/omacom/omarchy-local-ai", "registry.omarchy.org/omacom/omarchy-local-ai"])
@@ -177,6 +177,24 @@ class TestMirrorRegistry(unittest.TestCase):
         a._start(SimpleNamespace(recipe=rid, make_room=False), {"recipes": {}, "runtimes": {}}, {})
     self.assertEqual(recorded, [(rid, "Image pull failed")])
     self.assertEqual(status_calls, [{rid: "activating"}, None])
+
+  def test_start_rechecks_memory_only_after_a_pull(self):
+    rid = "test-model"
+    manifest = {"recipe_id": rid, "gpu": "amd", "variant": {}, "image": "fixture"}
+    with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+      self.assertFalse(a.ensure_image(manifest["image"]))
+    with (patch.object(a, "resolve_model", return_value=manifest), patch.object(a, "unit_active", return_value=False),
+          patch.object(a, "repair_unit_hooks"), patch.object(a, "choose_gpu", return_value={"vendor": "amd"}),
+          patch.object(a, "evict_idle_weights"), patch.object(a, "check_tiny_only"), patch.object(a, "write_status"),
+          patch.object(a, "make_room", return_value=False) as make_room, patch.object(a, "record_error") as record,
+          patch.object(a, "ensure_image", return_value=True),
+          patch.object(a, "systemctl", side_effect=AssertionError("started without room")) as ctl,
+          patch.object(a, "check_headroom", side_effect=[(16, 16), a.LocalError("No room after pull")])):
+      with self.assertRaisesRegex(a.LocalError, "No room after pull"):
+        a._start(SimpleNamespace(recipe=rid, make_room=True), None, {})
+    make_room.assert_called_once()
+    record.assert_called_once_with(rid, "No room after pull")
+    ctl.assert_not_called()
 
   def test_render_container_and_repair_set_pull_never(self):
     rt = {
@@ -286,6 +304,7 @@ class TestMirrorRegistry(unittest.TestCase):
       with patch.object(a, "unit_props", return_value={"ActiveState": "inactive"}),            patch.object(a, "systemctl") as stop_ctl:
         a.stop_unit(rid)
         self.assertEqual([call.args for call in stop_ctl.call_args_list], [("stop", a.unit_name(rid)), ("reset-failed", a.unit_name(rid))])
+      return True
     with patch.object(a, "resolve_model", return_value=manifest),          patch.object(a, "unit_active", return_value=False),          patch.object(a, "repair_unit_hooks"),          patch.object(a, "choose_gpu", return_value={}),          patch.object(a, "write_status"),          patch.object(a, "evict_idle_weights"),          patch.object(a, "check_tiny_only"), patch.object(a, "check_headroom", return_value=(16, 16)),          patch.object(a, "ensure_image", side_effect=fake_ensure_image),          patch.object(a, "systemctl") as start_ctl:
       args = type("Args", (), {"recipe": rid, "make_room": False})()
       rc = a._start(args, None, {})
