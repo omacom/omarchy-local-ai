@@ -1,0 +1,28 @@
+# llama.cpp's llama-server (v1.1.1, the first release with Qwen4) with its Vulkan backend, from the
+# project's slim images/llamacpp-aurora image, for Apple Silicon. It is runtimes/llamacpp-vulkan.toml
+# on the newer image, kept apart so the Qwen3.6 recipe keeps its measured pin, and without
+# --load-mode none: --lazy-mode on reads Qwen4's n-gram table from a memory-mapped file. The AGX
+# driver (apple/asahi/aurora) is mounted from the host because it must match the running kernel,
+# and the image carries no weights and no Mesa. The key comes from LLAMA_API_KEY and covers every
+# route but /health.
+image = "ghcr.io/lorismaz/omarchy-local-ai/llamacpp-aurora@sha256:e58ba5441ea0081a5009e07a7a1e5000f0b82c50ee477a211d2fa499f356eefb"
+tier = "third-party"
+review = "reviews/llamacpp-aurora-e58ba5441ea0.toml"
+port = 8080
+command = ["--host", "0.0.0.0", "--port", "8080", "--offline", "--no-webui", "--gpu-layers", "all", "--device", "Vulkan0", "--jinja"]
+# Healthy once the model has loaded: /health, which carries no data and needs no key.
+health = { probe = ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/health"] }
+# Vulkan on the render node only, with the host AGX driver mounted read-only beside it.
+run = { devices = ["render"], group_add = "keep-groups", tmpfs = "/tmp" }
+gpus = ["apple"]
+reserved = ["--host", "--port", "--api-key", "--api-key-file", "--offline", "--webui", "--ui", "--no-webui", "--no-ui", "--device", "--path", "--tools", "--tools-runtime", "--agent", "-ag", "--no-agent", "-no-ag", "--allow-unauthenticated-tools", "--mcp-servers-config", "--mcp-servers-json", "--ui-mcp-proxy", "--webui-mcp-proxy", "--no-ui-mcp-proxy", "--no-webui-mcp-proxy", "--rpc", "--props", "--hf-repo", "-hf", "-hfr", "--hf-file", "-hff", "--hf-token", "-hft", "--model-url", "-mu", "--docker-repo", "-dr", "--mmproj-url", "-mmu", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft", "--models-dir", "--models-preset", "--slot-save-path", "--media-path", "--log-file", "--ssl-key-file", "--ssl-cert-file", "LLAMA_API_KEY", "HF_TOKEN"]
+
+[inputs]
+model = { arg = "--model" }
+draft = { arg = "--model-draft" }
+ctx = { arg = "--ctx-size" }
+alias = { arg = "--alias" }
+key = { env = "LLAMA_API_KEY" }
+temperature = { arg = "--temp" }
+top_p = { arg = "--top-p" }
+top_k = { arg = "--top-k" }

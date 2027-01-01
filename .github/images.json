@@ -9,6 +9,7 @@
   "hexengine": {"runners": ["arm64"], "check": "hexnpu help && command -v curl && test -s /usr/local/share/hexengine/libhex2_skel.so && test -s /usr/local/lib/libcdsprpc.so.1 && test \"$(uname -m)\" = aarch64"},
   "inkling2-exl3": {"runners": ["arm64"], "check": "command -v serve && python3 -c 'import exllamav3, fastapi, transformers'"},
   "llamacpp": {"runners": ["amd64"], "check": "llama-server --version"},
+  "llamacpp-aurora": {"runners": ["arm64"], "check": "llama-server --version && command -v curl"},
   "llamacpp-cuda": {"runners": ["arm64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "llamacpp-cuda-x86": {"runners": ["amd64"], "check": "llama-server --version && ldd /usr/bin/libggml-cuda.so >/dev/null && ! ldd /usr/bin/libggml-cuda.so | grep 'not found' | grep -qv 'libcuda\\.so\\.1'"},
   "llamacpp-hip": {"runners": ["amd64"], "check": "llama-server --version && test -s /usr/bin/llama-server && test -s /usr/bin/libggml-hip.so && test -s /usr/bin/libggml-cpu.so && test -s /usr/bin/curl && ldd /usr/bin/llama-server >/dev/null && ldd /usr/bin/libggml-hip.so >/dev/null && ldd /usr/bin/libggml-cpu.so >/dev/null && ldd /usr/bin/curl >/dev/null && ! { ldd /usr/bin/llama-server; ldd /usr/bin/libggml-hip.so; ldd /usr/bin/libggml-cpu.so; ldd /usr/bin/curl; } | grep 'not found' && ls /opt/rocm/lib/rocblas/library/*gfx1151* >/dev/null"},
