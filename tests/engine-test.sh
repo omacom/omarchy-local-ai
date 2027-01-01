@@ -2855,6 +2855,37 @@ for both in (False, True):
           (seed_output / dup_a["dest"]).read_bytes() == shared_bytes
           and (seed_output / dup_a["dest"]).stat().st_ino == (seed_output / dup_b["dest"]).stat().st_ino)
 
+# A seed on another filesystem needs a copy. A full disk must not leave a
+# prefix at the digest path, where the next setup would trust it as complete.
+seed_blob = Path(a.blob_path(dup_a))
+seed_blob.unlink()
+with tempfile.TemporaryDirectory() as seed_dir:
+  seed_file = Path(seed_dir, dup_a["dest"])
+  seed_file.parent.mkdir()
+  seed_file.write_bytes(shared_bytes)
+  real_link = os.link
+  def cross_device_link(src, dst):
+    if Path(src) == seed_file:
+      raise OSError(_errno.EXDEV, "different filesystems")
+    real_link(src, dst)
+  def full_disk(src, dst):
+    Path(dst).write_bytes(shared_bytes[:32])
+    raise OSError(_errno.ENOSPC, "no space left on device")
+  with patch.object(a.os, "link", side_effect=cross_device_link), \
+       patch.object(a._SAFE_OPENER, "open", side_effect=AssertionError("unexpected download")):
+    with patch.object(a.shutil, "copyfile", side_effect=full_disk):
+      try:
+        a.materialize("seed-retry", [dup_a, dup_b], {}, seed_dir=seed_dir)
+      except OSError as error:
+        check("a failed seed copy reports the disk error", error.errno == _errno.ENOSPC)
+      else:
+        check("a failed seed copy stops setup", False)
+    published = seed_blob.exists()
+    retry_fs = a.materialize("seed-retry", [dup_a, dup_b], {}, seed_dir=seed_dir)
+    retry_output = Path(a.fileset_dir("seed-retry", retry_fs))
+    check("retrying a failed seed copy installs the complete blob at both destinations",
+          not published and all((retry_output / item["dest"]).read_bytes() == shared_bytes for item in (dup_a, dup_b)))
+
 # Pre-sizing the runtime image reserves its download and unpack share upfront, skipped
 # layers don't spike download speed, and unpacking advances the bar without faking speed.
 planned = a.Progress()

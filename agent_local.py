@@ -2927,8 +2927,14 @@ def adopt_seed(record, seed_dir):
   try:
     os.link(candidate, target)
   except OSError:
-    shutil.copyfile(candidate, target)
-  os.chmod(target, 0o644)
+    # A retry trusts any existing blob. Keep a cross-device copy private
+    # until it finishes, without disturbing a resumable download.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as tmp:
+      part = os.path.join(tmp, "seed")
+      shutil.copyfile(candidate, part)
+      _promote_part(part, record)
+  else:
+    os.chmod(target, 0o644)
   return True
 
 
