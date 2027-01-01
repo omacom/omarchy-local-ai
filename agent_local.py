@@ -55,6 +55,9 @@ KEY_PLACEHOLDER = "@OMARCHY_LOCAL_KEY@"
 RESERVE_GIB = 8
 N1X_MIN_RESERVE_GIB = 6
 TINY_RESERVE_GIB = 6
+SMALL_RAM_GIB = 9
+VOICE_SMALL_RESERVE_GIB = 4
+VOICE_SMALL_TINY_RESERVE_GIB = 3
 # Recipes left out of the listings and the recommendations: kept for trying by name, or no longer offered.
 HIDDEN_FLAGS = ("experimental", "retired")
 # This engine's own entry script, which the units and detached setups it writes run by path.
@@ -834,8 +837,11 @@ def _uma_vram_gib(gpu):
   return 0
 
 
-def desktop_reserve_gib(tiny):
-  """The RAM no model may count on: less in Tiny, which runs Hyprland alone."""
+def desktop_reserve_gib(tiny, ram_gib=None, *, kind=None):
+  """The RAM no model may count on: less in Tiny, which runs Hyprland alone, and halved for
+  voice recipes on 8 GB machines so small CPU voice models can still run beside the desktop."""
+  if kind == "voice" and ram_gib is not None and ram_gib < SMALL_RAM_GIB:
+    return VOICE_SMALL_TINY_RESERVE_GIB if tiny else VOICE_SMALL_RESERVE_GIB
   return TINY_RESERVE_GIB if tiny else RESERVE_GIB
 
 
@@ -2054,25 +2060,25 @@ def runtime_supports(runtime, gpu):
   return matched and compute_cap_supported(runtime, gpu) and driver_supported(runtime, gpu)
 
 
-def fits(variant, profile, gpu):
+def fits(variant, profile, gpu, *, kind=None):
   """Static fit of a variant on this machine, as Omarchy runs now: (ok, reason)."""
   tiny = bool(profile.get("tiny"))
-  ok, reason = _fits(variant, profile, gpu, tiny)
-  if not ok and not tiny and _fits(variant, profile, gpu, True)[0]:
+  ok, reason = _fits(variant, profile, gpu, tiny, kind=kind)
+  if not ok and not tiny and _fits(variant, profile, gpu, True, kind=kind)[0]:
     reason += "; it fits in Tiny (omarchy system tiny on)"
   return ok, reason
 
 
-def check_tiny_only(variant, profile, gpu):
+def check_tiny_only(variant, profile, gpu, *, kind=None):
   """Refuses a start on the full desktop of a model set up in Tiny that fits only there: what's
   free right now doesn't tell, as the desktop grows after the model has loaded."""
   if not profile.get("tiny"):
-    ok, reason = fits(variant, profile, gpu)
-    if not ok and _fits(variant, profile, gpu, True)[0]:
+    ok, reason = fits(variant, profile, gpu, kind=kind)
+    if not ok and _fits(variant, profile, gpu, True, kind=kind)[0]:
       raise LocalError(f"The model {reason}", short="Fits only in Tiny")
 
 
-def _fits(variant, profile, gpu, tiny):
+def _fits(variant, profile, gpu, tiny, *, kind=None):
   # Judged by the most the GPU can be given: use raises a cap that's lower.
   ceiling = gpu.get("max_memory_gib", gpu["memory_gib"])
   if tiny:
@@ -2083,7 +2089,8 @@ def _fits(variant, profile, gpu, tiny):
     return False, f"sized for a discrete GPU's own {variant['peak_gpu_gib']:g} GiB of VRAM"
   uma = _uma_vram_gib(gpu)
   total_ram = profile["ram_gib"] + uma
-  host_reserve = reserve = desktop_reserve_gib(tiny)
+  reserve = desktop_reserve_gib(tiny, total_ram, kind=kind)
+  host_reserve = desktop_reserve_gib(tiny, profile["ram_gib"], kind=kind)
   # The firmware reservation belongs to the laptop platform.
   if profile.get("platform") == "aarch64-n1x" and gpu.get("unified") and gpu_class(gpu["family"]) == "nvidia-gb10":
     reserve = min(reserve, variant.get("n1x_desktop_reserve_gib", reserve))
@@ -2092,7 +2099,7 @@ def _fits(variant, profile, gpu, tiny):
   if uma > 0:
     host_ram = max(0, variant["peak_ram_gib"] - max(0, variant["peak_gpu_gib"]))
     if host_ram + host_reserve > profile["ram_gib"]:
-      return False, f"needs {host_ram:g} GiB host RAM plus {host_reserve} GiB for the desktop, this machine has {floor_gib(profile['ram_gib'])}"
+      return False, f"needs {host_ram:g} GiB host RAM plus {host_reserve:g} GiB for the desktop, this machine has {floor_gib(profile['ram_gib'])}"
   return True, ""
 
 
@@ -2123,8 +2130,9 @@ def pick_variant(recipe, profile, gpu, ctx=None):
   if not discrete_gpu(gpu):
     variants = [v for v in variants if not discrete_variant(v)] or variants
   reasons = []
+  kind = recipe.get("kind")
   for variant in variants:
-    ok, reason = fits(variant, profile, gpu)
+    ok, reason = fits(variant, profile, gpu, kind=kind)
     if ok:
       return variant, ""
     reasons.append(reason)
@@ -2176,7 +2184,7 @@ def roomy_variant(recipe, variant, profile, gpu, *, allow_shorter=False):
     other_ctx = other.get("ctx")
     context_fits = other_ctx == ctx or (allow_shorter and ctx and other_ctx and other_ctx < ctx)
     if (other is not variant and context_fits and 0 < other["peak_gpu_gib"] <= room
-        and fits(other, profile, gpu)[0]):
+        and fits(other, profile, gpu, kind=recipe.get("kind"))[0]):
       return other
   return variant
 
@@ -2194,13 +2202,14 @@ def roomiest_card(catalog, rid, profile, gpu, ctx=None):
       return current
   except LocalError:
     pass  # That card is gone, and no other of its family is here.
+  recipe_kind = catalog.recipes[rid].get("kind")
   variants = [v for v in ordered_variants(catalog.recipes[rid], gpu) if not ctx or v.get("ctx") == ctx]
 
   def room(card):
     free = free_memory(card)[1]
     for now, vram in ((True, free), (False, free + local_held_vram_gib(card))):
       for index, variant in enumerate(variants):
-        if variant["peak_gpu_gib"] <= vram and fits(variant, profile, card)[0]:
+        if variant["peak_gpu_gib"] <= vram and fits(variant, profile, card, kind=recipe_kind)[0]:
           return now, -index, gpu_rank(card)
     return False, -len(variants), gpu_rank(card)
 
@@ -4263,7 +4272,7 @@ def voice_variant(recipe, variant, profile, gpu, ctx):
   uma_free = _uma_vram_free_gib(gpu)
   skipped = opt_in_ctx(recipe, gpu)
   for candidate in ordered_variants(recipe, gpu):
-    if ((candidate.get("ctx") == ctx if ctx else candidate.get("ctx") != skipped) and fits(candidate, profile, gpu)[0]
+    if ((candidate.get("ctx") == ctx if ctx else candidate.get("ctx") != skipped) and fits(candidate, profile, gpu, kind=recipe.get("kind"))[0]
         and candidate["peak_gpu_gib"] <= gpu["memory_gib"]
         and _has_headroom(candidate, available, gpu_free, uma_free)):
       return candidate
@@ -5785,7 +5794,7 @@ def start_fit(manifest, profile):
   if variant["peak_gpu_gib"] > 0 and variant["peak_gpu_gib"] > gpu["memory_gib"]:
     return False, gpu_short_error(variant, gpu).short
   try:
-    check_tiny_only(variant, profile, gpu)
+    check_tiny_only(variant, profile, gpu, kind=(manifest.get("recipe") or {}).get("kind"))
   except LocalError as error:
     return False, error.short
   available, gpu_free = free_memory(gpu)
@@ -6634,9 +6643,9 @@ def _start(args, catalog, profile):
       raise LocalError(gpu["issue"])
     if voice_requested_ms is not None:
       variant, (before_ram, before_gpu) = admit_voice_variant(manifest["recipe"], variant, profile, gpu, variant.get("ctx"))
-      check_tiny_only(variant, profile, gpu)
+      check_tiny_only(variant, profile, gpu, kind=(manifest.get("recipe") or {}).get("kind"))
     else:
-      check_tiny_only(variant, profile, gpu)
+      check_tiny_only(variant, profile, gpu, kind=(manifest.get("recipe") or {}).get("kind"))
       if getattr(args, "make_room", False) and make_room(variant, gpu, profile, keep=rid):
         write_status(catalog, profile, {rid: "activating"})
       before_ram, before_gpu = check_headroom(variant, gpu)

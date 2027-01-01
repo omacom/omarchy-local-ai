@@ -425,6 +425,19 @@ for tiny_mode, reserve in ((False, 8), (True, 6)):
         a.fits({"peak_ram_gib": 121.9 - reserve, "peak_gpu_gib": 0}, mode_spark, real_spark["gpus"][0])[0]
         and not a.fits({"peak_ram_gib": 122 - reserve, "peak_gpu_gib": 0}, mode_spark, real_spark["gpus"][0])[0])
 check("an N1x recipe's smaller reserve still counts in Tiny", a.fits(qwen_variant, dict(bounded_n1x, tiny=True), bounded_gpu)[0])
+small_8gb = {"platform": "x86", "ram_gib": 7.34, "ram_class": 32, "gpus": []}
+small_cpu = a.cpu_device(small_8gb)
+check("an 8 GB machine reserves 4 GiB for the desktop so 2-3 GiB CPU voice models fit",
+      a.resolve_best(bounded_spark_catalog, small_8gb, field="voice", language="en")[0] == "parakeet-kokoro-voice"
+      and a.fits({"peak_ram_gib": 3, "peak_gpu_gib": 0}, small_8gb, small_cpu, kind="voice") == (True, ""))
+small_4gib_ok, small_4gib_reason = a.fits({"peak_ram_gib": 4, "peak_gpu_gib": 0}, small_8gb, small_cpu, kind="voice")
+check("an 8 GB machine reserves 3 GiB in Tiny for voice recipes and points to Tiny for a 4 GiB voice model",
+      not small_4gib_ok and "plus 4 GiB" in small_4gib_reason and "omarchy system tiny on" in small_4gib_reason
+      and a.fits({"peak_ram_gib": 4, "peak_gpu_gib": 0}, dict(small_8gb, tiny=True), small_cpu, kind="voice") == (True, ""), small_4gib_reason)
+small_4gb = {"platform": "x86", "ram_gib": 3.5, "ram_class": 32, "gpus": []}
+small_4gb_ok, small_4gb_reason = a.fits({"peak_ram_gib": 2, "peak_gpu_gib": 0}, small_4gb, a.cpu_device(small_4gb), kind="voice")
+check("a 4 GB machine still refuses a 2 GiB voice model without pointing to Tiny",
+      not small_4gb_ok and "plus 4 GiB" in small_4gb_reason and "tiny on" not in small_4gb_reason, small_4gb_reason)
 with patch.object(a, "free_memory", return_value=(118.0, 118.0)):
   check("the panel refuses on the desktop a model that fits only in Tiny, whatever is free",
         a.start_fit({"variant": tiny_variant, "gpu": "nvidia-gb10"}, real_spark) == (False, "Fits only in Tiny")
