@@ -2579,6 +2579,41 @@ with patch.object(a, "resolve_model", return_value={"recipe_id": "model", "recip
   check("the pi overlay carries the server's reply cap", '"maxTokens": 32768' in open(a.pi_overlay("model")[0]).read())
   check("the OpenCode overlay carries the server's reply cap", json.loads(open(a.opencode_overlay("model")[0]).read())["provider"][a.OVERLAY_PROVIDER]["models"]["model"]["limit"]["output"] == 32768)
 
+# Ctrl-C can abort a replacement after its unit has changed but before its manifest is saved.
+def interrupt_activation(stage, running):
+  cat = SimpleNamespace()
+  rid = "interrupt-test"
+  manifest = {"recipe_id": rid, "variant": {}, "roles": {}, "fileset": "new"}
+  with tempfile.TemporaryDirectory() as state, patch.object(a, "state_dir", return_value=state), \
+       patch.object(a, "quadlet_dir", return_value=state), patch.object(a, "unit_active", return_value=running), \
+       patch.object(a, "render_container", return_value="new"), patch.object(a, "evict_idle_weights"), \
+       patch.object(a, "check_headroom", return_value=(32, 32)), patch.object(a, "free_memory", return_value=(24, 24)), \
+       patch.object(a, "systemctl", return_value=SimpleNamespace(returncode=0)) as ctl, patch.object(a, "write_status") as status, \
+       patch.object(a, "start_unit", return_value=1), patch.object(a, "post_start_checks"), patch.object(a, "warm_up"), \
+       patch.object(a, "stop_unit", side_effect=[KeyboardInterrupt, None] if stage == "stop" else None) as stop:
+    if stage != "stop":
+      getattr(a, stage).side_effect = KeyboardInterrupt
+    if running:
+      Path(a.quadlet_path(rid)).write_text("old")
+      a.save_model(dict(manifest, fileset="old"))
+    try:
+      a.activate(manifest, {}, {}, {}, "key", cat, profile)
+    except KeyboardInterrupt:
+      pass
+    else:
+      raise AssertionError("the caller must still see the interruption")
+    unit = Path(a.quadlet_path(rid))
+    check(f"interrupt during {stage} restores the previous state (running={running})",
+          (unit.read_text() == "old" and a.load_model(rid)["fileset"] == "old" if running else not unit.exists())
+          and stop.call_count == (2 if running else 1)
+          and [c.args for c in ctl.call_args_list if c.args[0] == "start"] == ([("start", a.unit_name(rid))] if running else [])
+          and status.call_args.args == (cat, profile) and not Path(a.error_path(rid)).exists())
+
+interrupt_activation("stop", True)
+for stage in ("start_unit", "post_start_checks", "warm_up"):
+  for running in (True, False):
+    interrupt_activation(stage, running)
+
 # Setups saved while memory is busy still owe authentication/model-ID checks.
 cat = a.load_catalog()
 rid = next(iter(cat.recipes))

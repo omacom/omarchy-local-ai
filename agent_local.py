@@ -5361,10 +5361,11 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
   elif was_running:
     say(f"Restarting {rid} with the new setup (its in-flight requests are interrupted)")
     write_status(catalog, profile, {rid: "deactivating"})
-    stop_unit(rid)
-  clear_error(rid)
   setting_up = replace_running
   try:
+    if replace_running and was_running:
+      stop_unit(rid)
+    clear_error(rid)
     evict_idle_weights(keep=[rid])
     before_ram, before_gpu = check_headroom(manifest["variant"], gpu)
     before_peer = peer_free_gib(manifest)
@@ -5377,7 +5378,14 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
     write_status(catalog, profile, {rid: "activating"}, pending={rid: manifest})
     load_seconds = start_unit(rid)
     post_start_checks(rid, key, runtime)
-  except (LocalError, subprocess.CalledProcessError) as error:
+    after_ram, after_gpu = free_memory(gpu)
+    manifest["observed"] = {
+      "load_seconds": round(load_seconds, 1),
+      "ram_used_gib": ram_used_gib(manifest, before_ram, after_ram, before_peer, peer_free_gib(manifest)),
+      "gpu_used_gib": round(before_gpu - after_gpu, 1),
+    }
+    warm_up(rid, manifest["fileset"], key, runtime, publish=lambda: write_status(catalog, profile))
+  except (LocalError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
     if not setting_up:
       raise
     stop_unit(rid)
@@ -5388,17 +5396,13 @@ def activate(manifest, recipe, runtime, gpu, key, catalog, profile, replace_runn
     if replace_running and previous_text is not None and was_running:
       say(f"Restoring the previous setup of {rid}")
       systemctl("start", unit_name(rid))
+    if isinstance(error, KeyboardInterrupt):
+      write_status(catalog, profile)
+      raise
     short = getattr(error, "short", None) or str(error).splitlines()[0]
     record_error(rid, short)
     write_status(catalog, profile)
     raise LocalError(str(error), short=short)
-  after_ram, after_gpu = free_memory(gpu)
-  manifest["observed"] = {
-    "load_seconds": round(load_seconds, 1),
-    "ram_used_gib": ram_used_gib(manifest, before_ram, after_ram, before_peer, peer_free_gib(manifest)),
-    "gpu_used_gib": round(before_gpu - after_gpu, 1),
-  }
-  warm_up(rid, manifest["fileset"], key, runtime, publish=lambda: write_status(catalog, profile))
 
 
 # ---------------------------------------------------------------- commands
