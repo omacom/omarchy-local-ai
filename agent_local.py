@@ -6762,7 +6762,6 @@ def cmd_remove(argv):
       else:
         # A prepare step outlives the setup that ran it, and writes into the folder removed next.
         subprocess.run(["podman", "rm", "-f", prepare_name(rid, 0)], capture_output=True)
-      clear_installing(rid)
       freed, _ = _remove_files(rid, setting_up.get("image"))
       # Only this setup's half-downloaded files: others resume from theirs.
       for name in setting_up.get("partials") or []:
@@ -6772,6 +6771,9 @@ def cmd_remove(argv):
             freed += os.path.getsize(path)
             os.unlink(path)
       freed += _remove_pull_tmp(setting_up)
+      # Clear setup state only once everything else is gone so an interrupted removal can be retried,
+      # leaving a newer setup published while cleanup ran intact.
+      clear_installing(rid, if_match=setting_up)
       write_status(catalog, profile)
       refresh_list_cache(catalog, profile)
       say(f"Cancelled the setup of {rid}" + (f", freeing {gib(freed):.1f} GiB" if freed else ""))
@@ -6915,15 +6917,22 @@ def install_unit(rid):
   return f"omarchy-agent-local-use-{rid}.service"
 
 
-def load_installing(rid):
-  """The record of a setup, read as failed when a crash or reboot ended it: its process is gone, and
-  so is the unit of a detached one. A retry resumes its partial files, and `remove` drops them."""
+def _read_installing(rid):
   try:
     with open(installing_path(rid)) as handle:
       record = json.load(handle)
   except (OSError, ValueError):
     return None
   if not isinstance(record, dict) or record.get("phase") not in INSTALL_PHASES:
+    return None
+  return record
+
+
+def load_installing(rid):
+  """The record of a setup, read as failed when a crash or reboot ended it: its process is gone, and
+  so is the unit of a detached one. A retry resumes its partial files, and `remove` drops them."""
+  record = _read_installing(rid)
+  if record is None:
     return None
   if (record["phase"] != "failed" and not setup_process(record.get("pid"))
       and systemctl("is-active", "--quiet", install_unit(rid)).returncode != 0):
@@ -6940,18 +6949,24 @@ def installing_models():
   return [name[:-5] for name in names if name.endswith(".json") and ID_RE.match(name[:-5])]
 
 
-_INSTALLING_LOCK = threading.Lock()
+@contextlib.contextmanager
+def _installing_lock():
+  ensure_dir(state_dir())
+  with open(os.path.join(state_dir(), "installing.lock"), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    yield
 
 
 def begin_installing(rid, recipe, load_seconds=None):
   """`load_seconds` is how long the catalog measured its start: the panel gives the
   download and the load that follows their shares of one bar from it."""
   kind = recipe_kind(recipe)
-  record = {"name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
+  # The pid changes when a detached setup takes over, and two attempts can start in the same millisecond.
+  record = {"attempt": secrets.token_hex(8), "name": recipe.get("name", rid), "kind": kind, "vendor": recipe.get("vendor", ""),
             **({"vocals": bool(recipe.get("vocals", True))} if kind == "music" else {}),
             "phase": "waiting", "done_bytes": 0, "total_bytes": 0, "rate_bytes_s": 0,
             "since_ms": int(time.time() * 1000), "error": "", "expected_load_seconds": load_seconds, "pid": os.getpid()}
-  with _INSTALLING_LOCK:
+  with _installing_lock():
     # What the attempt before it left behind, for `remove` to find if this one fails early.
     previous = load_installing(rid) or {}
     _remove_pull_tmp(previous)
@@ -6962,7 +6977,7 @@ def begin_installing(rid, recipe, load_seconds=None):
 
 
 def update_installing(rid, **fields):
-  with _INSTALLING_LOCK:
+  with _installing_lock():
     record = load_installing(rid)
     if record is None:
       return
@@ -6986,10 +7001,15 @@ def fail_installing(rid, reason):
   update_installing(rid, phase="failed", rate_bytes_s=0, error=reason)
 
 
-def clear_installing(rid):
-  with _INSTALLING_LOCK:
-    if os.path.exists(installing_path(rid)):
-      os.unlink(installing_path(rid))
+def clear_installing(rid, *, if_match=None):
+  with _installing_lock():
+    path = installing_path(rid)
+    if if_match is not None:
+      current = _read_installing(rid)
+      if current is None or current.get("attempt") != if_match.get("attempt"):
+        return
+    if os.path.exists(path):
+      os.unlink(path)
 
 
 def install_row(rid, record):
