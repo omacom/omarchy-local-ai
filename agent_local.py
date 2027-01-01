@@ -6658,29 +6658,25 @@ def _start(args, catalog, profile):
     record_error(rid, error.short)
     write_status(catalog, profile)
     raise
-  if stop_requested(rid, requested_ms):
+
+  def cancelled():
     write_status(catalog, profile)
     say(f"{rid} was stopped before it finished loading")
     return 1
+
+  if stop_requested(rid, requested_ms):
+    return cancelled()
   before_peer = peer_free_gib(manifest)
   systemctl("reset-failed", unit_name(rid))
-  if voice_requested_ms is not None and stop_requested(rid, requested_ms):
-    write_status(catalog, profile)
-    say(f"{rid} was stopped before it finished loading")
-    return 1
+  if stop_requested(rid, requested_ms):
+    return cancelled()
   start_args = ["--job-mode=fail"] if voice_requested_ms is not None else []
   result = systemctl("start", *start_args, unit_name(rid))
-  if voice_requested_ms is None:
-    remember_last(manifest)
-  elif result.returncode == 0 and stop_requested(rid, requested_ms):
-    stop_unit(rid)
-    write_status(catalog, profile)
-    say(f"{rid} was stopped before it finished loading")
-    return 1
-  if result.returncode != 0 and stop_requested(rid, requested_ms):
-    write_status(catalog, profile)
-    say(f"{rid} was stopped before it finished loading")
-    return 1
+  if stop_requested(rid, requested_ms):
+    # A stop may have reached systemd just before the start job was queued.
+    if result.returncode == 0:
+      stop_unit(rid)
+    return cancelled()
   if result.returncode != 0:
     record_error(rid, "Didn't start: omarchy models status shows why")
   else:
@@ -6691,6 +6687,8 @@ def _start(args, catalog, profile):
   write_status(catalog, profile)
   if result.returncode != 0:
     raise LocalError(f"{rid} didn't start: {result.stderr.strip()}\n{journal_tail(rid)}")
+  if stop_requested(rid, requested_ms):
+    return cancelled()
   if manifest.get("unchecked"):
     try:
       post_start_checks(rid, ensure_key(), runtime)
@@ -6709,7 +6707,10 @@ def _start(args, catalog, profile):
     "ram_used_gib": ram_used_gib(manifest, before_ram, after_ram, before_peer, peer_free_gib(manifest)),
     "gpu_used_gib": round(before_gpu - after_gpu, 1),
   }
-  write_atomic(model_manifest_path(rid), json.dumps(manifest, indent=2) + "\n")
+  # Only a successful manual start changes the agents' default.
+  if stop_requested(rid, requested_ms):
+    return cancelled()
+  save_model(manifest, keep_default=voice_requested_ms is not None)
   write_status(catalog, profile)
   say(f"Started {rid} at {endpoint(rid)}")
   return 0

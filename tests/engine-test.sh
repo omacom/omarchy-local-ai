@@ -2601,6 +2601,59 @@ check("a pair's memory is both ranks'", a.ram_used_gib({"pair": {"peer": "10.99.
 check("a pair's memory is shown against both machines", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 243.6 and a.nodes_ram_gib({}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}) == 121.9)
 check("a pair's memory total is its own peer's, not a later link's", a.nodes_ram_gib({"pair": {"peer": "10.99.1.2"}, "profile": {"pair": {"peer": "10.99.1.2", "ram_gib": 121.7}}}, {"ram_gib": 121.9, "pair": {"peer": "10.99.1.3", "ram_gib": 60.0}}) == 243.6)
 
+# Stopping in the panel does not take the start lock. Simulate a stop at each hand-off.
+def try_switch(outcome):
+  with tempfile.TemporaryDirectory() as state, patch.object(a, "state_dir", return_value=state):
+    a.save_model({"recipe_id": "previous"})
+    target = {"recipe_id": "candidate", "recipe": {"kind": "text"}, "variant": {}, "fileset": "a" * 16,
+              "unchecked": True}
+    a.save_model(target, started=False)
+    calls = []
+
+    def ctl(command, *args):
+      calls.append(command)
+      if command == outcome:
+        # Match the explicit timestamp in stop_unit, even on a coarse filesystem.
+        mark_stop()
+      return SimpleNamespace(returncode=int(command == "start" and outcome == "failed"), stderr="load failed", stdout="")
+
+    def mark_stop():
+      marker = a.stop_requested_path("candidate")
+      a.write_atomic(marker, "")
+      now = time.time()
+      os.utime(marker, (now, now))
+
+    def verify(*args):
+      if outcome == "wrong":
+        raise a.LocalError("wrong model")
+      if outcome == "verify":
+        mark_stop()
+
+    with patch.object(a, "unit_active", return_value=False), patch.object(a, "repair_unit_hooks"), \
+         patch.object(a, "manifest_gpu", return_value={}), patch.object(a, "evict_idle_weights"), \
+         patch.object(a, "check_tiny_only"), patch.object(a, "check_headroom", return_value=(32, 32)), \
+         patch.object(a, "admit_voice_variant", return_value=({}, (32, 32))), patch.object(a, "unit_props", return_value={}), \
+         patch.object(a, "free_memory", return_value=(28, 28)), patch.object(a, "write_status"), \
+         patch.object(a, "systemctl", side_effect=ctl), patch.object(a, "journal_tail", return_value=""), \
+         patch.object(a, "ensure_key", return_value="test-key"), patch.object(a, "post_start_checks", side_effect=verify), \
+         patch.object(a, "warm_up", side_effect=lambda *args, **kw: mark_stop() if outcome == "warming" else None):
+      args = SimpleNamespace(recipe="candidate", voice_requested_ms=1000 if outcome == "voice" else None)
+      success = outcome in ("ready", "voice")
+      if outcome in ("failed", "wrong"):
+        raises("refuse a failed start: " + outcome, lambda: a._start(args, cat, profile))
+      else:
+        check("return the outcome of the start: " + outcome, a._start(args, cat, profile) == (0 if success else 1))
+    check("only a verified manual start changes the default: " + outcome,
+          a.last_model_id() == ("candidate" if outcome == "ready" else "previous")
+          and bool(a.load_model("candidate").get("unchecked")) != success)
+    if outcome == "reset-failed":
+      check("do not queue a cancelled start", "start" not in calls)
+    if outcome == "start":
+      check("stop a model that came up after cancellation", "stop" in calls)
+
+for result in ("failed", "wrong", "reset-failed", "start", "warming", "verify", "voice", "ready"):
+  try_switch(result)
+
 # A first setup is listed while it fetches: bytes so far, total and speed, in
 # the panel's status, until its manifest exists or remove dismisses it.
 a.clear_installing("fresh")
