@@ -10,6 +10,10 @@ experimental = true
 gpu = "nvidia-rtx4090"
 measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-offload-rtx4090.toml"
 
+[[hardware]]
+gpu = "nvidia-rtx4080-super"
+measured = "measurements/qwen4-35b-a3b-llamacpp-cuda-offload-rtx4080-super.toml"
+
 [[artifacts]]
 repo = "unsloth/Qwen4-35B-A3B-GGUF"
 revision = "85a51187d937d87d799be9a10fa30732ee31432c"

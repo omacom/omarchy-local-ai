@@ -12,6 +12,7 @@ runtime = "stable-audio-3"
 # What a setup downloads: the four files pinned below, not the runtime image.
 download_gib = 2.56
 
+# Additional CPU benchmark for comparison only: measurements/stable-audio-3-medium-ryzen7800x3d.toml
 [[hardware]]
 gpu = "cpu"
 measured = "measurements/stable-audio-3-medium-xps14.toml"

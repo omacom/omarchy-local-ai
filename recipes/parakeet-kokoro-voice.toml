@@ -8,6 +8,7 @@ runtime = "voice-lite"
 # What a setup downloads: the pinned ONNX weights below (~0.97 GiB), not the runtime image.
 download_gib = 0.97
 
+# Additional CPU benchmark for comparison only: measurements/parakeet-kokoro-voice-ryzen7800x3d.toml
 [[hardware]]
 gpu = "cpu"
 measured = "measurements/parakeet-kokoro-voice-panther-lake.toml"
